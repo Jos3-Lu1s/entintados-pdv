@@ -50,18 +50,12 @@
             <form string="Pedido de existencias">
                 <header>
                     <button name="action_send_request" type="object" string="Enviar solicitud"
-                            class="oe_highlight" invisible="state != 'draft'"/>
-                    <button name="action_start_transfer" type="object" string="Iniciar resurtido"
-                            class="oe_highlight" invisible="state != 'sent'"/>
-                    <button name="action_cancel_request" type="object" string="Cancelar"
-                            invisible="state in ('done', 'cancel')"/>
-                    <button name="action_create_purchase" type="object" string="Preparar requisición de compra"
-                            groups="purchase.group_purchase_user" invisible="purchase_id or state in ('done', 'cancel')"/>
-                    <button name="action_close_remainder" type="object" string="Cerrar remanente"
-                            invisible="state != 'progress' or remainder_closed"/>
+                            class="oe_highlight" invisible="state != 'draft' or supply_route_issue or not line_ids"/>
+                    <button name="action_start_transfer" type="object" string="Preparar salida"
+                            groups="stock.group_stock_user" class="oe_highlight" invisible="state != 'sent'"/>
                     <field name="remainder_closed" invisible="1"/>
                     <field name="requisition_ref" invisible="1"/>
-                    <button name="action_print_request" type="object" string="Imprimir solicitud"/>
+                    <button name="action_print_request" type="object" string="Imprimir solicitud" invisible="not id"/>
                     <button name="action_print_requisition" type="object" string="Imprimir requisición"
                             groups="purchase.group_purchase_user" invisible="not requisition_ref"/>
                     <field name="state" widget="statusbar"
@@ -74,66 +68,142 @@
                             <field name="picking_count" widget="statinfo" string="Transferencias"/>
                         </button>
                     </div>
+                    <div class="alert alert-info mb-2" role="status" invisible="state in ('done', 'cancel') or (state == 'draft' and supply_route_issue)">
+                        <span invisible="state != 'draft' or line_ids"><strong>Siguiente paso.</strong> Agrega los productos y las cantidades que necesita la sucursal.</span>
+                        <span invisible="state != 'draft' or not line_ids"><strong>Siguiente paso.</strong> Revisa las cantidades y pulsa Enviar solicitud para que almacén prepare la salida.</span>
+                        <span invisible="state != 'sent'"><strong>Solicitud enviada.</strong> El personal de almacén puede pulsar Preparar salida para empezar.</span>
+                        <span invisible="state != 'progress'"><strong>Resurtido en proceso.</strong> Abre Transferencias para revisar la salida. En Productos puedes consultar cuánto se recibió y cuánto falta.</span>
+                    </div>
                     <div class="oe_title">
-                        <span class="text-muted">Pedido de existencias</span>
+                        <span class="text-muted">Solicitud de resurtido</span>
                         <h1><field name="name"/></h1>
                     </div>
+                    <field name="available_source_company_ids" invisible="1"/>
+                    <field name="available_destination_company_ids" invisible="1"/>
+                    <field name="supply_route_issue" invisible="1"/>
+                    <div class="d-flex flex-wrap align-items-center gap-2 mb-3"
+                         groups="stock.group_stock_user" invisible="state != 'draft'">
+                        <span>¿Moverás productos entre ubicaciones de la misma compañía?</span>
+                        <a href="/odoo/action-stock.action_picking_tree_internal" target="_blank"
+                           rel="noopener" class="btn btn-secondary">Abrir traslados internos</a>
+                    </div>
+                    <div class="alert alert-warning mb-2" role="alert"
+                         invisible="state != 'draft' or not supply_route_issue">
+                        <div invisible="supply_route_issue not in ('missing_destination', 'destination')">
+                            <span invisible="not available_destination_company_ids">
+                                <strong>Elige la sucursal que recibirá los productos.</strong>
+                            </span>
+                            <span invisible="available_destination_company_ids">
+                                <strong>No hay una sucursal receptora activa.</strong>
+                                En el selector de compañías, arriba a la derecha, marca también la sucursal que recibirá los productos.
+                                Si no aparece, solicita acceso a esa sucursal.
+                            </span>
+                        </div>
+                        <div invisible="supply_route_issue != 'invalid'">
+                            <strong>Elige de nuevo la sucursal que envía.</strong>
+                            El origen guardado no se puede usar para esta solicitud.
+                            <button name="action_reselect_supply_origin" type="object" string="Quitar origen anterior"
+                                    class="btn btn-link p-0" invisible="purchase_id or not id"/>
+                        </div>
+                        <div invisible="supply_route_issue != 'incomplete'">
+                            <strong>Completa los datos de envío y recepción.</strong>
+                            Si el almacén que necesitas no aparece, pide a tu administrador que revise la configuración de esa sucursal.
+                        </div>
+                        <div invisible="supply_route_issue != 'unavailable' and (supply_route_issue != 'invalid' or available_source_company_ids)">
+                            <strong>No hay una sucursal disponible para enviar.</strong>
+                            Activa la sucursal en el selector de compañías o pide a tu administrador que revise la configuración de resurtido.
+                        </div>
+                    </div>
                     <group>
-                        <group>
-                            <field name="expected_date" readonly="state != 'draft'"/>
-                            <field name="delivery_policy" readonly="state != 'draft'"/>
-                            <field name="source_company_id" readonly="state != 'draft'" required="1"
-                                   domain="[('id', 'in', context.get('allowed_company_ids', [])), ('branch_supply_center', '=', True)]"
+                        <group string="¿Quién recibe?">
+                            <field name="company_id" readonly="state != 'draft'" string="Sucursal"
+                                   placeholder="Elige la sucursal que recibe"
+                                   domain="[('id', 'in', available_destination_company_ids)]"
                                    options="{'no_create': True}"/>
-                            <field name="source_warehouse_id" readonly="state != 'draft'"
-                                   required="1" domain="[('company_id', '=', source_company_id)]"
-                                   options="{'no_create': True}"/>
-                            <field name="source_location_id" options="{'no_open': True}"/>
-                            <field name="user_id"/>
-                        </group>
-                        <group>
-                            <field name="company_id" readonly="state != 'draft'" string="Sucursal destino"
-                                   domain="[('id', 'in', context.get('allowed_company_ids', [])), ('branch_requisition_allowed', '=', True)]"
-                                   options="{'no_create': True}"/>
-                            <field name="warehouse_id" string="Almacén destino" readonly="state != 'draft'"
+                            <field name="warehouse_id" string="Almacén" readonly="state != 'draft'"
+                                   invisible="state == 'draft' and supply_route_issue in ('missing_destination', 'destination')"
+                                   placeholder="Elige el almacén que recibe"
                                    domain="[('company_id', '=', company_id)]"
                                    options="{'no_create': True}"/>
-                            <field name="destination_location_id" options="{'no_open': True}"/>
-                            <field name="route_name"/>
+                        </group>
+                        <group string="¿Quién envía?" invisible="state == 'draft' and supply_route_issue in ('missing_destination', 'destination')">
+                            <field name="source_company_id" readonly="state != 'draft'"
+                                   string="Sucursal" placeholder="Elige la sucursal que envía"
+                                   domain="[('id', 'in', available_source_company_ids)]"
+                                   options="{'no_create': True}"/>
+                            <field name="source_warehouse_id" readonly="state != 'draft' or not source_company_id"
+                                   string="Almacén" placeholder="Elige el almacén que envía"
+                                   invisible="state == 'draft' and not source_company_id"
+                                   domain="[('company_id', '=', source_company_id)]"
+                                   options="{'no_create': True}"/>
                         </group>
                     </group>
                     <notebook>
-                        <page string="Elementos" name="elements">
+                        <page string="Productos" name="elements">
+                            <p class="text-muted mb-2" invisible="state != 'draft' or line_ids or not supply_route_issue">
+                                Agrega los productos que necesita la sucursal y escribe la cantidad de cada uno.
+                            </p>
                             <field name="line_ids" readonly="state != 'draft'">
                                 <list editable="bottom" decoration-success="state == 'done'" decoration-muted="state == 'cancel'">
+                                    <control><create string="Agregar producto"/></control>
                                     <field name="product_id" domain="[('type', '=', 'consu')]"/>
-                                    <field name="product_uom_id"/>
-                                    <field name="route_name"/>
-                                    <field name="quantity"/>
-                                    <field name="quantity_progress"/>
-                                    <field name="quantity_done"/>
-                                    <field name="quantity_pending"/>
-                                    <field name="quantity_reserved" optional="show"/>
-                                    <field name="source_free_qty" optional="show"/>
+                                    <field name="quantity" string="Cantidad solicitada"/>
+                                    <field name="product_uom_id" string="Unidad" optional="show"/>
+                                    <field name="route_name" optional="hide"/>
+                                    <field name="quantity_progress" optional="hide"/>
+                                    <field name="quantity_done" string="Recibido" column_invisible="parent.state == 'draft'"/>
+                                    <field name="quantity_pending" string="Pendiente" column_invisible="parent.state == 'draft'"/>
+                                    <field name="quantity_reserved" optional="hide"/>
+                                    <field name="source_free_qty" string="Disponible en origen" optional="hide"/>
                                     <field name="source_physical_qty" optional="hide"/>
                                     <field name="source_reserved_qty" optional="hide"/>
                                     <field name="source_forecast_qty" optional="hide"/>
-                                    <field name="state" widget="badge"/>
+                                    <field name="state" widget="badge" column_invisible="parent.state == 'draft'"/>
                                 </list>
                             </field>
                         </page>
-                        <page name="request_followup" string="Seguimiento">
+                        <page name="delivery_details" string="Detalles de entrega">
                             <group>
-                                <group string="Requisición de compra">
+                                <group>
+                                    <field name="expected_date" readonly="state != 'draft'"/>
+                                    <field name="delivery_policy" readonly="state != 'draft'"/>
+                                    <field name="user_id"/>
+                                </group>
+                                <group>
+                                    <field name="destination_location_id" options="{'no_open': True}"/>
+                                    <field name="source_location_id" options="{'no_open': True}"/>
+                                    <field name="route_name" invisible="supply_route_issue and state == 'draft'"/>
+                                </group>
+                            </group>
+                        </page>
+                        <page name="request_followup" string="Compra y cierre">
+                            <group>
+                                <group string="Compra por faltante" groups="purchase.group_purchase_user">
+                                    <div colspan="2" class="text-muted" invisible="purchase_id or state in ('done', 'cancel')">
+                                        Si el almacén que envía no tiene suficiente producto, elige un proveedor para preparar la compra por la cantidad faltante.
+                                    </div>
                                     <field name="partner_id" domain="[('is_purchase_contact', '=', True)]"
                                            readonly="purchase_id"/>
                                     <field name="requisition_ref"/>
                                     <field name="purchase_id"/>
                                     <field name="purchase_state"/>
+                                    <button name="action_create_purchase" type="object" string="Preparar compra del faltante"
+                                            colspan="2" class="btn btn-secondary"
+                                            invisible="purchase_id or not partner_id or not line_ids or state in ('done', 'cancel') or supply_route_issue"/>
                                 </group>
                                 <group string="Cierre de solicitud">
-                                    <field name="closure_reason"/>
+                                    <field name="closure_reason" string="Motivo"
+                                           placeholder="Explica por qué cancelas la solicitud o cierras lo pendiente"
+                                           readonly="state in ('done', 'cancel')"/>
                                     <field name="remainder_closed"/>
+                                    <button name="action_cancel_request" type="object" string="Cancelar solicitud"
+                                            colspan="2" class="btn btn-secondary"
+                                            invisible="not closure_reason or state in ('done', 'cancel')"
+                                            confirm="¿Quieres cancelar la solicitud y sus transferencias pendientes?"/>
+                                    <button name="action_close_remainder" type="object" string="Cerrar lo pendiente"
+                                            colspan="2" class="btn btn-secondary"
+                                            invisible="state != 'progress' or remainder_closed or not closure_reason"
+                                            confirm="¿Quieres cerrar las cantidades pendientes de esta solicitud?"/>
                                 </group>
                             </group>
                         </page>
@@ -172,6 +242,29 @@
         <field name="view_mode">list,form</field>
         <field name="search_view_id" ref="branch_purchase_request_search"/>
     </record>
+    <record id="view_branch_supply_roles_list" model="ir.ui.view">
+        <field name="name">res.company.branch.supply.roles.list</field>
+        <field name="model">res.company</field>
+        <field name="arch" type="xml">
+            <list string="Sucursales de resurtido" editable="bottom" create="0" delete="0" duplicate="0">
+                <field name="id" column_invisible="True"/>
+                <field name="name" string="Sucursal" readonly="1"/>
+                <field name="root_id" string="Empresa principal" readonly="1"/>
+                <field name="branch_supply_role"/>
+                <field name="branch_warehouse_id" domain="[('company_id', '=', id)]" options="{'no_create': True}"/>
+                <field name="branch_requisition_allowed" readonly="1"/>
+            </list>
+        </field>
+    </record>
+    <record id="action_branch_supply_roles" model="ir.actions.act_window">
+        <field name="name">Sucursales de resurtido</field>
+        <field name="res_model">res.company</field>
+        <field name="view_mode">list</field>
+        <field name="view_id" ref="view_branch_supply_roles_list"/>
+    </record>
+    <menuitem id="menu_branch_supply_roles" name="Sucursales de resurtido"
+              parent="stock.menu_stock_config_settings" action="action_branch_supply_roles"
+              sequence="45" groups="base.group_erp_manager"/>
     <menuitem id="menu_branch_purchase_requests" name="Resurtido entre sucursales"
               parent="stock.menu_stock_transfers" action="action_branch_purchase_requests"
               sequence="25" groups="stock.group_stock_user"/>

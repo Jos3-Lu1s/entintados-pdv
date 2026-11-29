@@ -4,7 +4,11 @@
 }
 
 .o_sale_quotation table { width: 100%; border-collapse: collapse; }
-.o_sale_quotation th, .o_sale_quotation td { padding: 0; border: 0; vertical-align: top; }
+.o_sale_quotation table, .o_sale_quotation thead, .o_sale_quotation tbody,
+.o_sale_quotation tfoot, .o_sale_quotation tr, .o_sale_quotation th, .o_sale_quotation td {
+    border: 0 !important;
+}
+.o_sale_quotation th, .o_sale_quotation td { padding: 0; vertical-align: top; }
 .o_sale_quotation .o_sq_num { text-align: right; white-space: nowrap; }
 .o_sale_quotation .o_sq_center { text-align: center; }
 .o_sale_quotation .o_sq_card { border: 1px solid #e7e7e7; border-radius: 8px; overflow: hidden; }
@@ -31,10 +35,12 @@
 .o_sale_quotation .o_sq_pairs td:first-child { width: 1%; white-space: nowrap; font-weight: 700; }
 .o_sale_quotation .o_sq_intro { margin: 6px 0 17px; }
 
-.o_sale_quotation .o_sq_lines { table-layout: fixed; border: 1px solid #e7e7e7; }
+.o_sale_quotation .o_sq_lines { table-layout: fixed; }
 .o_sale_quotation .o_sq_lines thead { display: table-header-group; }
 .o_sale_quotation .o_sq_lines tr { page-break-inside: avoid; }
 .o_sale_quotation .o_sq_lines th, .o_sale_quotation .o_sq_lines td { padding: 4px 6px; }
+.o_sale_quotation table.o_sq_lines { border: 1px solid #e7e7e7 !important; }
+.o_sale_quotation .o_sq_lines tbody tr + tr > td { border-top: 1px solid #e7e7e7 !important; }
 .o_sale_quotation .o_sq_lines th { background: #efecd9; color: #173b80; text-align: left; }
 .o_sale_quotation .o_sq_lines th.o_sq_num { text-align: right; }
 .o_sale_quotation .o_sq_col_qty { width: 10%; }
@@ -46,9 +52,9 @@
 
 .o_sale_quotation .o_sq_totals { margin-top: 9px; page-break-inside: avoid; }
 .o_sale_quotation .o_sq_totals_amounts { width: 50%; }
-.o_sale_quotation .o_sq_amounts { border: 1px solid #e7e7e7; }
+.o_sale_quotation table.o_sq_amounts { border: 1px solid #e7e7e7 !important; }
 .o_sale_quotation .o_sq_totals td { padding: 4px 5px; }
-.o_sale_quotation .o_sq_untaxed td, .o_sale_quotation .o_sq_grand td { border-top: 1px solid #222; font-weight: 700; }
+.o_sale_quotation .o_sq_untaxed td, .o_sale_quotation .o_sq_grand td { border-top: 1px solid #d4d0c8 !important; font-weight: 700; }
 
 .o_sale_quotation .o_sq_closing { margin-top: 4px; page-break-inside: avoid; color: #173b80; font-weight: 600; }
 .o_sale_quotation .o_sq_terms > div { margin-bottom: 3px; }

@@ -186,11 +186,45 @@ class TestPosSaleOrderImport(TransactionCase):
         self.assertAlmostEqual(quote.amount_total, ticket.amount_total)
         self.assertEqual(quote.amount_unpaid, 0.0)
 
-    def test_draft_ticket_does_not_change_the_quotation(self):
+    def test_draft_ticket_updates_quotation_without_recording_payment(self):
         quote = self._quote(self.product)
-        self._charge([self._pos_line(quote.order_line, 80.0)], state='draft')
+        self._charge([self._pos_line(quote.order_line, 80.0, qty=3)], state='draft')
         self.assertEqual(quote.state, 'draft')
-        self.assertEqual(quote.order_line.price_unit, 100.0)
+        self.assertEqual(quote.order_line.price_unit, 80.0)
+        self.assertEqual(quote.order_line.product_uom_qty, 3.0)
+        self.assertAlmostEqual(quote.amount_unpaid, quote.amount_total)
+
+    def test_draft_ticket_adds_and_removes_quotation_products(self):
+        quote = self._quote(self.product)
+        original = quote.order_line
+        extra = self._pos_line(original, 50.0, qty=1, product_id=self.gift.id,
+                               sale_order_line_id=False, sale_order_origin_id=False)
+        ticket = self._charge([self._pos_line(original, 100.0), extra], state='draft')
+        self.assertEqual(quote.order_line.product_id, self.product | self.gift)
+        self.assertEqual(ticket.lines.filtered(lambda line: line.product_id == self.gift).sale_order_line_id.product_id,
+                         self.gift)
+        self.env['pos.order'].sync_from_ui([{
+            'uuid': ticket.uuid, 'access_token': ticket.access_token, 'session_id': ticket.session_id.id,
+            'state': 'draft', 'lines': [Command.delete(ticket.lines.filtered(
+                lambda line: line.sale_order_line_id == original).id)],
+            'amount_paid': 0, 'amount_tax': 0, 'amount_total': 50, 'amount_return': 0,
+        }])
+        self.assertFalse(original.exists())
+        self.assertEqual(quote.order_line.product_id, self.gift)
+        self.assertAlmostEqual(quote.amount_unpaid, 50)
+
+    def test_repeated_product_updates_existing_line_even_after_a_cancelled_ticket(self):
+        quote = self._quote(self.product)
+        original = quote.order_line
+        cancelled = self._charge([self._pos_line(original, 100.0)], state='draft')
+        cancelled.action_pos_order_cancel()
+        extra = self._pos_line(original, 100.0, qty=1, sale_order_line_id=False, sale_order_origin_id=False)
+        ticket = self._charge([self._pos_line(original, 100.0), extra], state='draft')
+        self.assertEqual(ticket.state, 'draft')
+        self.assertEqual(quote.order_line, original)
+        self.assertEqual(original.product_uom_qty, 3.0)
+        self.assertEqual(ticket.lines.sale_order_line_id, original)
+        self.assertAlmostEqual(quote.amount_unpaid, 300)
 
     def test_split_lines_with_different_prices_leave_the_sale_line(self):
         quote = self._quote(self.product)

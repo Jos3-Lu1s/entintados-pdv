@@ -1,6 +1,6 @@
 from markupsafe import Markup
 
-from odoo import api, fields, models
+from odoo import _, api, fields, models
 from odoo.tools.misc import formatLang
 
 
@@ -27,7 +27,8 @@ class SaleTintWizard(models.TransientModel):
     preview_html = fields.Html(string='Productos del entintado', compute='_compute_price')
     recipe = fields.Text(string='Fórmula por envase', compute='_compute_recipe')
 
-    @api.depends('formula_id', 'base_id', 'quantity', 'order_id.fiscal_position_id', 'order_id.currency_id')
+    @api.depends('formula_id', 'base_id', 'quantity', 'order_id.partner_id',
+                 'order_id.fiscal_position_id', 'order_id.currency_id')
     def _compute_price(self):
         point = self.env.ref('entintados_pdv.uom_tint_point')
         for wizard in self:
@@ -39,23 +40,21 @@ class SaleTintWizard(models.TransientModel):
             items = [(wizard.base_id, wizard.base_id.uom_id, 1)] + [
                 (dose.colorant_id, point, dose.points) for dose in wizard.formula_id.line_ids.sorted('sequence')]
             rows = []
-            untaxed = total = unit = 0
             quantity = max(wizard.quantity, 0)
             order = wizard.order_id
+            details = order._tint_price_details(wizard.formula_id, wizard.base_id)
             money = lambda value: formatLang(wizard.env, value, currency_obj=wizard.currency_id)
             for product, uom, per_container in items:
-                price = order._tint_component_price(product, uom)
+                price = (details['base_price'] if product == wizard.base_id
+                         else order._tint_component_price(product, uom))
                 taxes = order.fiscal_position_id.map_tax(product.taxes_id._filter_taxes_by_company(order.company_id))
                 amounts = taxes.compute_all(price, wizard.currency_id, per_container * quantity,
                                             product=product, partner=order.partner_id)
-                unit += price * per_container
-                untaxed += amounts['total_excluded']
-                total += amounts['total_included']
                 rows.append(Markup('<tr><td>%s</td><td class="text-end">%s %s</td>'
                                    '<td class="text-end">%s</td><td class="text-end">%s</td></tr>') % (
                     product.display_name, formatLang(wizard.env, per_container * quantity, digits=4),
                     uom.display_name, money(price), money(amounts['total_excluded'])))
-            unit = order._tint_unit_price(wizard.formula_id, wizard.base_id)
+            unit = details['price']
             base_taxes = order.fiscal_position_id.map_tax(wizard.base_id.taxes_id._filter_taxes_by_company(order.company_id))
             charged = base_taxes.compute_all(unit, wizard.currency_id, quantity,
                                             product=wizard.base_id, partner=order.partner_id)
@@ -68,6 +67,23 @@ class SaleTintWizard(models.TransientModel):
                 '<thead><tr><th>Producto</th><th class="text-end">Cantidad total</th>'
                 '<th class="text-end">Precio unitario</th><th class="text-end">Subtotal</th></tr></thead>'
                 '<tbody>%s</tbody></table></div>') % Markup('').join(rows)
+            limits = []
+            if details['minimum']:
+                limits.append(_('Mínimo %(price)s', price=money(details['minimum'])))
+            if details['maximum']:
+                limits.append(_('Máximo %(price)s', price=money(details['maximum'])))
+            if limits:
+                wizard.preview_html += Markup('<p class="text-muted mb-1">%s</p>') % (
+                    _('Rango de la línea por presentación (%(limits)s)', limits=' · '.join(limits)))
+            status = {
+                'min': _('Ajustado al mínimo'),
+                'max': _('Ajustado al máximo'),
+                'fixed': _('Precio fijo acordado para la base'),
+            }.get(details['status'])
+            price_label = _('Precio por envase %(price)s', price=money(unit))
+            if status:
+                price_label += ' · ' + status
+            wizard.preview_html += Markup('<p class="fw-semibold mb-0">%s</p>') % price_label
 
     @api.depends('formula_id')
     def _compute_recipe(self):

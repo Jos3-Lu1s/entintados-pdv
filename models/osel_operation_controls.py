@@ -68,7 +68,8 @@ class ResConfigSettings(models.TransientModel):
     _inherit = 'res.config.settings'
 
     stock_control_department_id = fields.Many2one(related='company_id.stock_control_department_id', readonly=False)
-    branch_supply_center = fields.Boolean(related='company_id.branch_supply_center', readonly=False)
+    branch_supply_center = fields.Boolean(related='company_id.branch_supply_center')
+    branch_supply_role = fields.Selection(related='company_id.branch_supply_role', readonly=False)
     stock_clarification_days = fields.Integer(related='company_id.stock_clarification_days', readonly=False)
     stock_require_signature = fields.Boolean(related='company_id.stock_require_signature', readonly=False)
     stock_require_receipt_evidence = fields.Boolean(related='company_id.stock_require_receipt_evidence', readonly=False)

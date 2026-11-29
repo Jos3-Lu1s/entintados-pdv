@@ -45,14 +45,37 @@ class SaleOrder(models.Model):
         return self._tint_sale_price(product, product.lst_price, uom)
 
     def _tint_unit_price(self, formula, base):
+        return self._tint_price_details(formula, base)['price']
+
+    def _tint_price_details(self, formula, base):
         self.ensure_one()
         point = self.env.ref('entintados_pdv.uom_tint_point')
         base = base.with_company(self.company_id)
-        price = base.lst_price + sum(
+        agreement = self.partner_id.with_company(self.company_id)._get_partner_pricing_rule(base)
+        fixed = agreement['type'] == 'fixed_price'
+        base_price = agreement['price'] if fixed else base.lst_price
+        theoretical = base_price + sum(
             dose.colorant_id.uom_id._compute_price(
                 dose.colorant_id.with_company(self.company_id).lst_price, point) * dose.points
             for dose in formula.line_ids)
-        return self._tint_sale_price(base, price)
+        presentation = base.lines_product_id.presentation_line_ids.filtered(
+            lambda item: item.line_id.active and item.presentation_id == base.tint_size_id)[:1]
+        minimum = presentation.price_min
+        maximum = presentation.price_max
+        price = theoretical
+        status = 'fixed' if fixed else 'normal'
+        if not fixed:
+            if minimum and price < minimum:
+                price, status = minimum, 'min'
+            elif maximum and price > maximum:
+                price, status = maximum, 'max'
+        return {
+            'price': self._tint_sale_price(base, price),
+            'base_price': self._tint_sale_price(base, base_price),
+            'minimum': self._tint_sale_price(base, minimum) if minimum else 0,
+            'maximum': self._tint_sale_price(base, maximum) if maximum else 0,
+            'status': status,
+        }
 
     def _tint_base_description(self, snapshot):
         self.ensure_one()

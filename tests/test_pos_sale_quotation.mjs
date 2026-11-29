@@ -13,6 +13,9 @@ const quotationUtils = readUtil('quotation_print.js') + readUtil('sale_order_imp
 function fixture(fail = false) {
     class ControlButtons {}
     class TicketScreen {}
+    class NativeProductScreen { setup() {} }
+    class ProductScreen extends NativeProductScreen {}
+    const productEffects = [];
     class NativePosStore {
         async _processSaleOrder() {
             assert.fail('The native action menu must not open');
@@ -36,7 +39,8 @@ function fixture(fail = false) {
     }
     class PosOrderline extends NativePosOrderline {}
     const BranchStockDialog = class {};
-    vm.runInNewContext(quotationUtils + source, { ControlButtons, TicketScreen, PosStore, PosOrderline, PosOrder: class {}, PaymentScreen: class {}, useService() {}, ask: async () => true,
+    vm.runInNewContext(quotationUtils + source, { ControlButtons, TicketScreen, PosStore, PosOrderline, PosOrder: class {}, PaymentScreen: class {}, ProductScreen,
+        useEffect: (...args) => productEffects.push(args), useService() {}, ask: async () => true,
         BranchStockDialog, FormViewDialog: class {}, SelectCreateDialog: class {},
         requiresPosStock: (product) => Boolean(product?.is_storable),
         downloadFile: (...args) => downloads.push(args),
@@ -69,8 +73,52 @@ function fixture(fail = false) {
             } },
             removePendingOrder() { calls.push('removePending'); }, removeOrder() { calls.push('remove'); },
             navigate() {}, addNewOrder() {} } });
-    return { button, calls, PosStore, PosOrderline, TicketScreen, BranchStockDialog, downloads };
+    return { button, calls, PosStore, PosOrderline, TicketScreen, BranchStockDialog, downloads, ProductScreen, productEffects };
 }
+
+test('saves and leaves an imported ticket without cancelling it', async () => {
+    const { button } = fixture();
+    const order = button.pos.getOrder();
+    order.lines[0].sale_order_origin_id = { id: 42 };
+    const actions = [];
+    button.pos.addPendingOrder = (ids) => actions.push(['pending', ids[0]]);
+    button.pos.syncAllOrders = async ({ orders }) => {
+        assert.equal(orders[0], order);
+        actions.push('sync');
+    };
+    button.props.close = () => actions.push('close');
+    button.pos.navigate = (screen) => actions.push(screen);
+    assert.equal(button.canLeaveImportedQuotation, true);
+    await button.leaveImportedQuotation();
+    assert.deepEqual(actions, [['pending', order.id], 'sync', 'close', 'TicketScreen']);
+    assert.equal(order.state, 'draft');
+});
+
+test('queues edits to an imported draft for synchronization before payment', () => {
+    const { ProductScreen, productEffects } = fixture();
+    const order = { id: 10, state: 'draft', uiState: {}, lines: [{ uuid: 'line', qty: 2 }] };
+    const pending = [];
+    const screen = Object.assign(new ProductScreen(), {
+        currentOrder: order,
+        pos: {
+            addPendingOrder: (ids) => pending.push(...ids),
+            syncAllOrdersDebounced: () => pending.push('sync'),
+        },
+    });
+    screen.setup();
+    const [schedule, dependencies] = productEffects[0];
+    schedule(...dependencies());
+    assert.deepEqual(pending, []);
+    order.lines[0].sale_order_origin_id = { id: 42 };
+    const initial = dependencies()[1];
+    schedule(...dependencies());
+    order.lines[0].qty = 3;
+    assert.notEqual(dependencies()[1], initial);
+    schedule(...dependencies());
+    order.lines = [];
+    schedule(...dependencies());
+    assert.deepEqual(pending, [10, 'sync', 10, 'sync', 10, 'sync']);
+});
 
 test('filters orders marked To Invoice and invoiced quotations from the import selector', async () => {
     const { button } = fixture();

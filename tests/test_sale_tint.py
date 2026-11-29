@@ -35,6 +35,28 @@ class TestSaleTint(TransactionCase):
     def _order(self):
         return self.env['sale.order'].create({'partner_id': self.partner.id})
 
+    def test_tint_price_uses_line_and_presentation_limits_in_preview_and_order(self):
+        scheme = self.env['tint.schema'].create({'name': 'Esquema rango QA'})
+        line = self.env['lines.product'].create({'name': 'Línea rango QA', 'scheme': scheme.id})
+        self.base.product_tmpl_id.lines_product_id = line
+        limits = self.env['lines.product.presentation'].create({
+            'line_id': line.id, 'presentation_id': self.size.id, 'price_min': 250, 'price_max': 300,
+        })
+        order = self._order()
+        wizard = self.env['sale.tint.wizard'].new({
+            'order_id': order.id, 'base_id': self.base.id, 'formula_id': self.formula.id,
+        })
+        self.assertEqual(wizard.unit_price, 250)
+        self.assertEqual(order._apply_tint(self.formula, self.base, 1).price_unit, 250)
+        limits.write({'price_min': 150, 'price_max': 210})
+        self.assertEqual(self._order()._tint_price_details(self.formula, self.base)['status'], 'max')
+        self.assertEqual(self._order()._apply_tint(self.formula, self.base, 1).price_unit, 210)
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'product_id': self.base.id, 'applied_on': '0_product',
+            'rule_type': 'fixed_price', 'fixed_price': 100,
+        })
+        self.assertEqual(self._order()._apply_tint(self.formula, self.base, 1).price_unit, 124)
+
     def _stock_lookup(self, order, **values):
         return self.env['product.stock.lookup'].create({
             'sale_order_id': order.id, 'product_id': self.base.id,

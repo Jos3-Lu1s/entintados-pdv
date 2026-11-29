@@ -47,14 +47,14 @@
              t-att-data-oe-id="doc.id"
              t-att-data-oe-lang="doc.env.context.get('lang')">
             <style t-out="quotation_style"/>
-            <table class="o_sq_header">
+            <table class="o_sq_header o_ignore_layout_styling">
                 <tr>
                     <td class="o_sq_brand">
                         <div class="o_sq_card">
                             <div class="o_sq_logo">
                                 <img t-if="company.logo" t-att-src="image_data_uri(company.logo)" alt="Logotipo de la empresa"/>
                             </div>
-                            <table class="o_sq_reference">
+                            <table class="o_sq_reference o_ignore_layout_styling">
                                 <tr>
                                     <td class="o_sq_title" t-out="quotation['title']"/>
                                     <td class="o_sq_folio" t-out="doc.name"/>
@@ -93,7 +93,7 @@
                 company.city,
                 company.country_id.name,
             ]))"/>
-            <table class="o_sq_footer">
+            <table class="o_sq_footer o_ignore_layout_styling">
                 <tr>
                     <td class="o_sq_footer_mark">
                         <img class="o_sq_watermark" t-att-src="doc._quotation_report_image(watermark=True)" alt="Súper Asesor Osel"/>
@@ -136,12 +136,12 @@
     <template id="sale_quotation_info">
         <t t-set="customer" t-value="quotation['customer']"/>
         <t t-set="shipping" t-value="doc.partner_shipping_id"/>
-        <table class="o_sq_info">
+        <table class="o_sq_info o_ignore_layout_styling">
             <tr>
                 <td class="o_sq_customer">
                     <div class="o_sq_card">
                         <div class="o_sq_band">En atención a:</div>
-                        <table class="o_sq_pairs">
+                        <table class="o_sq_pairs o_ignore_layout_styling">
                             <tr t-if="customer.ref"><td>Clave</td><td t-out="customer.ref"/></tr>
                             <tr><td>Nombre</td><td class="o_sq_partner_name" t-out="customer.name"/></tr>
                             <tr t-if="doc.user_id"><td>Agente</td><td t-out="doc.user_id.name"/></tr>
@@ -154,7 +154,7 @@
                 <td class="o_sq_contact">
                     <div class="o_sq_card">
                         <div class="o_sq_contact_name" t-out="shipping.name or customer.name"/>
-                        <table class="o_sq_pairs">
+                        <table class="o_sq_pairs o_ignore_layout_styling">
                             <tr t-if="shipping.phone"><td>Teléfono:</td><td t-out="shipping.phone"/></tr>
                             <tr t-if="shipping.street or shipping.street2">
                                 <td>Dirección:</td><td t-out="' '.join(filter(None, [shipping.street, shipping.street2]))"/>
@@ -173,7 +173,7 @@
     </template>
 
     <template id="sale_quotation_lines">
-        <table class="o_sq_lines" name="sale_quotation_lines">
+        <table class="o_sq_lines o_ignore_layout_styling" name="sale_quotation_lines">
             <thead>
                 <tr>
                     <th class="o_sq_col_qty">Cantidad</th>
@@ -224,11 +224,11 @@
     </template>
 
     <template id="sale_quotation_totals">
-        <table class="o_sq_totals" name="sale_quotation_totals">
+        <table class="o_sq_totals o_ignore_layout_styling" name="sale_quotation_totals">
             <tr>
                 <td/>
                 <td class="o_sq_totals_amounts">
-                    <table class="o_sq_amounts">
+                    <table class="o_sq_amounts o_ignore_layout_styling">
                         <t>
                             <tr name="sale_quotation_gross">
                                 <td class="o_sq_amount_label">Importe antes del descuento</td>
@@ -260,7 +260,7 @@
     </template>
 
     <template id="sale_quotation_closing">
-        <table class="o_sq_closing" name="sale_quotation_closing">
+        <table class="o_sq_closing o_ignore_layout_styling" name="sale_quotation_closing">
             <tr>
                 <td class="o_sq_terms">
                     <div>Importe con letra: <span t-out="currency.amount_to_text(doc.amount_total)"/></div>

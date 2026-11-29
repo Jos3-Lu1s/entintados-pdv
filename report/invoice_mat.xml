@@ -26,7 +26,7 @@
     <t t-set="mat_agent" t-value="mat_header['agent']"/>
     <t t-set="company_logo" t-value="o.company_id.sudo().logo"/>
     <div class="mat-document-header">
-        <table class="o_sq_header"><tr>
+        <table class="o_sq_header o_ignore_layout_styling"><tr>
             <td class="o_sq_logo">
                 <img t-if="company_logo" t-att-src="image_data_uri(company_logo)" alt="Logotipo de la empresa"/>
             </td>
@@ -43,7 +43,7 @@
                 <div class="o_sq_date">Etapa <strong t-out="mat_header['stage']"/></div>
             </td>
         </tr></table>
-        <table class="mat-info"><tr>
+        <table class="mat-info o_ignore_layout_styling"><tr>
             <td style="width:36%;">
                 <div class="mat-heading">Cliente</div>
                 <strong t-field="mat_partner.name"/>
@@ -82,6 +82,8 @@
                 <style>
                     .mat-invoice {font-family: Arial, sans-serif; font-size:13px; color:#111; width:100%; overflow-wrap:break-word; word-wrap:break-word;}
                     .mat-invoice table {width:100%;}
+                    .mat-invoice table, .mat-invoice thead, .mat-invoice tbody,
+                    .mat-invoice tfoot, .mat-invoice tr, .mat-invoice th, .mat-invoice td {border:0 !important;}
                     .mat-invoice .text-end {text-align:right;}
                     .mat-invoice .row {width:100%;}
                     .mat-invoice {direction:ltr;text-align:left;}
@@ -120,11 +122,10 @@
                     .mat-invoice .mat-document-header {font-family:'IBM Plex Sans','Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:1.45;color:#1d1d1b;}
                     .mat-invoice .mat-document-header table {border-collapse:collapse;border-spacing:0;}
                     .mat-invoice .mat-document-header td {padding:0;border:0;vertical-align:top;}
-                    .mat-invoice .mat-document-header .o_sq_header {border-bottom:1px solid #1d1d1b;}
                     .mat-invoice .o_sq_header td {vertical-align:bottom;padding-bottom:18px;}
                     .mat-invoice .o_sq_header .o_sq_logo {width:154px;vertical-align:middle;}
                     .mat-invoice .o_sq_logo img {max-width:136px;max-height:52px;}
-                    .mat-invoice .o_sq_header .o_sq_company {vertical-align:middle;padding-left:18px;border-left:1px solid #e2e0db;font-size:11px;color:#5f5d58;}
+                    .mat-invoice .o_sq_header .o_sq_company {vertical-align:middle;padding-left:18px;border-left:1px solid #e2e0db !important;font-size:11px;color:#5f5d58;}
                     .mat-invoice .o_sq_company_name {font-size:12.5px;font-weight:600;color:#1d1d1b;letter-spacing:.01em;}
                     .mat-invoice .o_sq_title_cell {text-align:right;}
                     .mat-invoice .o_sq_title {font-size:10px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:#2c4f8f;}
@@ -151,7 +152,7 @@
     .mat-invoice .mat-info .mat-heading {margin-bottom:8px;}
     .mat-invoice .mat-panel {border:0;border-radius:0;box-shadow:none;background:#f5f4f1;}
     .mat-invoice .mat-lines,.mat-invoice .mat-summary {border-radius:0;border-collapse:collapse;}
-    .mat-invoice .mat-lines td,.mat-invoice .mat-lines th,.mat-invoice .mat-summary td {border:1px solid #d4d0c8;}
+    .mat-invoice .mat-lines td,.mat-invoice .mat-lines th,.mat-invoice .mat-summary td {border:1px solid #d4d0c8 !important;}
     .mat-invoice .mat-summary {width:42%;}
     .mat-invoice .mat-summary .o_total {background:#f1e9d4;color:#24468d;}
 </style>
@@ -217,7 +218,7 @@
             <t t-if="o.move_type == 'out_invoice'">
                 <t t-set="mat_lines" t-value="o._get_move_lines_to_report()"/>
                 <t t-set="mat_discount" t-value="any(line.discount for line in mat_lines)"/>
-                <table class="mat-lines" name="mat_invoice_lines" dir="ltr">
+                <table class="mat-lines o_ignore_layout_styling" name="mat_invoice_lines" dir="ltr">
                     <thead><tr>
                         <th>Cantidad</th><th>Código</th><th>Unidad</th><th>Clave SAT</th><th>U.SAT</th>
                         <th style="width:26%;">Descripción</th><th t-if="mat_discount">Descuento</th><th>Valor unitario</th><th>Importe</th>
@@ -249,7 +250,7 @@
             <t t-if="o.move_type == 'out_invoice'">
                 <t t-set="mat_summary" t-value="o._mat_invoice_discount_summary()"/>
                 <div class="mat-summary-block" style="display:block;width:100%;flex:0 0 100%;clear:both;">
-                <table class="mat-summary" name="mat_invoice_summary">
+                <table class="mat-summary o_ignore_layout_styling" name="mat_invoice_summary">
                     <tbody>
                         <tr t-if="mat_summary['discount'] or mat_summary['adjustments']"><td>Importe antes de descuentos y ajustes</td><td class="text-end"><span t-out="mat_summary['gross']" t-options="{'widget':'monetary','display_currency':o.currency_id}"/></td></tr>
                         <tr t-if="mat_summary['discount']"><td>Descuentos</td><td class="text-end"><span t-out="mat_summary['discount']" t-options="{'widget':'monetary','display_currency':o.currency_id}"/></td></tr>

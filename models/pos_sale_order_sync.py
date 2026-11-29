@@ -1,4 +1,6 @@
-from odoo import _, api, models
+import math
+
+from odoo import _, api, Command, models
 
 from .sale_order_line import POS_CHARGED_PRICES
 from .sale_tint import _TINT_OPERATION
@@ -17,54 +19,151 @@ class PosOrderSaleSync(models.Model):
         # re-evaluates promotions while the ticket already counts as invoiced on the line.
         return super(PosOrderSaleSync, self.with_context(pos_charged_prices=POS_CHARGED_PRICES)).sync_from_ui(orders)
 
-    def _sync_sale_lines_with_charged_prices(self):
-        """Escribe en las líneas de venta traídas a la caja el precio y el origen cobrados.
-
-        Corre al procesar un ticket ya cobrado, antes de que `pos_sale` confirme la cotización:
-        así la confirmación y su importe pendiente usan lo que pagó el cliente.
-        """
-        for order in self.filtered(lambda record: record.state != 'draft'):
-            charged = order.lines.filtered(
-                lambda line: line.qty > 0 and line.sale_order_line_id
-                and not line.sale_order_line_id.is_downpayment
-                and not line.sale_order_line_id.display_type
-            )
-            by_sale_order = {}
-            for sale_line, pos_lines in charged.grouped('sale_order_line_id').items():
-                sale_order = sale_line.order_id
-                if sale_order.state == 'cancel' or sale_order.pos_has_active_invoice:
-                    continue
-                by_sale_order.setdefault(sale_order, []).append((sale_line, pos_lines))
-            for sale_order, items in by_sale_order.items():
-                order._write_charged_prices(sale_order, items)
-
-    def _write_charged_prices(self, sale_order, items):
+    def _process_saved_order(self, draft):
         self.ensure_one()
+        if self.state != 'cancel' and not self.is_refund:
+            self._sync_pos_sale_changes(draft)
+        return super()._process_saved_order(draft)
+
+    def _sync_pos_sale_changes(self, draft):
+        self.ensure_one()
+        previous = self.env['sale.order.line'].browse(self.env.context.get('previous_pos_sale_line_ids', [])).exists()
+        origins = self.lines.sale_order_line_id.order_id | previous.order_id
+        if len(origins) != 1:
+            return
+        sale_order = origins
+        sale_order.check_access('read')
+        if (sale_order.company_id != self.company_id or sale_order.currency_id != self.currency_id
+                or sale_order.partner_id != self.partner_id):
+            return
+        self.env['res.company']._with_locked_records(sale_order)
+        sale_order.invalidate_recordset()
+        invoice_lines = sale_order.sudo().order_line.filtered(lambda line: not line.is_downpayment).invoice_lines
+        invoices = invoice_lines.move_id.filtered(lambda move: move.move_type == 'out_invoice'
+                                                  and not move.is_advance_invoice)
+        if sale_order.state == 'cancel' or invoices.filtered(
+            lambda move: move.state in ('draft', 'posted')
+            or move.l10n_mx_edi_cfdi_state in ('sent', 'global_sent', 'cancel_requested')
+        ):
+            return
+
+        SaleLine = self.env['sale.order.line'].sudo().with_company(sale_order.company_id).with_context(
+            _tint_operation=_TINT_OPERATION, skip_manual_discount_breakdown=True,
+            pos_charged_prices=POS_CHARGED_PRICES,
+        )
+        lines = self.lines.filtered(lambda line: line.qty > 0 and not line.combo_parent_id
+                                    and not line.is_reward_line and not line.advance_source_ref
+                                    and line.product_id != self.config_id.down_payment_product_id
+                                    and not line.product_id.is_accounting_advance)
+        regular_sale_lines = SaleLine.browse(sale_order.order_line.ids).filtered(
+            lambda line: line._is_regular_product_line() and not line.tint_snapshot)
+        by_product = {line.product_id.id: line for line in regular_sale_lines}
+        for line in lines.filtered(lambda line: not line.sale_order_line_id and not line.combo_line_ids
+                                   and not line.tint_color_code):
+            sale_line = by_product.get(line.product_id.id)
+            if sale_line and (not line.sale_order_origin_id or line.sale_order_origin_id == sale_order):
+                line.write({'sale_order_line_id': sale_line.id, 'sale_order_origin_id': sale_order.id})
+        linked = lines.filtered(lambda line: line.sale_order_line_id.order_id == sale_order
+                                and line.sale_order_line_id.product_id == line.product_id
+                                and not line.sale_order_line_id.is_downpayment
+                                and not line.sale_order_line_id.display_type)
+        items = linked.grouped('sale_order_line_id')
+        previous_notes = self.env.context.get('previous_pos_sale_notes', {})
         updated, conflicting = [], []
-        for sale_line, pos_lines in items:
+        for sale_line, pos_lines in items.items():
+            sale_line = SaleLine.browse(sale_line.id)
+            if (sale_line.invoice_lines.filtered(lambda line: line.parent_state != 'cancel')
+                    or sale_line.move_ids.filtered(lambda move: move.state == 'done')
+                    or (sale_line.pos_order_line_ids.order_id - self).filtered(lambda order: order.state != 'cancel')):
+                continue
+            qty = sum(line.product_id.uom_id._compute_quantity(
+                line.qty, sale_line.product_uom_id, round=False) for line in pos_lines)
             values = {pos_line._charged_sale_line_values(sale_line) for pos_line in pos_lines}
             if len(values) != 1:
+                if qty != sale_line.product_uom_qty:
+                    vals = {'product_uom_qty': qty}
+                    if sale_line.tint_snapshot:
+                        vals['tint_container_qty'] = qty
+                    sale_line.write(vals)
                 conflicting.append(sale_line)
                 continue
             vals = dict(values.pop())
-            sale_line = sale_line.sudo().with_company(sale_order.company_id)
+            taxes = pos_lines[0].tax_ids_after_fiscal_position
+            vals.update(product_uom_qty=qty)
+            name = sale_line.name
+            if previous_note := previous_notes.get(sale_line.id):
+                name = name.removesuffix('\n' + previous_note)
+            if (note := pos_lines[0].customer_note) and note not in name:
+                name += '\n' + note
+            vals['name'] = name
             if sale_line.tint_snapshot:
                 vals['tint_snapshot'] = dict(sale_line.tint_snapshot, unit_price=vals['price_unit'])
-            sale_line.with_context(
-                _tint_operation=_TINT_OPERATION, skip_manual_discount_breakdown=True,
-                pos_charged_prices=POS_CHARGED_PRICES,
-            ).write(vals)
+                vals['tint_container_qty'] = qty
+            changes = {key: value for key, value in vals.items()
+                       if (sale_line[key].id if isinstance(sale_line[key], models.BaseModel)
+                           else sale_line[key]) != value}
+            if set(sale_line.tax_ids.ids) != set(taxes.ids):
+                changes['tax_ids'] = [Command.set(taxes.ids)]
+            if changes:
+                sale_line.write(changes)
+                updated.append(sale_line)
+        for line in lines.filtered(lambda line: not line.sale_order_line_id and line.product_id.type != 'combo'
+                                   and (not line.sale_order_origin_id or line.sale_order_origin_id == sale_order)
+                                   and all(child.product_id.tint_role == 'colorant' for child in line.combo_line_ids)):
+            vals = dict(line._charged_sale_line_values(SaleLine.new({'product_uom_id': line.product_id.uom_id.id})))
+            vals.update(order_id=sale_order.id, product_id=line.product_id.id,
+                        product_uom_id=line.product_id.uom_id.id, product_uom_qty=line.qty,
+                        tax_ids=[Command.set(line.tax_ids_after_fiscal_position.ids)],
+                        name='\n'.join(filter(None, [line.full_product_name or line.product_id.display_name,
+                                                    line.customer_note])))
+            if snapshot := self._quotation_tint_snapshot(line):
+                vals.update(tint_snapshot=snapshot, tint_container_qty=line.qty)
+            sale_line = SaleLine.create(vals)
+            line.write({'sale_order_line_id': sale_line.id, 'sale_order_origin_id': sale_order.id})
             updated.append(sale_line)
-        if not updated and not conflicting:
+        removed = (previous - self.lines.sale_order_line_id).filtered(
+            lambda line: not line.display_type and not line.is_downpayment
+            and not line.qty_delivered and not line.qty_invoiced
+            and not line.pos_order_line_ids.filtered(lambda pos_line: pos_line.order_id.state != 'cancel'))
+        if removed:
+            removed = SaleLine.browse(removed.ids)
+            if sale_order.state in ('draft', 'sent'):
+                removed.unlink()
+            else:
+                removed.write({'product_uom_qty': 0})
+        if not updated and not conflicting and not removed:
             return
         reference = self.pos_reference or self.name
-        body = _('Precios actualizados con lo cobrado en el ticket %s.', reference)
+        body = (_('Cotización actualizada con el ticket pendiente %s.', reference) if draft
+                else _('Precios actualizados con lo cobrado en el ticket %s.', reference))
         if conflicting:
             body += ' ' + _(
-                'No se actualizaron %(lines)s: el ticket las cobró con precios o descuentos distintos.',
+                'No se actualizaron los precios de %(lines)s: el ticket contiene precios o descuentos distintos.',
                 lines=', '.join(line.display_name for line in conflicting),
             )
         sale_order.sudo().message_post(body=body)
+
+
+class SaleOrderPosPendingBalance(models.Model):
+    _inherit = 'sale.order'
+
+    @api.depends('order_line.pos_order_line_ids.order_id.state',
+                 'order_line.pos_order_line_ids.price_subtotal_incl')
+    def _compute_amount_unpaid(self):
+        super()._compute_amount_unpaid()
+        for order in self:
+            pos_lines = order.order_line.filtered(lambda line: not line.display_type).pos_order_line_ids
+            pos_lines |= pos_lines.refund_orderline_ids
+            if not pos_lines.filtered(lambda line: line.order_id.state in ('draft', 'cancel')):
+                continue
+            online_invoices = order.transaction_ids.filtered(
+                lambda transaction: transaction.state in ('authorized', 'done')).invoice_ids
+            invoice_lines = order.order_line.invoice_lines.filtered(
+                lambda line: line.parent_state in ('draft', 'posted') and line.move_id not in online_invoices)
+            invoiced = sum(math.copysign(line.price_total, -line.balance) for line in invoice_lines)
+            paid = sum(-line.price_subtotal_incl if line.order_id.is_refund else line.price_subtotal_incl
+                       for line in pos_lines if line.order_id.state in ('paid', 'done', 'invoiced'))
+            order.amount_unpaid = max(order.amount_total - invoiced - paid - order.amount_paid, 0.0)
 
 
 class PosOrderLineSaleSync(models.Model):

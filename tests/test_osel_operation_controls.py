@@ -1,6 +1,8 @@
 from datetime import timedelta
 from unittest.mock import patch
 
+from psycopg2.errors import UniqueViolation
+
 from odoo import Command, fields
 from odoo.exceptions import UserError, ValidationError
 from odoo.tests.common import TransactionCase, new_test_user, tagged
@@ -16,7 +18,7 @@ class TestOselOperationControls(TransactionCase):
         cls.company.write({
             'stock_control_department_id': cls.env.ref('entintados_pdv.department_stock_control').id,
             'stock_require_signature': False, 'stock_require_receipt_evidence': False,
-            'branch_supply_center': True,
+            'branch_supply_role': 'principal',
         })
         cls.destination_company = cls.env['res.company'].create({
             'name': 'Sucursal destino pruebas', 'parent_id': cls.company.id,
@@ -311,7 +313,7 @@ class TestOselOperationControls(TransactionCase):
         from lxml import etree
         self.company.branch_warehouse_id = self.source
         self.company.write({'child_ids': [Command.update(self.destination_company.id, {
-            'branch_warehouse_id': self.destination.id, 'branch_supply_center': False,
+            'branch_warehouse_id': self.destination.id, 'branch_supply_role': False,
         })]})
         request = self.env['branch.purchase.request'].new({
             'company_id': self.destination_company.id, 'source_company_id': self.company.id,
@@ -327,10 +329,21 @@ class TestOselOperationControls(TransactionCase):
         self.assertEqual(purchase.picking_type_id, self.source.in_type_id)
         arch = etree.fromstring(self.env['res.company'].get_view(
             self.env.ref('base.view_company_form').id, 'form')['arch'])
-        for field in ('branch_supply_center', 'branch_warehouse_id', 'branch_requisition_allowed'):
+        for field in ('branch_supply_role', 'branch_warehouse_id', 'branch_requisition_allowed'):
             self.assertTrue(arch.xpath("//field[@name='child_ids']/list/field[@name='%s']" % field))
         with self.assertRaises(ValidationError):
             self.destination_company.branch_warehouse_id = self.source
+
+    def test_supply_roles_are_explicit_and_unique_in_the_company_tree(self):
+        self.assertFalse(self.destination_company.branch_supply_center)
+        self.destination_company.name = 'Sucursal Principal pruebas'
+        self.assertFalse(self.destination_company.branch_supply_center)
+        with self.assertRaises(UniqueViolation), self.env.cr.savepoint():
+            self.destination_company.branch_supply_role = 'principal'
+            self.destination_company.flush_recordset(['branch_supply_role'])
+        self.destination_company.branch_supply_role = 'veracruz'
+        self.assertTrue(self.destination_company.branch_supply_center)
+        self.assertFalse(self.destination_company.branch_requisition_allowed)
 
     def test_multi_company_transfer_changes_both_stocks_without_invoices(self):
         self.env['stock.quant']._update_available_quantity(self.product, self.source.lot_stock_id, 10)

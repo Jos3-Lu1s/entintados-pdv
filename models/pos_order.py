@@ -74,11 +74,18 @@ class PosOrder(models.Model):
                     raise UserError(_('La opción de reembolso está bloqueada en el punto de venta.'))
         # combo_parent_id se enlaza al final del super(); antes de eso todo
         # colorante hijo parece suelto. Las devoluciones (qty <= 0) no se tocan.
-        order_id = super()._process_order(order, existing_order)
+        previous_lines = existing_order.lines if existing_order else self.env['pos.order.line']
+        processor = self.with_context(
+            previous_pos_sale_line_ids=previous_lines.sale_order_line_id.ids,
+            previous_pos_sale_notes={line.sale_order_line_id.id: line.customer_note
+                                     for line in previous_lines if line.sale_order_line_id},
+        )
+        order_id = super(PosOrder, processor)._process_order(
+            order, existing_order.with_env(processor.env) if existing_order else existing_order,
+        )
         self.browse(order_id)._check_pos_refunds_disabled()
         self.browse(order_id)._check_colorant_lines()
         self.browse(order_id)._check_pricing_coherence()
-        self.browse(order_id)._sync_sale_lines_with_charged_prices()
         return order_id
 
     def _check_pricing_coherence(self):

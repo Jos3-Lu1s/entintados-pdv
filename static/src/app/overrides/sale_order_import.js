@@ -1,6 +1,8 @@
+import { useEffect } from "@odoo/owl";
 import { patch } from "@web/core/utils/patch";
 import { _t } from "@web/core/l10n/translation";
 import { ControlButtons } from "@point_of_sale/app/screens/product_screen/control_buttons/control_buttons";
+import { ProductScreen } from "@point_of_sale/app/screens/product_screen/product_screen";
 import { PosStore } from "@point_of_sale/app/services/pos_store";
 import { PosOrderline } from "@point_of_sale/app/models/pos_order_line";
 import { SelectCreateDialog } from "@web/views/view_dialogs/select_create_dialog";
@@ -12,6 +14,30 @@ import {
 } from "@entintados_pdv/app/utils/sale_order_import";
 import { computeTintedPriceDetails, isTintedBase } from "@entintados_pdv/app/utils/tint_order";
 import { printableQuotations } from "@entintados_pdv/app/utils/quotation_print";
+
+patch(ProductScreen.prototype, {
+    setup() {
+        super.setup(...arguments);
+        useEffect((order, changes) => {
+            if (changes === null) {
+                return;
+            }
+            order.uiState.syncSaleQuotation = true;
+            this.pos.addPendingOrder([order.id]);
+            this.pos.syncAllOrdersDebounced();
+        }, () => {
+            const order = this.currentOrder;
+            if (order?.state !== "draft" || this.pos._processingSaleOrder ||
+                (!order.uiState.syncSaleQuotation && !printableQuotations(order).length)) {
+                return [order, null];
+            }
+            return [order, JSON.stringify(order.lines.map((line) => [
+                line.uuid, line.qty, line.price_unit, line.discount, line.customer_note,
+                line.tax_ids?.map((tax) => tax.id), line.pricing_rule_id?.id, line.promo_reward_id?.id,
+            ]))];
+        });
+    },
+});
 
 /**
  * Cotizaciones y pedidos de Ventas traídos a la caja con «Cotización/Orden» (`pos_sale`).
@@ -178,6 +204,35 @@ patch(PosOrderline.prototype, {
 });
 
 patch(ControlButtons.prototype, {
+    get canLeaveImportedQuotation() {
+        const order = this.pos.getOrder();
+        return order?.state === "draft" &&
+            (order.uiState?.syncSaleQuotation || printableQuotations(order).length > 0);
+    },
+
+    async leaveImportedQuotation() {
+        if (!this.canLeaveImportedQuotation || this._leavingImportedQuotation) {
+            return;
+        }
+        const order = this.pos.getOrder();
+        this._leavingImportedQuotation = true;
+        this.pos.addPendingOrder([order.id]);
+        try {
+            await this.pos.syncAllOrders({ orders: [order], throw: true });
+            if (this.pos.getOrder() === order) {
+                this.props.close?.();
+                this.pos.navigate("TicketScreen");
+            }
+        } catch (error) {
+            this.pos.notification.add(
+                error.data?.message || _t("No se pudo guardar la orden. Sigue en curso y puedes volver a intentarlo."),
+                { type: "warning" }
+            );
+        } finally {
+            this._leavingImportedQuotation = false;
+        }
+    },
+
     onClickQuotation() {
         const partner = this.pos.getOrder()?.getPartner();
         const domain = [

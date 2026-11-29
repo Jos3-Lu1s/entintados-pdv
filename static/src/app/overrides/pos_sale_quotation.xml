@@ -1,5 +1,13 @@
 <templates xml:space="preserve">
     <t t-name="entintados_pdv.CreateSaleQuotation" t-inherit="point_of_sale.ControlButtons" t-inherit-mode="extension">
+        <xpath expr="//button[contains(@t-on-click, 'onCancelOrder')]" position="after">
+            <button t-if="canLeaveImportedQuotation" t-att-class="buttonClass" t-on-click="leaveImportedQuotation">
+                <i class="fa fa-save me-1" aria-hidden="true"/>Guardar y salir
+            </button>
+        </xpath>
+        <xpath expr="//button[contains(@t-on-click, 'onCancelOrder')]" position="attributes">
+            <attribute name="t-if" add="!canLeaveImportedQuotation" separator=" and "/>
+        </xpath>
         <xpath expr="//div[hasclass('control-buttons-modal')]" position="inside">
             <button t-if="pos.cashier._role != 'minimal' and canPrintCurrentQuotation"
                     t-att-class="buttonClass" t-on-click="onClickPrintCurrentQuotation">

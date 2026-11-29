@@ -4,6 +4,7 @@
         <field name="company_id" eval="False"/>
     </record>
     <function model="res.company" name="_configure_stock_control_department"/>
+    <function model="res.company" name="_migrate_named_branch_supply_roles"/>
     <record id="osel_stock_settings" model="ir.ui.view">
         <field name="name">res.config.settings.osel.operations</field>
         <field name="model">res.config.settings</field>
@@ -11,9 +12,9 @@
         <field name="arch" type="xml">
             <xpath expr="//app[@name='stock']" position="inside">
                 <block title="Autorizaciones y aclaraciones" name="osel_stock_controls">
-                    <setting string="Esta empresa recibe compras y surte sucursales" company_dependent="1"
-                             help="Activa esta marca en las empresas que representen a Principal o Veracruz. Las demás empresas serán sucursales solicitantes.">
-                        <field name="branch_supply_center"/>
+                    <setting string="Rol de resurtido de esta sucursal" company_dependent="1"
+                             help="Asigna Principal o Veracruz. Deja el rol vacío para una sucursal solicitante.">
+                        <field name="branch_supply_role"/>
                     </setting>
                     <setting string="Departamento de control de almacén" company_dependent="1"
                              help="Los empleados vinculados a usuarios de este departamento autorizan traslados y revisan físicamente las recepciones.">
@@ -232,7 +233,7 @@
         <field name="arch" type="xml">
             <xpath expr="//page[@name='general_info']" position="inside">
                 <group string="Operación de sucursal">
-                    <field name="branch_supply_center"/>
+                    <field name="branch_supply_role"/>
                     <field name="branch_warehouse_id" domain="[('company_id', '=', id)]"
                            context="{'default_company_id': id}" options="{'no_quick_create': True}"/>
                     <field name="branch_requisition_allowed" readonly="1"/>
@@ -243,7 +244,7 @@
                     <field name="sequence" widget="handle"/>
                     <field name="id" column_invisible="True"/>
                     <field name="name" string="Sucursal"/>
-                    <field name="branch_supply_center" string="Recibe compras y surte"/>
+                    <field name="branch_supply_role"/>
                     <field name="branch_warehouse_id" domain="[('company_id', '=', id)]"
                            context="{'default_company_id': id}" readonly="not id"
                            options="{'no_quick_create': True}"/>
