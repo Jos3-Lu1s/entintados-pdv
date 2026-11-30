@@ -87,14 +87,15 @@ function fixture(fail = false, quotationChoice = "save") {
     const button = new ControlButtons();
     Object.assign(button, { dialog: {}, props: {}, notification: { add() {} },
         quotationUI: { block() {}, unblock() { calls.push('unblock'); } },
-        pos: { getOrder: () => order, getSyncAllOrdersContext: () => ({ config_id: 1 }),
+        pos: Object.assign(new PosStore(), { getOrder: () => order, getOpenOrders: () => [order],
+            notification: { add() {} }, getSyncAllOrdersContext: () => ({ config_id: 1 }),
             data: { call: async (model, method, args) => {
                 calls.push({ model, method, args });
                 if (fail) throw new Error('No connection');
                 return { id: 42, name: 'S00042' };
             } },
             removePendingOrder() { calls.push('removePending'); }, removeOrder() { calls.push('remove'); },
-            navigate() {}, addNewOrder() {} } });
+            navigate() {}, addNewOrder() {} }) });
     return {
         button, calls, PosStore, PosOrderline, TicketScreen, BranchStockDialog, OrderSummary,
         downloads, ProductScreen, productEffects,
@@ -187,23 +188,65 @@ test('filters orders marked To Invoice and invoiced quotations from the import s
 });
 
 test('downloads the linked quotation from the clicked ticket row', async () => {
-    const { TicketScreen } = fixture();
+    const { TicketScreen, downloads } = fixture();
     const screen = new TicketScreen();
     const calls = [];
-    screen.quotationAction = { doAction: (...args) => calls.push(args) };
-    screen.pos = { lastCreatedSaleQuotation: { id: 99 }, getOrder: () => ({
+    screen.pos = { data: { call: async (...args) => { calls.push(args); return 'JVBERi0='; } },
+        lastCreatedSaleQuotation: { id: 99 }, getOrder: () => ({
         lines: [{ sale_order_origin_id: { id: 42 } }],
     }) };
-    const row = { lines: [{ sale_order_line_id: { order_id: { id: 43 } } }] };
+    const row = { tracking_number: '7015', lines: [{ sale_order_line_id: { order_id: { id: 43 } } }] };
     const unlinked = { lines: [] };
 
-    assert.equal(screen.hasLinkedQuotation(unlinked), false);
+    assert.equal(screen.canDownloadQuotation(unlinked), false);
     await screen.onClickDownloadQuotation(unlinked);
-    assert.equal(screen.hasLinkedQuotation(row), true);
+    assert.equal(screen.canDownloadQuotation(row), true);
     await screen.onClickDownloadQuotation(row);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0][0], 'sale.action_report_saleorder');
-    assert.equal(calls[0][1].additionalContext.active_id, 43);
+    assert.equal(calls[0][1], 'print_linked_sale_quotation_from_ui');
+    assert.equal(calls[0][2][0], 43);
+    assert.equal(downloads[0][1], 'Cotización 7015.pdf');
+});
+
+test('the ticket trash saves the clicked imported quotation even when another ticket is active', async () => {
+    const { button, TicketScreen } = fixture();
+    const row = { id: 23, uuid: 'clicked', state: 'draft', lines: [{ sale_order_origin_id: { id: 43 } }] };
+    const active = button.pos.getOrder();
+    const screen = Object.assign(new TicketScreen(), { pos: button.pos, dialog: {}, getSelectedOrder: () => row });
+    button.pos.getOpenOrders = () => [active, row];
+    button.pos.deleteOrders = () => assert.fail('Saving must keep the ticket pending');
+    let synced = false;
+    button.pos.syncAllOrders = async ({ orders, context }) => {
+        assert.equal(orders[0], row);
+        assert.equal(context.pos_save_quotation_uuid, row.uuid);
+        synced = true;
+        return [row];
+    };
+    await screen.onDeleteOrder(row);
+    assert.equal(synced, true);
+    assert.equal(button.pos.getOrder(), active);
+});
+
+test('downloads the full PDF of a draft created in the POS from its row', async () => {
+    const { button, TicketScreen, calls, downloads } = fixture();
+    const screen = Object.assign(new TicketScreen(), { pos: button.pos });
+    const row = {
+        state: 'draft', uuid: 'local-row', tracking_number: '7013', getPartner: () => ({ id: 2 }),
+        lines: [{ serializeForORM: () => ({ product_id: 12 }) }],
+        setOrderPrices() {}, serializeForORM() { return { uuid: this.uuid, state: this.state }; },
+    };
+    button.pos.data.call = async (_model, method, [snapshot]) => {
+        assert.equal(method, 'print_sale_quotation_from_ui');
+        assert.equal(snapshot.uuid, row.uuid);
+        assert.equal(snapshot.lines[0][2].product_id, 12);
+        calls.push('print');
+        return 'JVBERi0=';
+    };
+    assert.equal(screen.canDownloadQuotation(row), true);
+    await screen.onClickDownloadQuotation(row);
+    assert.deepEqual(calls, ['print']);
+    assert.equal(downloads.length, 1);
+    assert.equal(downloads[0][1], 'Cotización 7013.pdf');
 });
 
 test('opens the sales quotation in a new ticket when the current one has lines', async () => {
@@ -273,15 +316,16 @@ test('prints the original Sales quotation for an imported ticket', async () => {
     const quotation = { id: 43, name: 'S00114' };
     order.lines[0].sale_order_origin_id = quotation;
     button.pos.lastCreatedSaleQuotation = { id: 99 };
-    button.quotationAction = { doAction: (action, options) => {
-        calls.push([action, options.additionalContext.active_id]);
-    } };
+    button.pos.data.call = async (_model, method, [id]) => {
+        calls.push([method, id]);
+        return 'JVBERi0=';
+    };
 
     assert.equal(button.canPrintCurrentQuotation, false);
     await button.onClickPrintCurrentQuotation();
     assert.equal(calls.length, 0);
     await button.onClickPrintSaleQuotation();
-    assert.deepEqual(calls, [['sale.action_report_saleorder', 43]]);
+    assert.deepEqual(calls, [['print_linked_sale_quotation_from_ui', 43]]);
 });
 
 test('settles with the customer pricelist available in the POS, not the quotation one', async () => {
@@ -467,7 +511,7 @@ test('prints all current order lines without converting or removing the ticket',
         return 'JVBERi0=';
     };
     await button.onClickPrintCurrentQuotation();
-    assert.deepEqual(downloads, [['data:application/pdf;base64,JVBERi0=', 'Cotizacion.pdf', 'application/pdf']]);
+    assert.deepEqual(downloads, [['data:application/pdf;base64,JVBERi0=', 'Cotización 6009.pdf', 'application/pdf']]);
     assert.deepEqual(calls, ['prices', 'unblock']);
     assert.equal(button.pos.getOrder(), order);
 });

@@ -26,34 +26,78 @@ async function selectQuotation(dialog, options, title) {
     return options[0];
 }
 
-function downloadSaleQuotation(action, quotation) {
-    return action.doAction("sale.action_report_saleorder", {
-        additionalContext: { active_model: "sale.order", active_ids: [quotation.id], active_id: quotation.id },
-    });
+function quotationFilename(order, quotation) {
+    const reference = order?.tracking_number || order?.getName?.() || order?.pos_reference ||
+        order?.id || order?.uuid || quotation?.name || quotation?.id;
+    const suffix = String(reference).replace(/[<>:"/\\|?*]/g, "_").trim();
+    return "Cotización " + suffix + ".pdf";
+}
+
+async function downloadSaleQuotation(pos, quotation, order) {
+    const pdf = await pos.data.call("pos.order", "print_linked_sale_quotation_from_ui", [quotation.id]);
+    await downloadFile("data:application/pdf;base64," + pdf, quotationFilename(order, quotation), "application/pdf");
+}
+
+function canPrintDraftQuotation(order) {
+    return order?.state === "draft" && !order.finalized && !order.isRefund &&
+        !order.payment_ids?.length && !order.amount_paid && order.lines.length > 0;
+}
+
+async function downloadDraftQuotation(pos, order) {
+    order.setOrderPrices();
+    const snapshot = order.serializeForORM({ keepCommands: true });
+    snapshot.tracking_number = order.tracking_number;
+    // La sincronización solo envía cambios, pero el PDF necesita todas las líneas.
+    snapshot.lines = order.lines.map((line) => [0, 0, {
+        ...line.serializeForORM({ keepCommands: true }),
+        combo_parent_id: line.combo_parent_id?.uuid || false,
+    }]);
+    const pdf = await pos.data.call("pos.order", "print_sale_quotation_from_ui", [
+        snapshot,
+    ], { context: pos.getSyncAllOrdersContext([order]) });
+    await downloadFile("data:application/pdf;base64," + pdf, quotationFilename(order), "application/pdf");
 }
 
 patch(TicketScreen.prototype, {
-    setup() {
-        super.setup(...arguments);
-        this.quotationAction = useService("action");
+    canDownloadQuotation(order) {
+        return printableQuotations(order).length > 0 ||
+            (this.pos.cashier?._role !== "minimal" && canPrintDraftQuotation(order));
     },
 
-    hasLinkedQuotation(order) {
-        return printableQuotations(order).length > 0;
+    async onDeleteOrder(order) {
+        if (!this.pos.isImportedQuotationDraft(order)) {
+            return super.onDeleteOrder(order);
+        }
+        const wasSelected = this.getSelectedOrder() === order;
+        const result = await this.pos.resolveImportedQuotationExit(order, this.dialog);
+        if (result === "discarded" && wasSelected) {
+            this.setSelectedOrder(this.pos.getOrder());
+        }
     },
 
     async onClickDownloadQuotation(order) {
+        if (!this.canDownloadQuotation(order) || this._downloadingQuotation) {
+            return;
+        }
+        this._downloadingQuotation = true;
         try {
-            const quotation = await selectQuotation(
-                this.dialog, printableQuotations(order), _t("Descargar cotización")
-            );
-            if (quotation) {
-                await downloadSaleQuotation(this.quotationAction, quotation);
+            const linked = printableQuotations(order);
+            if (linked.length) {
+                const quotation = await selectQuotation(this.dialog, linked, _t("Descargar cotización"));
+                if (quotation) {
+                    await downloadSaleQuotation(this.pos, quotation, order);
+                }
+            } else if (!order.getPartner()) {
+                this.pos.notification.add(_t("Asigna un cliente a la orden para descargar la cotización."), { type: "warning" });
+            } else {
+                await downloadDraftQuotation(this.pos, order);
             }
         } catch (error) {
             this.pos.notification.add(error.data?.message || _t("No se pudo descargar la cotización."), {
                 type: "danger",
             });
+        } finally {
+            this._downloadingQuotation = false;
         }
     },
 });
@@ -126,7 +170,6 @@ patch(ControlButtons.prototype, {
     setup() {
         super.setup(...arguments);
         this.quotationUI = useService("ui");
-        this.quotationAction = useService("action");
     },
 
     get printableSaleQuotations() {
@@ -262,9 +305,9 @@ patch(ControlButtons.prototype, {
         }
     },
 
-    async printSaleQuotation(quotation) {
+    async printSaleQuotation(quotation, order = this.pos.getOrder()) {
         try {
-            await downloadSaleQuotation(this.quotationAction, quotation);
+            await downloadSaleQuotation(this.pos, quotation, order);
         } catch (error) {
             this.notification.add(error.data?.message || _t("No se pudo imprimir la cotización. Puedes reintentar desde Ventas."),
                 { type: "danger" });
@@ -273,8 +316,7 @@ patch(ControlButtons.prototype, {
 
     get canPrintCurrentQuotation() {
         const order = this.pos.getOrder();
-        return order?.state === "draft" && !order.finalized && !order.isRefund && order.lines.length > 0 &&
-            !printableQuotations(order).length;
+        return canPrintDraftQuotation(order) && !printableQuotations(order).length;
     },
 
     async onClickPrintCurrentQuotation() {
@@ -289,18 +331,7 @@ patch(ControlButtons.prototype, {
         this._printingCurrentQuotation = true;
         this.quotationUI.block();
         try {
-            order.setOrderPrices();
-            const snapshot = order.serializeForORM({ keepCommands: true });
-            snapshot.tracking_number = order.tracking_number;
-            // Synchronization sends only changed lines. The PDF needs the full order.
-            snapshot.lines = order.lines.map((line) => [0, 0, {
-                ...line.serializeForORM({ keepCommands: true }),
-                combo_parent_id: line.combo_parent_id?.uuid || false,
-            }]);
-            const pdf = await this.pos.data.call("pos.order", "print_sale_quotation_from_ui", [
-                snapshot,
-            ], { context: this.pos.getSyncAllOrdersContext([order]) });
-            await downloadFile(`data:application/pdf;base64,${pdf}`, "Cotizacion.pdf", "application/pdf");
+            await downloadDraftQuotation(this.pos, order);
             this.props.close?.();
         } catch (error) {
             this.notification.add(error.data?.message || _t("No se pudo imprimir la cotización de la orden."), {
@@ -365,7 +396,7 @@ patch(ControlButtons.prototype, {
             this.pos.navigate("ProductScreen");
             this.notification.add(_t("Cotización %s creada en Ventas. Puedes recuperarla desde Cotización/Orden.", quotation.name),
                                   { type: "success", sticky: true,
-                                    buttons: [{ name: _t("Imprimir cotización"), onClick: () => this.printSaleQuotation(quotation) }] });
+                                    buttons: [{ name: _t("Imprimir cotización"), onClick: () => this.printSaleQuotation(quotation, order) }] });
             this.props.close?.();
         } catch (error) {
             this.notification.add(error.data?.message || error.message || _t("No se pudo crear la cotización. El ticket se conserva para reintentar."),

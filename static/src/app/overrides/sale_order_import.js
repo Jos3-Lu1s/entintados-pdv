@@ -56,6 +56,68 @@ function quotationLineIds(order) {
  * Las reglas puras viven en `utils/sale_order_import.js`.
  */
 patch(PosStore.prototype, {
+    isImportedQuotationDraft(order) {
+        return order?.state === "draft" &&
+            (order.uiState?.syncSaleQuotation || printableQuotations(order).length > 0);
+    },
+
+    async resolveImportedQuotationExit(order, dialog) {
+        if (!this.isImportedQuotationDraft(order) || this._leavingImportedQuotation) {
+            return;
+        }
+        this._leavingImportedQuotation = true;
+        try {
+            const choice = await makeAwaitable(dialog, SelectionPopup, {
+                title: _t("¿Qué deseas hacer con los cambios de la cotización?"),
+                list: [
+                    { id: "save", item: "save", label: _t("Guardar cambios"), description: _t("Actualiza la cotización en Ventas y deja la orden del PdV pendiente de cobro.") },
+                    { id: "discard", item: "discard", label: _t("Descartar cambios"), description: _t("Cierra la orden del PdV. En Ventas se conserva la última versión guardada.") },
+                    { id: "continue", item: "continue", label: _t("Seguir editando") },
+                ],
+            });
+            if (!["save", "discard"].includes(choice) || !this.isImportedQuotationDraft(order) ||
+                !this.getOpenOrders().includes(order)) {
+                return;
+            }
+            if (this.syncingOrders?.has(order.uuid)) {
+                this.notification.add(_t("La orden se está sincronizando. Vuelve a intentarlo en unos segundos."), { type: "warning" });
+                return;
+            }
+            if (choice === "discard") {
+                const wasCurrentOrder = this.getOrder() === order;
+                if (await this.deleteOrders([order])) {
+                    if (wasCurrentOrder) {
+                        await this.afterOrderDeletion();
+                    }
+                    return "discarded";
+                }
+                return;
+            }
+            if (!order.lines.length) {
+                this.notification.add(_t("Agrega un producto antes de guardar la cotización o elige Descartar cambios."), { type: "warning" });
+                return;
+            }
+            const saved = await this.syncAllOrders({
+                orders: [order], force: true, throw: true,
+                context: { pos_save_quotation_uuid: order.uuid },
+            });
+            if (!saved?.some((record) => record.uuid === order.uuid)) {
+                throw new Error();
+            }
+            if (order.uiState) {
+                order.uiState.quotationLineIds = quotationLineIds(order);
+            }
+            return "saved";
+        } catch (error) {
+            this.notification.add(
+                error.data?.message || _t("No se pudo completar la operación. Revisa la conexión y vuelve a intentarlo."),
+                { type: "warning" }
+            );
+        } finally {
+            this._leavingImportedQuotation = false;
+        }
+    },
+
     async _processSaleOrder(saleOrder) {
         if (this._processingSaleOrder) {
             return;
@@ -285,63 +347,13 @@ patch(PosOrderline.prototype, {
 
 patch(ControlButtons.prototype, {
     get canLeaveImportedQuotation() {
-        const order = this.pos.getOrder();
-        return order?.state === "draft" &&
-            (order.uiState?.syncSaleQuotation || printableQuotations(order).length > 0);
+        return this.pos.isImportedQuotationDraft(this.pos.getOrder());
     },
 
     async leaveImportedQuotation() {
-        if (!this.canLeaveImportedQuotation || this._leavingImportedQuotation) {
-            return;
-        }
-        const order = this.pos.getOrder();
-        this._leavingImportedQuotation = true;
-        try {
-            const choice = await makeAwaitable(this.dialog, SelectionPopup, {
-                title: _t("¿Qué deseas hacer con los cambios de la cotización?"),
-                list: [
-                    { id: "save", item: "save", label: _t("Guardar cambios"), description: _t("Actualiza la cotización en Ventas y deja la orden del PdV pendiente de cobro.") },
-                    { id: "discard", item: "discard", label: _t("Descartar cambios"), description: _t("Cierra la orden del PdV. En Ventas se conserva la última versión guardada.") },
-                    { id: "continue", item: "continue", label: _t("Seguir editando") },
-                ],
-            });
-            if (!["save", "discard"].includes(choice) || this.pos.getOrder() !== order || order.state !== "draft") {
-                return;
-            }
-            if (this.pos.syncingOrders?.has(order.uuid)) {
-                this.pos.notification.add(_t("La orden se está sincronizando. Vuelve a intentarlo en unos segundos."), { type: "warning" });
-                return;
-            }
-            if (choice === "save") {
-                if (!order.lines.length) {
-                    this.pos.notification.add(_t("Agrega un producto antes de guardar la cotización o elige Descartar cambios."), { type: "warning" });
-                    return;
-                }
-                const saved = await this.pos.syncAllOrders({
-                    orders: [order], force: true, throw: true,
-                    context: { pos_save_quotation_uuid: order.uuid },
-                });
-                if (!saved?.some((record) => record.uuid === order.uuid)) {
-                    throw new Error();
-                }
-                if (order.uiState) {
-                    order.uiState.quotationLineIds = quotationLineIds(order);
-                }
-            } else {
-                if (!await this.pos.deleteOrders([order])) {
-                    return;
-                }
-                await this.pos.afterOrderDeletion();
-            }
+        if (await this.pos.resolveImportedQuotationExit(this.pos.getOrder(), this.dialog)) {
             this.props.close?.();
             this.pos.navigate("TicketScreen");
-        } catch (error) {
-            this.pos.notification.add(
-                error.data?.message || _t("No se pudo completar la operación. Revisa la conexión y vuelve a intentarlo."),
-                { type: "warning" }
-            );
-        } finally {
-            this._leavingImportedQuotation = false;
         }
     },
 

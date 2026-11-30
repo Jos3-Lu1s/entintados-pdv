@@ -263,16 +263,6 @@ class ProductTemplate(models.Model):
                     uom=product.uom_id.display_name or "",
                 ))
 
-    @api.constrains('tint_role', 'lines_product_id')
-    def _check_colorant_no_line(self):
-        for product in self.filtered(lambda p: p.tint_role == 'colorant'):
-            if product.lines_product_id:
-                raise ValidationError(_(
-                    "El colorante «%s» es un insumo universal y no puede estar "
-                    "asignado a una línea de producto comercial específica.",
-                    product.display_name,
-                ))
-
     @api.constrains('type', 'uom_ids')
     def _check_combo_without_extra_uoms(self):
         # El núcleo no pasa la UdM del paquete a sus productos: un paquete en Docena cobraría 12 y
@@ -316,8 +306,6 @@ class ProductTemplate(models.Model):
                 product.available_in_pos = False
                 product.tint_base_type_id = False
                 product.tint_size_id = False
-                product.lines_product_id = False
-                product.scheme_filter_id = False
             elif product.tint_role != 'base':
                 product.tint_base_type_id = False
 

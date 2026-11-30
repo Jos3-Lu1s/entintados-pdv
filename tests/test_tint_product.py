@@ -172,13 +172,14 @@ class TestTintProduct(TransactionCase):
         product._onchange_tint_role()
         self.assertFalse(product.tint_base_type_id)
         self.assertFalse(product.tint_size_id)
-        self.assertFalse(product.lines_product_id)
+        self.assertEqual(product.lines_product_id, line)
 
-    def test_colorant_cannot_have_lines_product_id(self):
+    def test_colorant_can_have_line_and_scheme(self):
         schema = self.env['tint.schema'].create({'name': 'Esquema Test'})
         line = self.env['lines.product'].create({'name': 'Línea Test', 'scheme': schema.id})
-        with self.assertRaises(ValidationError):
-            self._create_colorant(name='Colorante Con Línea', lines_product_id=line.id)
+        colorant = self._create_colorant(name='Colorante Con Línea', lines_product_id=line.id)
+        self.assertEqual(colorant.lines_product_id, line)
+        self.assertEqual(colorant.scheme_id, schema)
 
     # --- Restricción de tipo de producto para entintado ----------------
 

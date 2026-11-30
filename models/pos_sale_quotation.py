@@ -108,10 +108,26 @@ class PosOrderQuotation(models.Model):
         with self.env.cr.savepoint() as temporary:
             ticket = self._quotation_ticket_from_ui(order).with_context(_quotation_print=_QUOTATION_PRINT)
             quotation = ticket.action_create_sale_quotation()
-            pdf, _format = self.env['ir.actions.report'].with_context(
-                force_report_rendering=True,
-            )._render_qweb_pdf('sale.action_report_saleorder', [quotation['id']])
+            pdf = self._render_sale_quotation_pdf(quotation['id'])
             temporary.close(rollback=True)
+        return pdf
+
+    @api.model
+    def print_linked_sale_quotation_from_ui(self, quotation_id):
+        self._check_pos_quotation_user()
+        if type(quotation_id) is not int or quotation_id <= 0:
+            raise UserError(_('La referencia de la cotización no es válida.'))
+        quotation = self.env['sale.order'].browse(quotation_id).exists()
+        if not quotation:
+            raise UserError(_('La cotización ya no está disponible.'))
+        quotation.check_access('read')
+        return self._render_sale_quotation_pdf(quotation.id)
+
+    @api.model
+    def _render_sale_quotation_pdf(self, quotation_id):
+        pdf, _format = self.env['ir.actions.report'].with_context(
+            force_report_rendering=True,
+        )._render_qweb_pdf('sale.action_report_saleorder', [quotation_id])
         return base64.b64encode(pdf).decode('ascii')
 
     @api.model
