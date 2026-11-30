@@ -21,14 +21,25 @@ class PosOrderSaleSync(models.Model):
 
     def _process_saved_order(self, draft):
         self.ensure_one()
-        if self.state != 'cancel' and not self.is_refund:
+        save_quotation = self.env.context.get('pos_save_quotation_uuid') == self.uuid
+        if self.state != 'cancel' and not self.is_refund and (not draft or save_quotation):
             self._sync_pos_sale_changes(draft)
         return super()._process_saved_order(draft)
 
     def _sync_pos_sale_changes(self, draft):
         self.ensure_one()
         previous = self.env['sale.order.line'].browse(self.env.context.get('previous_pos_sale_line_ids', [])).exists()
+        baseline_ids = self.env.context.get('pos_quotation_line_ids', [])
+        baseline = self.env['sale.order.line']
+        if isinstance(baseline_ids, (list, tuple)):
+            baseline = baseline.browse([
+                line_id for line_id in baseline_ids if type(line_id) is int and line_id > 0
+            ]).exists()
         origins = self.lines.sale_order_line_id.order_id | previous.order_id
+        if not origins and baseline and self.env.context.get('pos_save_quotation_uuid') == self.uuid:
+            # Si se reemplazaron todas las líneas, la cotización solo viene del cliente.
+            origins = baseline.order_id
+            origins.check_access('write')
         if len(origins) != 1:
             return
         sale_order = origins
@@ -36,6 +47,7 @@ class PosOrderSaleSync(models.Model):
         if (sale_order.company_id != self.company_id or sale_order.currency_id != self.currency_id
                 or sale_order.partner_id != self.partner_id):
             return
+        previous |= sale_order.order_line & baseline
         self.env['res.company']._with_locked_records(sale_order)
         sale_order.invalidate_recordset()
         invoice_lines = sale_order.sudo().order_line.filtered(lambda line: not line.is_downpayment).invoice_lines
@@ -131,6 +143,8 @@ class PosOrderSaleSync(models.Model):
                 removed.unlink()
             else:
                 removed.write({'product_uom_qty': 0})
+        if draft:
+            sale_order.sudo()._apply_tint_price_ranges()
         if not updated and not conflicting and not removed:
             return
         reference = self.pos_reference or self.name

@@ -320,9 +320,12 @@ class ProductTemplate(models.Model):
                 product.scheme_filter_id = False
             elif product.tint_role != 'base':
                 product.tint_base_type_id = False
-                product.tint_size_id = False
-                product.lines_product_id = False
-                product.scheme_filter_id = False
+
+    def _get_line_presentation_range(self):
+        self.ensure_one()
+        return self.lines_product_id.presentation_line_ids.filtered(
+            lambda item: item.line_id.active and item.presentation_id == self.tint_size_id
+        )[:1]
 
     @api.onchange('tint_base_type_id')
     def _onchange_tint_base_type_id(self):

@@ -7,6 +7,8 @@ import { OrderSummary } from "@point_of_sale/app/screens/product_screen/order_su
 import { PosStore } from "@point_of_sale/app/services/pos_store";
 import { PosOrderline } from "@point_of_sale/app/models/pos_order_line";
 import { SelectCreateDialog } from "@web/views/view_dialogs/select_create_dialog";
+import { SelectionPopup } from "@point_of_sale/app/components/popups/selection_popup/selection_popup";
+import { makeAwaitable } from "@point_of_sale/app/utils/make_awaitable_dialog";
 import {
     comboPayloadFromSaleLines,
     currentRulesResetValues,
@@ -28,6 +30,7 @@ patch(ProductScreen.prototype, {
                 return;
             }
             order.uiState.syncSaleQuotation = true;
+            order.uiState.quotationLineIds ??= quotationLineIds(order);
             this.pos.addPendingOrder([order.id]);
             this.pos.syncAllOrdersDebounced();
         }, () => {
@@ -43,6 +46,10 @@ patch(ProductScreen.prototype, {
         });
     },
 });
+
+function quotationLineIds(order) {
+    return [...new Set(order.lines.map((line) => line.sale_order_line_id?.id).filter(Number.isInteger))];
+}
 
 /**
  * Cotizaciones y pedidos de Ventas traídos a la caja con «Cotización/Orden» (`pos_sale`).
@@ -82,10 +89,19 @@ patch(PosStore.prototype, {
             const fiscalPosition = saleOrder.fiscal_position_id;
             order.update({ fiscal_position_id: fiscalPosition });
             await this.settleSO(saleOrder, fiscalPosition);
+            if (order.uiState) {
+                order.uiState.quotationLineIds = quotationLineIds(order);
+            }
             this.selectOrderLine(order, order.lines.at(-1));
         } finally {
             this._processingSaleOrder = false;
         }
+    },
+
+    getSyncAllOrdersContext(orders, options) {
+        const context = super.getSyncAllOrdersContext(...arguments);
+        const [order] = orders;
+        return { ...context, pos_quotation_line_ids: order?.uiState?.quotationLineIds || [] };
     },
 
     /** «Liquidar»: las líneas traídas se valoran con las reglas vigentes de la caja. */
@@ -280,16 +296,48 @@ patch(ControlButtons.prototype, {
         }
         const order = this.pos.getOrder();
         this._leavingImportedQuotation = true;
-        this.pos.addPendingOrder([order.id]);
         try {
-            await this.pos.syncAllOrders({ orders: [order], throw: true });
-            if (this.pos.getOrder() === order) {
-                this.props.close?.();
-                this.pos.navigate("TicketScreen");
+            const choice = await makeAwaitable(this.dialog, SelectionPopup, {
+                title: _t("¿Qué deseas hacer con los cambios de la cotización?"),
+                list: [
+                    { id: "save", item: "save", label: _t("Guardar cambios"), description: _t("Actualiza la cotización en Ventas y deja la orden del PdV pendiente de cobro.") },
+                    { id: "discard", item: "discard", label: _t("Descartar cambios"), description: _t("Cierra la orden del PdV. En Ventas se conserva la última versión guardada.") },
+                    { id: "continue", item: "continue", label: _t("Seguir editando") },
+                ],
+            });
+            if (!["save", "discard"].includes(choice) || this.pos.getOrder() !== order || order.state !== "draft") {
+                return;
             }
+            if (this.pos.syncingOrders?.has(order.uuid)) {
+                this.pos.notification.add(_t("La orden se está sincronizando. Vuelve a intentarlo en unos segundos."), { type: "warning" });
+                return;
+            }
+            if (choice === "save") {
+                if (!order.lines.length) {
+                    this.pos.notification.add(_t("Agrega un producto antes de guardar la cotización o elige Descartar cambios."), { type: "warning" });
+                    return;
+                }
+                const saved = await this.pos.syncAllOrders({
+                    orders: [order], force: true, throw: true,
+                    context: { pos_save_quotation_uuid: order.uuid },
+                });
+                if (!saved?.some((record) => record.uuid === order.uuid)) {
+                    throw new Error();
+                }
+                if (order.uiState) {
+                    order.uiState.quotationLineIds = quotationLineIds(order);
+                }
+            } else {
+                if (!await this.pos.deleteOrders([order])) {
+                    return;
+                }
+                await this.pos.afterOrderDeletion();
+            }
+            this.props.close?.();
+            this.pos.navigate("TicketScreen");
         } catch (error) {
             this.pos.notification.add(
-                error.data?.message || _t("No se pudo guardar la orden. Sigue en curso y puedes volver a intentarlo."),
+                error.data?.message || _t("No se pudo completar la operación. Revisa la conexión y vuelve a intentarlo."),
                 { type: "warning" }
             );
         } finally {

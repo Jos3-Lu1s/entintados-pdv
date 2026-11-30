@@ -65,6 +65,21 @@ class SaleOrder(models.Model):
         compute='_compute_amount_before_discount',
         currency_field='currency_id',
     )
+    amount_promotion = fields.Monetary(string='Promociones', compute='_compute_amount_promotion')
+
+    @api.depends('order_line.discount_amount', 'order_line.product_type', 'order_line.reward_id',
+                 'order_line.promo_reward_id', 'order_line.pricing_rule_type', 'order_line.price_subtotal',
+                 'order_line.price_unit', 'order_line.product_uom_qty', 'currency_id')
+    def _compute_amount_promotion(self):
+        for order in self:
+            amount = 0
+            for line in order.order_line.filtered(lambda line: line.product_type != 'combo'):
+                if line.reward_id:
+                    reward_amount = -line.price_subtotal if line.price_subtotal < 0 else -line.price_unit * line.product_uom_qty
+                    amount += max(reward_amount, 0)
+                elif line.promo_reward_id or line.pricing_rule_type == 'promo':
+                    amount += line.discount_amount
+            order.amount_promotion = order.currency_id.round(amount) if order.currency_id else amount
 
     @api.depends('order_line.discount_amount', 'order_line.product_type', 'order_line.reward_id', 'order_line.price_subtotal', 'order_line.price_unit')
     def _compute_amount_discount(self):

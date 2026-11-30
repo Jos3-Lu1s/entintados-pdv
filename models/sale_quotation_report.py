@@ -26,7 +26,8 @@ class SaleOrder(models.Model):
         regime = (dict(regime_field._description_selection(self.env)).get(customer.l10n_mx_edi_fiscal_regime, '')
                   if regime_field and customer.l10n_mx_edi_fiscal_regime else '')
         products = self.order_line.filtered(lambda line: not line.display_type)
-        gross = sum(line._quotation_gross_amount() for line in products)
+        gross = sum(line._quotation_gross_amount() for line in products
+                    if not (line.reward_id and (line.price_subtotal < 0 or line.price_unit < 0)))
         is_quotation = self.state in ('draft', 'sent')
         return {
             'title': 'Cotización' if is_quotation else 'Orden de venta',
@@ -40,7 +41,8 @@ class SaleOrder(models.Model):
             'validity': format_date(self.env, self.validity_date, date_format='dd/MM/yyyy') if self.validity_date else '',
             'show_discount': any(products.mapped('discount')),
             'gross': gross,
-            'discount': self.currency_id.round(gross - self.amount_untaxed),
+            'discount': self.currency_id.round(gross - self.amount_untaxed - self.amount_promotion),
+            'promotion': self.amount_promotion,
         }
 
 

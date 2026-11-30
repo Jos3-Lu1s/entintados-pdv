@@ -368,6 +368,7 @@ class PosOrderQuotation(models.Model):
         snapshot = {'name': color_name, 'color_name': color_name, 'color_code': line.tint_color_code or '',
                     'size_name': line.product_id.tint_size_id.display_name, 'formula_id': False,
                     'base_id': line.product_id.id, 'base_only': True, 'currency_id': self.currency_id.id,
+                    'line_id': line.product_id.lines_product_id.id, 'scheme_id': line.product_id.scheme_id.id,
                     'unit_price': line.price_unit, 'pos_discount': line.discount, 'doses': []}
         for child in children:
             if not child.product_id.is_storable or not child.product_id.uom_id._has_common_reference(point):

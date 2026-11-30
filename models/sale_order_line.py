@@ -73,6 +73,8 @@ class SaleOrderLine(models.Model):
         readonly=False,
         copy=False,
     )
+    presentation_price_min = fields.Monetary(string='Mínimo', compute='_compute_presentation_price_limits')
+    presentation_price_max = fields.Monetary(string='Máximo', compute='_compute_presentation_price_limits')
     # Números con los que se calculó el precio de un producto del combo: los del catálogo
     # pueden cambiar después y el desglose dejaría de cuadrar con `price_unit`.
     combo_price_snapshot = fields.Json(
@@ -956,6 +958,31 @@ class SaleOrderLine(models.Model):
                 line._apply_fixed_price_agreement(rule)
             else:
                 line._set_price_origin()
+
+    def _presentation_price_limits(self):
+        self.ensure_one()
+        product = self.product_id
+        if (not self.tint_snapshot or product.tint_role != 'base'
+                or not self.order_id or not self.currency_id or self.display_type):
+            return 0, 0
+        presentation = product.product_tmpl_id._get_line_presentation_range()
+        return tuple(
+            self.order_id._tint_sale_price(product, price, self.product_uom_id) if price else 0
+            for price in (presentation.price_min, presentation.price_max)
+        )
+
+    @api.depends(
+        'display_type', 'tint_snapshot', 'product_id.taxes_id', 'product_uom_id', 'currency_id',
+        'product_id.product_tmpl_id.tint_role',
+        'order_id.date_order', 'order_id.company_id', 'order_id.fiscal_position_id',
+        'product_id.product_tmpl_id.tint_size_id', 'product_id.product_tmpl_id.lines_product_id.active',
+        'product_id.product_tmpl_id.lines_product_id.presentation_line_ids.presentation_id',
+        'product_id.product_tmpl_id.lines_product_id.presentation_line_ids.price_min',
+        'product_id.product_tmpl_id.lines_product_id.presentation_line_ids.price_max',
+    )
+    def _compute_presentation_price_limits(self):
+        for line in self:
+            line.presentation_price_min, line.presentation_price_max = line._presentation_price_limits()
 
     @api.depends(
         'product_id',

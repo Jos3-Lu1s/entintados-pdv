@@ -235,8 +235,12 @@
                                 <td class="o_sq_num" t-out="quotation['gross']" t-options="money"/>
                             </tr>
                             <tr name="sale_quotation_discount">
-                                <td class="o_sq_amount_label">Descuento</td>
+                                <td class="o_sq_amount_label">Descuentos</td>
                                 <td class="o_sq_num" t-out="quotation['discount']" t-options="money"/>
+                            </tr>
+                            <tr t-if="quotation['promotion']" name="sale_quotation_promotion">
+                                <td class="o_sq_amount_label">Promociones</td>
+                                <td class="o_sq_num" t-out="quotation['promotion']" t-options="money"/>
                             </tr>
                         </t>
                         <tr class="o_sq_untaxed">

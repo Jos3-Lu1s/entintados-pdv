@@ -536,13 +536,16 @@ export class TintPanel extends Component {
 
     buildCard(formula, baseProduct) {
         const doses = formulaDoses(this.pos, formula);
-        const priceDetails = computeTintedPriceDetails(this.pos, baseProduct, formula, null, doses);
-        const defaultCode = baseProduct.default_code || baseProduct.product_tmpl_id?.default_code || "";
+        const partner = this.pos.getOrder()?.getPartner();
+        const priceDetails = computeTintedPriceDetails(this.pos, baseProduct, formula, partner, doses);
+        const template = baseProduct.product_tmpl_id || baseProduct;
+        const defaultCode = baseProduct.default_code || template.default_code || "";
         return {
             key: `${formula.id}-${baseProduct.id}`,
             formula,
             baseProduct,
             defaultCode,
+            classification: [template.scheme_id?.name, template.lines_product_id?.name].filter(Boolean).join(" · "),
             color: formula.color_id,
             gallery: this.galleryForFormula(formula),
             baseType: formula.base_type_id,
@@ -687,11 +690,19 @@ export class TintPanel extends Component {
     }
 
     async addCard(card) {
-        await addTintedFromCard(this, {
-            baseProduct: card.baseProduct,
-            formula: card.formula,
-            color: card.color,
-        });
+        if (this.ui.addingProduct) {
+            return;
+        }
+        this.ui.addingProduct = true;
+        try {
+            await addTintedFromCard(this, {
+                baseProduct: card.baseProduct,
+                formula: card.formula,
+                color: card.color,
+            });
+        } finally {
+            this.ui.addingProduct = false;
+        }
     }
 
     // Formato

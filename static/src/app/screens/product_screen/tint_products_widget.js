@@ -30,6 +30,7 @@ patch(ProductScreen.prototype, {
             loadingColors: false,
             formulasVersion: 0,
             loadingFormulas: false,
+            addingProduct: false,
         });
         // La cámara se dibuja dentro de la zona de productos, que la pestaña Entintados oculta.
         useEffect(
@@ -144,27 +145,27 @@ patch(ProductScreen.prototype, {
     },
 
     async addProductToOrder(productTmpl) {
-        if (!this.pos.requireCustomer()) {
+        if (this.tintUi.addingProduct) {
             return;
         }
-        if (!this.isTintEnabled) {
-            return super.addProductToOrder(productTmpl);
-        }
+        this.tintUi.addingProduct = true;
+        try {
+            if (!this.pos.requireCustomer()) {
+                return;
+            }
+            const order = this.pos.getOrder();
+            const selectedColor = order?.uiState?.selectedTintColor;
+            const baseProduct = productTmpl?.product_variant_ids?.[0];
 
-        const order = this.pos.getOrder();
-        const selectedColor = order?.uiState?.selectedTintColor;
-        const baseProduct = productTmpl?.product_variant_ids?.[0];
-
-        if (!selectedColor || productTmpl?.tint_role !== "base" || !baseProduct) {
-            return super.addProductToOrder(productTmpl);
-        }
-
-        const line = await runTintFlow(this, {
-            baseProduct,
-            initialColorId: selectedColor.id,
-        });
-        if (line) {
-            this.clearSelectedTintColor();
+            if (!this.isTintEnabled || !selectedColor || productTmpl?.tint_role !== "base" || !baseProduct) {
+                return await super.addProductToOrder(productTmpl);
+            }
+            const line = await runTintFlow(this, { baseProduct, initialColorId: selectedColor.id });
+            if (line && order === this.pos.getOrder()) {
+                this.clearSelectedTintColor();
+            }
+        } finally {
+            this.tintUi.addingProduct = false;
         }
     },
 

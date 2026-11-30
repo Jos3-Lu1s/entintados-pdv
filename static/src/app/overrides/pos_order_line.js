@@ -124,6 +124,14 @@ patch(PosOrderline.prototype, {
         ) {
             return false;
         }
+        if (this.product_id?.product_tmpl_id?.tint_role === "base" && (
+            this.product_id.tracking !== "none" ||
+            orderline.refunded_orderline_id ||
+            (orderline.sale_order_line_id && orderline.sale_order_line_id.id !== this.sale_order_line_id?.id) ||
+            (orderline.sale_order_origin_id && orderline.sale_order_origin_id.id !== this.sale_order_origin_id?.id)
+        )) {
+            return false;
+        }
         return super.canBeMergedWith(orderline);
     },
 

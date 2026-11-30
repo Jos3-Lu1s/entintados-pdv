@@ -7,7 +7,6 @@
                 <field name="color_id"/>
                 <field name="base_type_id"/>
                 <field name="size_id"/>
-                <field name="line_scheme_id"/>
                 <field name="total_points_display" string="Puntos por envase"/>
             </list>
         </field>
@@ -36,12 +35,23 @@
                         <group string="2. Selecciona la pintura">
                             <field name="base_type_id" readonly="1"/>
                             <field name="size_id" readonly="1"/>
+                            <field name="warehouse_id" options="{'no_open': True}" invisible="not formula_id"/>
+                            <field name="stock_filter" invisible="not formula_id or not warehouse_id"/>
+                            <field name="available_base_ids" invisible="1"/>
+                            <field name="base_id" placeholder="Base compatible con la fórmula…" domain="[('id', 'in', available_base_ids)]" options="{'no_create': True, 'no_open': True}"/>
                             <field name="line_id" readonly="1" invisible="not line_id"/>
-                            <field name="base_id" placeholder="Base compatible con la fórmula…" domain="[('sale_ok', '=', True), ('tint_role', '=', 'base'), ('tint_base_type_id', '=', base_type_id), ('tint_size_id', '=', size_id)] + ([('lines_product_id', '=', line_id)] if line_id else [])" options="{'no_create': True, 'no_open': True}"/>
+                            <field name="scheme_id" readonly="1" invisible="not scheme_id"/>
                             <field name="quantity"/>
                         </group>
                     </group>
-                    <div class="alert alert-info" role="status" invisible="formula_id and base_id">Selecciona una fórmula y su base para ver el desglose y el precio.</div>
+                    <div class="alert alert-info" role="status" invisible="formula_id">Selecciona una fórmula para comparar las bases compatibles.</div>
+                    <div invisible="not formula_id">
+                        <h3 class="mt-3">Bases compatibles</h3>
+                        <field name="base_choices_html" widget="html" nolabel="1" readonly="1" invisible="not available_base_ids"/>
+                        <div class="alert alert-warning" role="status" invisible="available_base_ids">
+                            No hay bases que coincidan con la fórmula y el filtro de existencias.
+                        </div>
+                    </div>
                     <div invisible="not formula_id or not base_id">
                         <h3 class="mt-3">3. Revisa tu entintado</h3>
                         <field name="preview_html" widget="html" nolabel="1" readonly="1"/>
@@ -70,6 +80,11 @@
         <field name="model">sale.order</field>
         <field name="inherit_id" ref="sale.view_order_form"/>
         <field name="arch" type="xml">
+            <xpath expr="//header" position="inside">
+                <field name="has_tints_outside_range" invisible="1"/>
+                <button name="action_apply_tint_price_ranges" type="object" string="Ajustar precio de entintados"
+                        invisible="not has_tints_outside_range"/>
+            </xpath>
             <xpath expr="//field[@name='order_line']/list/control/create[@name='add_product_control']" position="after">
                 <button name="action_add_tint" type="object" string="Agregar entintado" class="btn-link" context="{'order_id': parent.id}"/>
             </xpath>
@@ -79,6 +94,8 @@
             <xpath expr="//field[@name='order_line']/list" position="inside">
                 <field name="tint_display_name" column_invisible="True"/>
                 <field name="tint_color_description" column_invisible="True"/>
+                <field name="presentation_price_min" column_invisible="True"/>
+                <field name="presentation_price_max" column_invisible="True"/>
             </xpath>
             <xpath expr="//field[@name='order_line']/form" position="inside">
                 <field name="tint_display_name" invisible="1"/>

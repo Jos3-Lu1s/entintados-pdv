@@ -218,6 +218,7 @@
                 <!-- Los pinta `tax_totals_discount.xml` como filas de la tabla de totales. -->
                 <field name="amount_before_discount" invisible="1" groups="sale.group_discount_per_so_line"/>
                 <field name="amount_discount" invisible="1" groups="sale.group_discount_per_so_line"/>
+                <field name="amount_promotion" invisible="1" groups="sale.group_discount_per_so_line"/>
             </xpath>
 
             <xpath expr="//list/field[@name='price_unit']" position="attributes">
@@ -270,14 +271,10 @@
             <xpath expr="//field[@name='order_line']/list/field[@name='tax_ids']" position="attributes">
                 <attribute name="optional">hide</attribute>
             </xpath>
-            <xpath expr="//field[@name='order_line']/list/field[@name='tax_ids']" position="after">
-                <field name="branch_free_qty" optional="hide" readonly="1"
-                       invisible="display_type or product_type != 'consu'"/>
-            </xpath>
             <xpath expr="//field[@name='order_line']/list/field[@name='name']" position="attributes">
                 <attribute name="string">Descripción</attribute>
                 <attribute name="width">220px</attribute>
-                <attribute name="optional">hide</attribute>
+                <attribute name="optional">show</attribute>
             </xpath>
             <xpath expr="//field[@name='order_line']/list/field[@name='price_subtotal'][1]" position="attributes">
                 <attribute name="string">Subtotal</attribute>

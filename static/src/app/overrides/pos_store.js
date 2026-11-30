@@ -23,16 +23,21 @@ patch(PosStore.prototype, {
         };
     },
 
-    async addLineToCurrentOrder(...args) {
-        const line = await super.addLineToCurrentOrder(...args);
-        (line?.order_id || this.getOrder())?.refreshOrderPricing();
+    async addLineToOrder(values, order, ...args) {
+        const line = await super.addLineToOrder(values, order, ...args);
+        if (line) {
+            order.refreshOrderPricing();
+        }
         return line;
     },
 
-    async addLineToOrder(...args) {
-        const line = await super.addLineToOrder(...args);
-        (line?.order_id || this.getOrder())?.refreshOrderPricing();
-        return line;
+    tryMergeOrderline(order, line, merge, selectedOrderline) {
+        if (merge !== false && line.product_id?.product_tmpl_id?.tint_role === "base" &&
+            !isTintedBase(line) && !line.isPartOfCombo() && !line.refunded_orderline_id) {
+            // El acuerdo debe aplicarse antes de que Odoo compare con las líneas existentes.
+            order._refreshLinePricing(line, order.getPartner(), false);
+        }
+        return super.tryMergeOrderline(order, line, merge, selectedOrderline);
     },
 
     // El core la llama dentro de `updateRewards` tras cada cambio del pedido: producto,

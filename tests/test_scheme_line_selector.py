@@ -96,7 +96,7 @@ class TestSchemeLineSelector(TransactionCase):
 
     # --- Fórmula de color -----------------------------------------------
 
-    def test_formula_scheme_first(self):
+    def test_formula_creation_does_not_require_a_commercial_classification(self):
         form = Form(self.env['tint.color.formula'])
         gallery = self.env['tint.gallery'].create({'name': 'Galería SPEC 25', 'code': 'S25-GAL'})
         form.color_id = self.env['tint.color'].create({
@@ -104,26 +104,9 @@ class TestSchemeLineSelector(TransactionCase):
         form.base_type_id = self.white
         form.size_id = self.gallon
 
-        form.line_scheme_id = self.premium_esmalte
-        self.assertEqual(form.scheme_filter_id, self.esmalte)
-
-        form.scheme_filter_id = self.vinilica
-        self.assertFalse(form.line_scheme_id)
-        self.assertEqual(form.scheme_filter_id, self.vinilica)
-
-        form.line_scheme_id = self.premium_vinilica
-        form.line_scheme_id = self.env['lines.product']
-        self.assertEqual(form.scheme_filter_id, self.vinilica)
         formula = form.save()
+        self.assertFalse(formula.line_scheme_id)
         self.assertFalse(formula.scheme_id)
-        formula.invalidate_recordset()
-        self.assertFalse(Form(formula).scheme_filter_id)
-
-        formula.line_scheme_id = self.premium_vinilica
-        formula.invalidate_recordset()
-        form = Form(formula)
-        self.assertEqual(form.scheme_filter_id, self.vinilica)
-        self.assertEqual(formula.scheme_id, self.vinilica)
 
     # --- Acuerdo del cliente --------------------------------------------
 

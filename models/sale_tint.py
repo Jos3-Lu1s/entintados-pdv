@@ -10,6 +10,51 @@ _TINT_OPERATION = object()
 class SaleOrder(models.Model):
     _inherit = 'sale.order'
 
+    has_tints_outside_range = fields.Boolean(compute='_compute_has_tints_outside_range')
+
+    @api.depends('state', 'locked', 'partner_id', 'order_line.price_unit', 'order_line.tint_snapshot',
+                 'order_line.presentation_price_min', 'order_line.presentation_price_max',
+                 'order_line.qty_delivered', 'order_line.qty_invoiced',
+                 'order_line.invoice_lines.parent_state',
+                 'order_line.pos_order_line_ids.order_id.state')
+    def _compute_has_tints_outside_range(self):
+        for order in self:
+            order.has_tints_outside_range = any(
+                line.currency_id.compare_amounts(line.price_unit, line._tint_price_within_range())
+                for line in order._editable_tints_for_range()
+            )
+
+    def _editable_tints_for_range(self):
+        editable = self.filtered(lambda order: order.state in ('draft', 'sent') and not order.locked)
+        return editable.order_line._tint_lines().filtered(
+            lambda line: not line.qty_invoiced and not line.qty_delivered
+            and not line.sudo().invoice_lines.filtered(lambda invoice_line: invoice_line.parent_state != 'cancel')
+            and not line.sudo().pos_order_line_ids.order_id.filtered(lambda order: order.state in ('paid', 'done', 'invoiced'))
+        )
+
+    def action_apply_tint_price_ranges(self):
+        self.check_access('write')
+        self._apply_tint_price_ranges()
+        return True
+
+    def _apply_tint_price_ranges(self):
+        for line in self._editable_tints_for_range():
+            price = line._tint_price_within_range()
+            if not line.currency_id.compare_amounts(price, line.price_unit):
+                continue
+            snapshot = dict(line.tint_snapshot, unit_price=price)
+            if not line.promo_reward_id:
+                snapshot['pos_discount'] = line.discount
+            line.with_context(_tint_operation=_TINT_OPERATION, skip_manual_discount_breakdown=True).write({
+                'tint_snapshot': snapshot,
+                'price_unit': price,
+                'technical_price_unit': price,
+            })
+
+    def action_confirm(self):
+        self._apply_tint_price_ranges()
+        return super().action_confirm()
+
     @api.constrains('currency_id', 'company_id')
     def _check_tint_currency(self):
         for order in self:
@@ -58,8 +103,7 @@ class SaleOrder(models.Model):
             dose.colorant_id.uom_id._compute_price(
                 dose.colorant_id.with_company(self.company_id).lst_price, point) * dose.points
             for dose in formula.line_ids)
-        presentation = base.lines_product_id.presentation_line_ids.filtered(
-            lambda item: item.line_id.active and item.presentation_id == base.tint_size_id)[:1]
+        presentation = base.product_tmpl_id._get_line_presentation_range()
         minimum = presentation.price_min
         maximum = presentation.price_max
         price = theoretical
@@ -125,14 +169,14 @@ class SaleOrder(models.Model):
                 or not formula.fits or not base.active or not base.sale_ok or not base.is_storable
                 or base.tint_role != 'base' or base.tint_base_type_id != formula.base_type_id
                 or base.tint_size_id != formula.size_id
-                or (formula.line_scheme_id and base.lines_product_id != formula.line_scheme_id)
                 or (base.company_id and base.company_id != self.company_id)):
-            raise ValidationError(_('Selecciona una fórmula vigente y una base compatible con su línea y presentación.'))
+            raise ValidationError(_('Selecciona una fórmula vigente y una base compatible con su tipo y presentación.'))
         point = self.env.ref('entintados_pdv.uom_tint_point')
         snapshot = {
             'name': '%s — %s — %s' % (formula.color_id.display_name, base.display_name, formula.size_id.display_name),
             'formula_id': formula.id, 'currency_id': self.currency_id.id,
             'base_id': base.id, 'unit_price': self._tint_unit_price(formula, base),
+            'line_id': base.lines_product_id.id, 'scheme_id': base.scheme_id.id,
             'base_only': True, 'color_name': formula.color_id.name, 'color_code': formula.color_id.code,
             'size_name': formula.size_id.display_name,
             'doses': [],
@@ -186,6 +230,19 @@ class SaleOrderLine(models.Model):
     def _tint_recipe(self):
         self.ensure_one()
         return self.tint_snapshot or {}
+
+    def _tint_price_within_range(self):
+        self.ensure_one()
+        partner = self.order_id.partner_id.with_company(self.company_id)
+        if partner._get_partner_pricing_rule(self.product_id)['type'] == 'fixed_price':
+            return self.price_unit
+        minimum, maximum = self._presentation_price_limits()
+        price = self.price_unit
+        if minimum:
+            price = max(price, minimum)
+        if maximum:
+            price = min(price, maximum)
+        return price
 
     def _is_regular_product_line(self):
         return not self._tint_recipe() and super()._is_regular_product_line()

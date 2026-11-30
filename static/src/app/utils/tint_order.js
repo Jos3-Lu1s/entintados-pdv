@@ -77,6 +77,7 @@ export function resolvePresentationRange(pos, baseProduct) {
     return { priceMin, priceMax, priceOsel, hasRange: priceMin > 0 || priceMax > 0 };
 }
 
+
 /**
  * Calcula los detalles completos del precio entintado (teórico, acotado y estado de rango).
  * Si el cliente tiene un precio fijo acordado para la base, este sustituye el precio base

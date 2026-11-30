@@ -217,8 +217,11 @@
                                         <span>Precio Teórico (Base + Tinte):</span>
                                         <strong class="text-dark"><t t-esc="formatCurrency(theoreticalPrice)"/></strong>
                                     </div>
+                                    <div t-if="baseCommercialClassification" class="px-1 pt-1 small text-secondary-emphasis">
+                                        <t t-esc="baseCommercialClassification"/>
+                                    </div>
                                     <div t-if="presentationRange and (presentationRange.price_min or presentationRange.price_max)" class="d-flex align-items-center justify-content-between px-1 py-1 small text-secondary-emphasis">
-                                        <span>Rango de línea:</span>
+                                        <span>Rango de la base</span>
                                         <span class="fw-semibold text-dark font-monospace">
                                             <t t-if="presentationRange.price_min">Mín: <t t-esc="formatCurrency(presentationRange.price_min)"/></t>
                                             <t t-if="presentationRange.price_min and presentationRange.price_max"> · </t>

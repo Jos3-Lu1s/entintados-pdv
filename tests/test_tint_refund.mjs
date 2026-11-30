@@ -12,7 +12,7 @@ const helpers = new Function(utility + '\nreturn { isTintColorant, isTintedBase,
 const source = (name) => fs.readFileSync(new URL('overrides/' + name, root), 'utf8')
     .replace(/^import \{ ([^}]+) \} from "@entintados_pdv\/app\/utils\/tint_order";\r?\n/gm,
         'const { $1 } = tintHelpers;\n')
-    .replace(/^import .*;\r?\n/gm, '');
+    .replace(/^import [\s\S]*?;\r?\n/gm, '');
 function patch(target, extension) {
     Object.setPrototypeOf(extension, Object.create(Object.getPrototypeOf(target), Object.getOwnPropertyDescriptors(target)));
     Object.defineProperties(target, Object.getOwnPropertyDescriptors(extension));

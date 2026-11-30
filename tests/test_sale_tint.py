@@ -39,6 +39,9 @@ class TestSaleTint(TransactionCase):
         scheme = self.env['tint.schema'].create({'name': 'Esquema rango QA'})
         line = self.env['lines.product'].create({'name': 'Línea rango QA', 'scheme': scheme.id})
         self.base.product_tmpl_id.lines_product_id = line
+        self.formula.line_scheme_id = self.env['lines.product'].create({
+            'name': 'Línea histórica de la fórmula QA', 'scheme': scheme.id,
+        })
         limits = self.env['lines.product.presentation'].create({
             'line_id': line.id, 'presentation_id': self.size.id, 'price_min': 250, 'price_max': 300,
         })
@@ -47,15 +50,70 @@ class TestSaleTint(TransactionCase):
             'order_id': order.id, 'base_id': self.base.id, 'formula_id': self.formula.id,
         })
         self.assertEqual(wizard.unit_price, 250)
-        self.assertEqual(order._apply_tint(self.formula, self.base, 1).price_unit, 250)
+        self.assertIn(self.base, wizard._compatible_bases())
+        self.assertEqual(wizard.line_id, line)
+        self.assertEqual(wizard.scheme_id, scheme)
+        plain = order.order_line.create({'order_id': order.id, 'product_id': self.base.id, 'product_uom_qty': 1})
+        self.assertEqual(plain.price_unit, 200)
+        self.assertFalse(plain.presentation_price_min)
+        tinted = order._apply_tint(self.formula, self.base, 1)
+        self.assertEqual(tinted.price_unit, 250)
+        self.assertEqual((tinted.presentation_price_min, tinted.presentation_price_max), (250, 300))
+        self.assertEqual(tinted.tint_snapshot['line_id'], line.id)
+        self.assertEqual(tinted.tint_snapshot['scheme_id'], scheme.id)
+        other_scheme = self.env['tint.schema'].create({'name': 'Esquema segunda base QA'})
+        other_line = self.env['lines.product'].create({'name': 'Línea segunda base QA', 'scheme': other_scheme.id})
+        self.env['lines.product.presentation'].create({
+            'line_id': other_line.id, 'presentation_id': self.size.id, 'price_min': 320, 'price_max': 360,
+        })
+        other_base = self.env['product.product'].create({
+            'name': 'Segunda base QA', 'tint_role': 'base', 'is_storable': True,
+            'tint_base_type_id': self.base.tint_base_type_id.id, 'tint_size_id': self.size.id,
+            'lines_product_id': other_line.id, 'list_price': 200, 'taxes_id': [Command.clear()],
+        })
+        other_wizard = self.env['sale.tint.wizard'].new({
+            'order_id': order.id, 'base_id': other_base.id, 'formula_id': self.formula.id,
+        })
+        self.assertEqual(other_wizard.line_id, other_line)
+        self.assertEqual(other_wizard.scheme_id, other_scheme)
+        self.assertEqual(other_wizard.unit_price, 320)
+        other_tint = order._apply_tint(self.formula, other_base, 1)
+        self.assertEqual((other_tint.presentation_price_min, other_tint.presentation_price_max), (320, 360))
         limits.write({'price_min': 150, 'price_max': 210})
+        self.assertTrue(order.has_tints_outside_range)
+        order.action_apply_tint_price_ranges()
+        self.assertEqual(tinted.price_unit, 210)
+        self.assertEqual(tinted.tint_snapshot['unit_price'], 210)
+        self.assertEqual(plain.price_unit, 200)
+        self.assertEqual(other_tint.price_unit, 320)
         self.assertEqual(self._order()._tint_price_details(self.formula, self.base)['status'], 'max')
         self.assertEqual(self._order()._apply_tint(self.formula, self.base, 1).price_unit, 210)
         self.env['res.partner.discount.rule'].create({
             'partner_id': self.partner.id, 'product_id': self.base.id, 'applied_on': '0_product',
             'rule_type': 'fixed_price', 'fixed_price': 100,
         })
-        self.assertEqual(self._order()._apply_tint(self.formula, self.base, 1).price_unit, 124)
+        fixed_order = self._order()
+        fixed = fixed_order._apply_tint(self.formula, self.base, 1)
+        fixed_order.action_apply_tint_price_ranges()
+        self.assertEqual(fixed.price_unit, 124)
+
+    def test_regular_product_ignores_presentation_limits(self):
+        scheme = self.env['tint.schema'].create({'name': 'Esquema precio regular QA'})
+        line = self.env['lines.product'].create({'name': 'Línea precio regular QA', 'scheme': scheme.id})
+        self.env['lines.product.presentation'].create({
+            'line_id': line.id, 'presentation_id': self.size.id, 'price_min': 250, 'price_max': 300,
+        })
+        for price in (200, 350):
+            product = self.env['product.product'].create({
+                'name': f'Producto precio regular QA {price}', 'list_price': price,
+                'lines_product_id': line.id, 'tint_size_id': self.size.id,
+                'taxes_id': [Command.clear()],
+            })
+            order = self._order()
+            order.order_line = [Command.create({'product_id': product.id, 'product_uom_qty': 1})]
+            self.assertEqual(order.order_line.price_unit, price)
+            self.assertFalse(order.order_line.presentation_price_min)
+            self.assertFalse(order.order_line.presentation_price_max)
 
     def _stock_lookup(self, order, **values):
         return self.env['product.stock.lookup'].create({

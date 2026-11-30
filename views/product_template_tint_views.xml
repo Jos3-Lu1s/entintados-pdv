@@ -24,6 +24,8 @@
                                 context="{'lines_product_short_name': bool(scheme_filter_id)}"
                                 options="{'no_create': True}"
                             />
+                            <field name="tint_size_id" options="{'no_create': True}"
+                                   invisible="tint_role == 'base' or tint_role == 'colorant' or not lines_product_id"/>
                         </group>
                     </group>
                     <group invisible="type != 'consu' or not is_storable or tint_role != 'base'">

@@ -17,11 +17,17 @@
             <t t-if="props.record.resModel === 'sale.order' and (props.record.data.amount_discount or (['draft', 'sent'].includes(props.record.data.state) and props.record.data.amount_discount !== undefined))">
                 <tr name="amount_discount">
                     <td class="o_td_label">
-                        <label class="o_form_label o_tax_total_label">Descuento total</label>
+                        <label class="o_form_label o_tax_total_label">Descuentos</label>
                     </td>
                     <td class="o_list_monetary">
-                        <span style="white-space: nowrap;" t-out="formatMonetary(props.record.data.amount_discount)"/>
+                        <span style="white-space: nowrap;" t-out="formatMonetary(props.record.data.amount_discount - (props.record.data.amount_promotion || 0))"/>
                     </td>
+                </tr>
+            </t>
+            <t t-if="props.record.resModel === 'sale.order' and props.record.data.amount_promotion">
+                <tr name="amount_promotion">
+                    <td class="o_td_label"><label class="o_form_label o_tax_total_label">Promociones</label></td>
+                    <td class="o_list_monetary"><span t-out="formatMonetary(props.record.data.amount_promotion)"/></td>
                 </tr>
             </t>
         </xpath>

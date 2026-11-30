@@ -240,8 +240,8 @@ patch(PosOrder.prototype, {
             line,
             []
         );
-        this._writeLinePrice(line, price);
         const rule = findPricelistRule(pricelist, product, quantity);
+        this._writeLinePrice(line, price);
         line.price_origin = rule ? "pricelist" : "list";
         line.price_origin_label = pricelistOriginLabel(pricelist, rule);
     },

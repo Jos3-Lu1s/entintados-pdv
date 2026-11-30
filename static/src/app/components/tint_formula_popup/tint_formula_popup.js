@@ -224,6 +224,12 @@ export class TintFormulaPopup extends Component {
         return list.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
     }
 
+    get baseCommercialClassification() {
+        const base = this.props.baseProduct;
+        const template = base?.product_tmpl_id || base;
+        return [template?.scheme_id?.name, template?.lines_product_id?.name].filter(Boolean).join(" · ");
+    }
+
     get presentationRange() {
         if (!this.pos?.models?.["lines.product.presentation"] || !this.size || !this.props.baseProduct) {
             return null;
@@ -258,39 +264,18 @@ export class TintFormulaPopup extends Component {
             : [];
     }
 
-    get selectedFormulaCostMin() {
-        if (!this.selectedFormula) return 0;
-        if (typeof this.selectedFormula.cost_min === "number" && this.selectedFormula.cost_min > 0) {
-            return this.selectedFormula.cost_min;
-        }
-        return this.doses.reduce((acc, dose) => {
-            const colorant = this.pos.models["product.product"].get(dose.colorantId || dose.id);
-            const cost = colorant?.standard_price || 0;
-            return acc + (dose.points || 0) * cost;
-        }, 0);
-    }
-
-    get selectedFormulaCostMax() {
-        if (!this.selectedFormula) return 0;
-        if (typeof this.selectedFormula.cost_max === "number" && this.selectedFormula.cost_max > 0) {
-            return this.selectedFormula.cost_max;
-        }
-        return this.doses.reduce((acc, dose) => {
-            const colorant = this.pos.models["product.product"].get(dose.colorantId || dose.id);
-            const price = colorant?.lst_price ?? colorant?.list_price ?? colorant?.product_tmpl_id?.list_price ?? 0;
-            return acc + (dose.points || 0) * price;
-        }, 0);
-    }
-
     get tintedPriceDetails() {
         if (!this.selectedFormula || !this.props.baseProduct) {
             return null;
         }
-        return computeTintedPriceDetails(this.pos, this.props.baseProduct, this.selectedFormula);
+        return computeTintedPriceDetails(
+            this.pos, this.props.baseProduct, this.selectedFormula, this.pos.getOrder()?.getPartner()
+        );
     }
 
     get basePrice() {
         return (
+            this.tintedPriceDetails?.basePrice ??
             this.props.baseProduct?.lst_price ??
             this.props.baseProduct?.product_tmpl_id?.list_price ??
             0
@@ -298,9 +283,7 @@ export class TintFormulaPopup extends Component {
     }
 
     get colorantsPrice() {
-        return this.tintedPriceDetails
-            ? this.tintedPriceDetails.colorantsPrice
-            : this.selectedFormulaCostMax;
+        return this.tintedPriceDetails?.colorantsPrice ?? 0;
     }
 
     get theoreticalPrice() {

@@ -292,6 +292,7 @@
                                     </td>
                                     <td class="py-2">
                                         <span class="fw-bold text-dark" t-esc="card.baseProduct.display_name"/>
+                                        <div t-if="card.classification" class="small text-muted" t-esc="card.classification"/>
                                     </td>
                                     <td class="py-2 text-nowrap">
                                         <span class="text-dark small" t-esc="card.baseType and card.baseType.name or '—'"/>
@@ -318,6 +319,11 @@
                                         <t t-elif="card.priceStatus === 'adjusted_max'">
                                             <span class="badge rounded-pill bg-info-subtle text-info-emphasis border ms-1 text-xxs px-1" title="Ajustado al precio máximo de la línea">Máx</span>
                                         </t>
+                                        <div t-if="card.range.hasRange" class="small text-muted fw-normal">
+                                            <span t-if="card.range.priceMin">Mínimo <t t-esc="formatPrice(card.range.priceMin)"/></span>
+                                            <span t-if="card.range.priceMin and card.range.priceMax"> · </span>
+                                            <span t-if="card.range.priceMax">Máximo <t t-esc="formatPrice(card.range.priceMax)"/></span>
+                                        </div>
                                     </td>
                                 </tr>
                                 <!-- NUEVO: mensaje cuando el filtro no deja ninguna base -->

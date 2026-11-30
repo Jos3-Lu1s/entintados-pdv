@@ -10,7 +10,7 @@ const readUtil = (name) => fs.readFileSync(new URL(`../static/src/app/utils/${na
     .replace(/^export /gm, '');
 const quotationUtils = readUtil('quotation_print.js') + readUtil('sale_order_import.js');
 
-function fixture(fail = false) {
+function fixture(fail = false, quotationChoice = "save") {
     class ControlButtons {}
     class TicketScreen {}
     class NativeProductScreen { setup() {} }
@@ -60,7 +60,8 @@ function fixture(fail = false) {
     class OrderSummary extends NativeOrderSummary {}
     vm.runInNewContext(quotationUtils + source, {
         ControlButtons, TicketScreen, PosStore, OrderSummary, PosOrderline, ProductScreen,
-        PosOrder: class {}, PaymentScreen: class {},
+        PosOrder: class {}, PaymentScreen: class {}, SelectionPopup: class {},
+        makeAwaitable: async () => quotationChoice,
         useEffect: (...args) => productEffects.push(args), useService() {}, ask: async () => true,
         BranchStockDialog, FormViewDialog: class {}, SelectCreateDialog: class {},
         requiresPosStock: (product) => Boolean(product?.is_storable),
@@ -105,17 +106,36 @@ test('saves and leaves an imported ticket without cancelling it', async () => {
     const order = button.pos.getOrder();
     order.lines[0].sale_order_origin_id = { id: 42 };
     const actions = [];
-    button.pos.addPendingOrder = (ids) => actions.push(['pending', ids[0]]);
-    button.pos.syncAllOrders = async ({ orders }) => {
+    button.pos.syncAllOrders = async ({ orders, context, force }) => {
         assert.equal(orders[0], order);
+        assert.equal(context.pos_save_quotation_uuid, order.uuid);
+        assert.equal(force, true);
         actions.push('sync');
+        return [order];
     };
     button.props.close = () => actions.push('close');
     button.pos.navigate = (screen) => actions.push(screen);
     assert.equal(button.canLeaveImportedQuotation, true);
     await button.leaveImportedQuotation();
-    assert.deepEqual(actions, [['pending', order.id], 'sync', 'close', 'TicketScreen']);
+    assert.deepEqual(actions, ['sync', 'close', 'TicketScreen']);
     assert.equal(order.state, 'draft');
+});
+
+test('discards the POS ticket without asking the server to save the quotation', async () => {
+    const { button } = fixture(false, "discard");
+    const order = button.pos.getOrder();
+    order.lines[0].sale_order_origin_id = { id: 42 };
+    const actions = [];
+    button.pos.deleteOrders = async ([discarded]) => {
+        assert.equal(discarded, order);
+        actions.push('discard');
+        return true;
+    };
+    button.pos.afterOrderDeletion = async () => actions.push('afterDelete');
+    button.pos.syncAllOrders = () => assert.fail('Discard must never save the quotation');
+    button.pos.navigate = (screen) => actions.push(screen);
+    await button.leaveImportedQuotation();
+    assert.deepEqual(actions, ['discard', 'afterDelete', 'TicketScreen']);
 });
 
 test('queues edits to an imported draft for synchronization before payment', () => {

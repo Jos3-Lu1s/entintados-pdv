@@ -163,7 +163,7 @@ class TestPosSaleOrderImport(TransactionCase):
             **values,
         })
 
-    def _charge(self, lines, state='paid', mapping=None):
+    def _charge(self, lines, state='paid', mapping=None, save_quotation=True):
         total = sum(line[2]['price_subtotal_incl'] for line in lines)
         paid = state == 'paid'
         order = {
@@ -175,7 +175,10 @@ class TestPosSaleOrderImport(TransactionCase):
         }
         if mapping:
             order['relations_uuid_mapping'] = {'pos.order.line': mapping}
-        result = self.env['pos.order'].sync_from_ui([order])
+        orders = self.env['pos.order']
+        if state == 'draft' and save_quotation:
+            orders = orders.with_context(pos_save_quotation_uuid=order['uuid'])
+        result = orders.sync_from_ui([order])
         return self.env['pos.order'].browse(result['pos.order'][0]['id'])
 
     def test_draft_quotation_takes_charged_prices_before_confirmation(self):
@@ -255,6 +258,17 @@ class TestPosSaleOrderImport(TransactionCase):
         self.assertEqual(quote.order_line.product_uom_qty, 3.0)
         self.assertAlmostEqual(quote.amount_unpaid, quote.amount_total)
 
+    def test_background_sync_keeps_sales_quote_unchanged_before_discard(self):
+        quote = self._quote(self.product)
+        original_values = (quote.order_line.price_unit, quote.order_line.product_uom_qty)
+        ticket = self._charge(
+            [self._pos_line(quote.order_line, 80.0, qty=3)], state='draft', save_quotation=False,
+        )
+        self.assertEqual(ticket.lines.qty, 3)
+        self.assertEqual((quote.order_line.price_unit, quote.order_line.product_uom_qty), original_values)
+        ticket.action_pos_order_cancel()
+        self.assertEqual((quote.order_line.price_unit, quote.order_line.product_uom_qty), original_values)
+
     def test_draft_ticket_adds_and_removes_quotation_products(self):
         quote = self._quote(self.product)
         original = quote.order_line
@@ -264,7 +278,7 @@ class TestPosSaleOrderImport(TransactionCase):
         self.assertEqual(quote.order_line.product_id, self.product | self.gift)
         self.assertEqual(ticket.lines.filtered(lambda line: line.product_id == self.gift).sale_order_line_id.product_id,
                          self.gift)
-        self.env['pos.order'].sync_from_ui([{
+        self.env['pos.order'].with_context(pos_save_quotation_uuid=ticket.uuid).sync_from_ui([{
             'uuid': ticket.uuid, 'access_token': ticket.access_token, 'session_id': ticket.session_id.id,
             'state': 'draft', 'lines': [Command.delete(ticket.lines.filtered(
                 lambda line: line.sale_order_line_id == original).id)],

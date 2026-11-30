@@ -13,6 +13,7 @@ function fixture(data) {
         get m2oProps() { return { value: this.base, canOpen: true }; }
     }
     vm.runInNewContext(source, { SaleOrderLineProductField: Field,
+        formatMonetary: (value, { currencyId }) => `${currencyId} ${value}`,
         patch(target, extension) {
             Object.setPrototypeOf(extension, Object.create(Object.getPrototypeOf(target), Object.getOwnPropertyDescriptors(target)));
             Object.defineProperties(target, Object.getOwnPropertyDescriptors(extension));
@@ -37,4 +38,16 @@ test('regular products retain the native label and behavior', () => {
     assert.equal(field.label, 'Descripción habitual');
     assert.equal(field.m2oProps.value, field.base);
     assert.equal(field.m2oProps.readonly, undefined);
+    assert.equal(field.tintPriceRange, null);
+});
+
+test('only configured tint limits appear and use the quote currency', () => {
+    const field = fixture({
+        tint_display_name: 'Entintado', presentation_price_min: 200, presentation_price_max: 0,
+    });
+    field.props.record.model = { root: { data: { currency_id: { id: 33 } } } };
+    assert.equal(field.tintPriceRange.minimum, '33 200');
+    assert.equal(field.tintPriceRange.maximum, '');
+    field.props.record.data.presentation_price_max = 300;
+    assert.equal(field.tintPriceRange.maximum, '33 300');
 });
