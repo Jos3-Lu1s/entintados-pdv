@@ -699,6 +699,7 @@ class ResPartner(models.Model):
             return partner.risk_currency_id._convert(amount, config.currency_id, config.company_id, rate_date)
         exposure = partner._pos_credit_exposure()
         overdue = partner._pos_has_overdue_balance()
+        overdue_requires_approval = overdue and partner.pos_require_overdue_approval
         return {
             'has_outstanding_invoices': bool(self.env['account.move'].sudo().search_count([
                 ('company_id', '=', config.company_id.id), ('commercial_partner_id', '=', partner.id),
@@ -711,7 +712,8 @@ class ResPartner(models.Model):
             'credit_authorized': bool(partner.is_credit), 'risk_exception': bool(partner.risk_exception),
             'purchase_power': convert(max(partner.credit_limit - exposure, 0)),
             'has_overdue_balance': overdue,
-            'cash_requires_approval': overdue or partner.risk_currency_id.compare_amounts(
+            'overdue_requires_approval': overdue_requires_approval,
+            'cash_requires_approval': overdue_requires_approval or partner.risk_currency_id.compare_amounts(
                 exposure, max(partner.credit_limit, 0)) > 0,
             'sources': [{'id': source.id, 'name': source.name, 'available': source.advance_available,
                          'fiscal_kind': source.advance_fiscal_kind, 'total': source.amount_total,

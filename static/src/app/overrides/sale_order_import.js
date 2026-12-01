@@ -20,7 +20,7 @@ import {
     tintColorantChildValues,
 } from "@entintados_pdv/app/utils/sale_order_import";
 import { computeTintedPriceDetails, isTintedBase } from "@entintados_pdv/app/utils/tint_order";
-import { printableQuotations } from "@entintados_pdv/app/utils/quotation_print";
+import { printableQuotations, quotationDraftSignature } from "@entintados_pdv/app/utils/quotation_print";
 
 patch(ProductScreen.prototype, {
     setup() {
@@ -39,10 +39,7 @@ patch(ProductScreen.prototype, {
                 (!order.uiState.syncSaleQuotation && !printableQuotations(order).length)) {
                 return [order, null];
             }
-            return [order, JSON.stringify(order.lines.map((line) => [
-                line.uuid, line.qty, line.price_unit, line.discount, line.customer_note,
-                line.tax_ids?.map((tax) => tax.id), line.pricing_rule_id?.id, line.promo_reward_id?.id,
-            ]))];
+            return [order, quotationDraftSignature(order)];
         });
     },
 });
@@ -61,17 +58,20 @@ patch(PosStore.prototype, {
             (order.uiState?.syncSaleQuotation || printableQuotations(order).length > 0);
     },
 
-    async resolveImportedQuotationExit(order, dialog) {
+    async resolveImportedQuotationExit(order, dialog, { forPrint = false } = {}) {
         if (!this.isImportedQuotationDraft(order) || this._leavingImportedQuotation) {
             return;
         }
         this._leavingImportedQuotation = true;
         try {
+            const printOriginalOnly = forPrint && (order.payment_ids?.length || order.amount_paid);
             const choice = await makeAwaitable(dialog, SelectionPopup, {
                 title: _t("¿Qué deseas hacer con los cambios de la cotización?"),
                 list: [
-                    { id: "save", item: "save", label: _t("Guardar cambios"), description: _t("Actualiza la cotización en Ventas y deja la orden del PdV pendiente de cobro.") },
-                    { id: "discard", item: "discard", label: _t("Descartar cambios"), description: _t("Cierra la orden del PdV. En Ventas se conserva la última versión guardada.") },
+                    { id: "save", item: "save", label: forPrint ? _t("Guardar cambios e imprimir") : _t("Guardar cambios"), description: _t("Actualiza la cotización en Ventas y conserva la orden del PdV.") },
+                    { id: "discard", item: "discard",
+                        label: printOriginalOnly ? _t("Imprimir versión guardada") : forPrint ? _t("Descartar cambios e imprimir") : _t("Descartar cambios"),
+                        description: printOriginalOnly ? _t("Conserva la orden y sus pagos en el PdV.") : _t("Cierra la orden del PdV. En Ventas se conserva la última versión guardada.") },
                     { id: "continue", item: "continue", label: _t("Seguir editando") },
                 ],
             });
@@ -84,6 +84,9 @@ patch(PosStore.prototype, {
                 return;
             }
             if (choice === "discard") {
+                if (forPrint && (order.payment_ids?.length || order.amount_paid)) {
+                    return "original";
+                }
                 const wasCurrentOrder = this.getOrder() === order;
                 if (await this.deleteOrders([order])) {
                     if (wasCurrentOrder) {
@@ -106,6 +109,7 @@ patch(PosStore.prototype, {
             }
             if (order.uiState) {
                 order.uiState.quotationLineIds = quotationLineIds(order);
+                order.uiState.quotationDraftSignature = quotationDraftSignature(order);
             }
             return "saved";
         } catch (error) {
@@ -153,6 +157,8 @@ patch(PosStore.prototype, {
             await this.settleSO(saleOrder, fiscalPosition);
             if (order.uiState) {
                 order.uiState.quotationLineIds = quotationLineIds(order);
+                order.uiState.quotationOrigin = { id: saleOrder.id, name: saleOrder.name || saleOrder.display_name };
+                order.uiState.quotationDraftSignature = quotationDraftSignature(order);
             }
             this.selectOrderLine(order, order.lines.at(-1));
         } finally {

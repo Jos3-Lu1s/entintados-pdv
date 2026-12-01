@@ -58,7 +58,7 @@ function fixture(fail = false, quotationChoice = "save") {
         }
     }
     class OrderSummary extends NativeOrderSummary {}
-    vm.runInNewContext(quotationUtils + source, {
+    const signature = vm.runInNewContext(quotationUtils + source + "\nquotationDraftSignature;", {
         ControlButtons, TicketScreen, PosStore, OrderSummary, PosOrderline, ProductScreen,
         PosOrder: class {}, PaymentScreen: class {}, SelectionPopup: class {},
         makeAwaitable: async () => quotationChoice,
@@ -98,7 +98,7 @@ function fixture(fail = false, quotationChoice = "save") {
             navigate() {}, addNewOrder() {} }) });
     return {
         button, calls, PosStore, PosOrderline, TicketScreen, BranchStockDialog, OrderSummary,
-        downloads, ProductScreen, productEffects,
+        downloads, ProductScreen, productEffects, signature,
     };
 }
 
@@ -232,6 +232,7 @@ test('downloads the full PDF of a draft created in the POS from its row', async 
     const screen = Object.assign(new TicketScreen(), { pos: button.pos });
     const row = {
         state: 'draft', uuid: 'local-row', tracking_number: '7013', getPartner: () => ({ id: 2 }),
+        payment_ids: [{ id: 1, amount: 10 }], amount_paid: 10,
         lines: [{ serializeForORM: () => ({ product_id: 12 }) }],
         setOrderPrices() {}, serializeForORM() { return { uuid: this.uuid, state: this.state }; },
     };
@@ -239,6 +240,8 @@ test('downloads the full PDF of a draft created in the POS from its row', async 
         assert.equal(method, 'print_sale_quotation_from_ui');
         assert.equal(snapshot.uuid, row.uuid);
         assert.equal(snapshot.lines[0][2].product_id, 12);
+        assert.equal(snapshot.payment_ids.length, 0);
+        assert.equal(snapshot.amount_paid, 0);
         calls.push('print');
         return 'JVBERi0=';
     };
@@ -247,6 +250,7 @@ test('downloads the full PDF of a draft created in the POS from its row', async 
     assert.deepEqual(calls, ['print']);
     assert.equal(downloads.length, 1);
     assert.equal(downloads[0][1], 'Cotización 7013.pdf');
+    assert.equal(row.payment_ids.length, 1);
 });
 
 test('opens the sales quotation in a new ticket when the current one has lines', async () => {
@@ -311,10 +315,11 @@ test('opens the sales quotation in a new ticket when the current one has lines',
 });
 
 test('prints the original Sales quotation for an imported ticket', async () => {
-    const { button, calls } = fixture();
+    const { button, calls, signature } = fixture();
     const order = button.pos.getOrder();
     const quotation = { id: 43, name: 'S00114' };
     order.lines[0].sale_order_origin_id = quotation;
+    order.uiState = { quotationDraftSignature: signature(order) };
     button.pos.lastCreatedSaleQuotation = { id: 99 };
     button.pos.data.call = async (_model, method, [id]) => {
         calls.push([method, id]);
@@ -326,6 +331,40 @@ test('prints the original Sales quotation for an imported ticket', async () => {
     assert.equal(calls.length, 0);
     await button.onClickPrintSaleQuotation();
     assert.deepEqual(calls, [['print_linked_sale_quotation_from_ui', 43]]);
+});
+
+test('saves the edits of a linked ticket before downloading its quotation from the row', async () => {
+    const { button, calls, TicketScreen, signature } = fixture();
+    const row = button.pos.getOrder();
+    row.lines[0].sale_order_origin_id = { id: 43, name: 'S00114' };
+    row.uiState = { quotationDraftSignature: signature(row) };
+    row.lines.push({ uuid: 'added', product_id: { id: 29 }, qty: 2 });
+    button.pos.syncAllOrders = async ({ orders, context }) => {
+        assert.equal(orders[0].lines[1].product_id.id, 29);
+        assert.equal(context.pos_save_quotation_uuid, row.uuid);
+        calls.push('save');
+        return [row];
+    };
+    button.pos.data.call = async (_model, method, [id]) => {
+        calls.push([method, id]);
+        return 'JVBERi0=';
+    };
+    const screen = Object.assign(new TicketScreen(), { pos: button.pos, dialog: {} });
+    await screen.onClickDownloadQuotation(row);
+    assert.deepEqual(calls, ['save', ['print_linked_sale_quotation_from_ui', 43]]);
+    assert.equal(row.uiState.quotationDraftSignature, signature(row));
+});
+
+test('printing the saved version preserves payments and does not save the edits', async () => {
+    const { button, calls } = fixture(false, 'discard');
+    const order = button.pos.getOrder();
+    order.lines[0].sale_order_origin_id = { id: 43 };
+    order.payment_ids.push({ amount: 10 });
+    button.pos.syncAllOrders = () => assert.fail('Cannot save edits when printing the saved version');
+    button.pos.deleteOrders = () => assert.fail('Cannot delete an order with payments');
+    await button.onClickPrintSaleQuotation();
+    assert.equal(order.payment_ids.length, 1);
+    assert.equal(calls[0].method, 'print_linked_sale_quotation_from_ui');
 });
 
 test('settles with the customer pricelist available in the POS, not the quotation one', async () => {

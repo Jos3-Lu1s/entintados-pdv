@@ -8,13 +8,11 @@ const source = fs.readFileSync(new URL('../static/src/app/screens/product_screen
 
 function fixture(price) {
     class ProductScreen {
-        async addProductToOrder() { this.nativeCalled = true; }
-        showOptionalProductPopupIfNeeded() { this.optionalShown = true; }
+        async addProductToOrder(product) { this.nativeProduct = product; }
     }
     vm.runInNewContext(source, {
         ProductScreen, TintPanel: {}, TintTable: {}, TintCreateColorPopup: {},
-        resolvePresentationRange: () => ({ priceMin: 400, priceMax: 500 }),
-        runTintFlow: async () => undefined,
+        runTintFlow: async (_screen, values) => { screen.tintSelection = values; return true; },
         patch(target, extension) {
             Object.setPrototypeOf(extension, Object.create(Object.getPrototypeOf(target), Object.getOwnPropertyDescriptors(target)));
             Object.defineProperties(target, Object.getOwnPropertyDescriptors(extension));
@@ -26,46 +24,27 @@ function fixture(price) {
     screen.order = { uiState: {} };
     screen.pos = {
         config: {}, requireCustomer: () => true, getOrder: () => screen.order,
-        addLineToCurrentOrder: async (values) => { screen.created = values; return values; },
     };
     screen.product = { getPrice: () => price, tint_role: 'base', product_variant_ids: [{}] };
     return screen;
 }
 
-for (const [price, expected] of [[300, 400], [400, 400], [500, 500], [600, 500]]) {
-    test(`price ${price} is displayed and added as ${expected}`, async () => {
+test('regular product and untinted base use their price list and native product flow', async () => {
+    for (const [role, price] of [[false, 300], ['base', 600]]) {
         const screen = fixture(price);
-        assert.equal(screen.tintRowPriceRange(screen.product).displayPrice, String(expected));
+        screen.product.tint_role = role;
+        assert.equal(screen.tintRowPriceFormatted(screen.product), String(price));
         await screen.addProductToOrder(screen.product);
-        assert.equal(screen.created.price_unit, expected);
-        assert.equal(screen.created.price_type, 'manual');
-        assert.equal(screen.created.price_origin, 'manual');
-        assert.equal(screen.optionalShown, true);
-        assert.equal(screen.product.getPrice(), price);
-    });
-}
-
-test('inside range uses native pricing', async () => {
-    const screen = fixture(450);
-    await screen.addProductToOrder(screen.product);
-    assert.equal(screen.nativeCalled, true);
-    assert.equal(screen.created, undefined);
-});
-
-test('grid and refunds keep native flow', async () => {
-    for (const mode of ['grid', 'refund']) {
-        const screen = fixture(300);
-        if (mode === 'grid') screen.tintUi.viewMode = 'grid';
-        else screen.order.preset_id = { is_return: true };
-        await screen.addProductToOrder(screen.product);
-        assert.equal(screen.nativeCalled, true);
-        assert.equal(screen.created, undefined);
+        assert.equal(screen.nativeProduct, screen.product);
+        assert.equal(screen.tintSelection, undefined);
     }
 });
 
-test('cancelled product creation does not open optional products', async () => {
-    const screen = fixture(600);
-    screen.pos.addLineToCurrentOrder = async () => undefined;
+test('base with a selected color uses the tint flow for that base', async () => {
+    const screen = fixture(300);
+    screen.order.uiState.selectedTintColor = { id: 12 };
     await screen.addProductToOrder(screen.product);
-    assert.equal(screen.optionalShown, undefined);
+    assert.equal(screen.nativeProduct, undefined);
+    assert.equal(screen.tintSelection.baseProduct, screen.product.product_variant_ids[0]);
+    assert.equal(screen.tintSelection.initialColorId, 12);
 });

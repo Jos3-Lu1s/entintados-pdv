@@ -1,6 +1,7 @@
 import math
 
 from odoo import _, api, Command, models
+from odoo.exceptions import UserError
 
 from .sale_order_line import POS_CHARGED_PRICES
 from .sale_tint import _TINT_OPERATION
@@ -36,16 +37,21 @@ class PosOrderSaleSync(models.Model):
                 line_id for line_id in baseline_ids if type(line_id) is int and line_id > 0
             ]).exists()
         origins = self.lines.sale_order_line_id.order_id | previous.order_id
-        if not origins and baseline and self.env.context.get('pos_save_quotation_uuid') == self.uuid:
+        explicit_save = self.env.context.get('pos_save_quotation_uuid') == self.uuid
+        if not origins and baseline and explicit_save:
             # Si se reemplazaron todas las líneas, la cotización solo viene del cliente.
             origins = baseline.order_id
             origins.check_access('write')
         if len(origins) != 1:
+            if explicit_save:
+                raise UserError(_('No se pudo identificar una única cotización de origen para guardar los cambios.'))
             return
         sale_order = origins
         sale_order.check_access('read')
         if (sale_order.company_id != self.company_id or sale_order.currency_id != self.currency_id
                 or sale_order.partner_id != self.partner_id):
+            if explicit_save:
+                raise UserError(_('La compañía, moneda o cliente del ticket no coincide con la cotización de origen.'))
             return
         previous |= sale_order.order_line & baseline
         self.env['res.company']._with_locked_records(sale_order)
@@ -57,6 +63,8 @@ class PosOrderSaleSync(models.Model):
             lambda move: move.state in ('draft', 'posted')
             or move.l10n_mx_edi_cfdi_state in ('sent', 'global_sent', 'cancel_requested')
         ):
+            if explicit_save:
+                raise UserError(_('La cotización está cancelada o tiene una factura activa y no se puede actualizar.'))
             return
 
         SaleLine = self.env['sale.order.line'].sudo().with_company(sale_order.company_id).with_context(
@@ -67,6 +75,9 @@ class PosOrderSaleSync(models.Model):
                                     and not line.is_reward_line and not line.advance_source_ref
                                     and line.product_id != self.config_id.down_payment_product_id
                                     and not line.product_id.is_accounting_advance)
+        if explicit_save and lines.filtered(lambda line: line.product_id.type == 'combo'
+                                           and not line.sale_order_line_id):
+            raise UserError(_('Agrega los combos comerciales nuevos desde Ventas antes de imprimir la cotización actualizada.'))
         regular_sale_lines = SaleLine.browse(sale_order.order_line.ids).filtered(
             lambda line: line._is_regular_product_line() and not line.tint_snapshot)
         by_product = {line.product_id.id: line for line in regular_sale_lines}

@@ -1,7 +1,7 @@
 from lxml import etree
 
 from odoo import api, Command, fields, models, _
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 
 
 PAYMENT_FLOWS = [
@@ -22,9 +22,7 @@ class AccountPaymentTerm(models.Model):
 
     @api.model
     def _load_pos_data_domain(self, data, config):
-        terms = self.search(['|', ('company_id', '=', False), ('company_id', '=', config.company_id.id)])
-        today = fields.Date.context_today(self)
-        return [('id', 'in', terms.filtered(lambda term: term._is_pos_deferred_term(config.company_id, today)).ids)]
+        return [('company_id', 'in', [False, config.company_id.id])]
 
     @api.model
     def _load_pos_data_fields(self, config):
@@ -74,6 +72,7 @@ class PosOrder(models.Model):
     _inherit = 'pos.order'
 
     pos_payment_flow = fields.Selection(PAYMENT_FLOWS, default='standard', required=True, copy=False)
+    pos_customer_credit_blocked = fields.Boolean(copy=False)
     pos_payment_term_id = fields.Many2one('account.payment.term', string='Términos de pago', copy=False, check_company=True)
 
     @api.model
@@ -108,13 +107,17 @@ class PosOrder(models.Model):
     @api.model
     def _load_pos_data_fields(self, config):
         names = super()._load_pos_data_fields(config)
-        return list(dict.fromkeys(names + ['pos_payment_flow', 'pos_payment_term_id'])) if names else names
+        return list(dict.fromkeys(names + [
+            'pos_payment_flow', 'pos_payment_term_id', 'pos_customer_credit_blocked',
+        ])) if names else names
 
     def _check_pos_deferred_payments(self, check_risk=False):
         for order in self:
             deferred = order.payment_ids.filtered(lambda payment: payment.payment_method_id.type == 'pay_later')
             amount = sum(deferred.mapped('amount'))
             explicit = order.pos_payment_flow in ('ppd_partial', 'credit')
+            if order.pos_customer_credit_blocked and (explicit or any(payment.amount > 0 for payment in deferred)):
+                raise UserError(_('Cuenta de cliente está deshabilitada para esta compra. Selecciona otro método de pago.'))
             # Native collection of an old debt uses a negative pay_later entry.
             if amount <= 0 and not explicit:
                 if check_risk and order._is_pos_cash_sale():
@@ -132,9 +135,6 @@ class PosOrder(models.Model):
                 raise UserError(_('Esta modalidad requiere una venta positiva, sin devoluciones, con saldo pendiente positivo.'))
             if order.invoice_split_count > 1 or order.config_id.cash_rounding:
                 raise UserError(_('Los pagos diferidos no admiten facturas divididas ni redondeo de efectivo.'))
-            date = fields.Date.to_date(order.date_order) or fields.Date.context_today(order)
-            if order.pos_payment_term_id and not order.pos_payment_term_id._is_pos_deferred_term(order.company_id, date):
-                raise UserError(_('Selecciona un término de pago activo con vencimiento posterior al día de la venta.'))
             if order.currency_id.compare_amounts(received + amount, order.amount_total):
                 raise UserError(_('El dinero recibido más el saldo pendiente debe coincidir con el total de la venta.'))
             if any(payment.payment_method_id not in order.config_id.payment_method_ids for payment in order.payment_ids):
@@ -148,7 +148,7 @@ class PosOrder(models.Model):
             partner.invalidate_recordset()
             applied = -sum(order.lines.filtered(lambda line: line._accounting_advance_source()).mapped('price_subtotal_incl'))
             projected = order.config_id._credit_projection(partner, amount, applied, order=order)
-            if (partner.credit_limit <= 0 or partner.risk_exception or partner._pos_has_overdue_balance()
+            if (partner.credit_limit <= 0 or partner.risk_exception or partner._pos_overdue_requires_approval()
                     or partner.risk_currency_id.compare_amounts(projected, partner.credit_limit) > 0):
                 order._require_credit_approval(partner, amount, applied)
 
@@ -174,13 +174,11 @@ class PosOrder(models.Model):
         values = super()._prepare_invoice_vals()
         if any(payment.amount > 0 and payment.payment_method_id.type == 'pay_later' for payment in self.payment_ids):
             values['pos_financing_flow'] = 'ppd_partial' if self.pos_payment_flow == 'ppd_partial' else 'credit'
-            term = self.pos_payment_term_id
-            if not term:
-                partner_term = self.partner_id.with_company(self.company_id).property_payment_term_id
-                date = fields.Date.to_date(self.date_order) or fields.Date.context_today(self)
-                term = (partner_term | self.config_id.ppd_payment_term_id).filtered(
-                    lambda candidate: candidate._is_pos_deferred_term(self.company_id, date)
-                )[:1] or self.env.ref('entintados_pdv.payment_term_pos_ppd')
+            partner_term = self.partner_id.with_company(self.company_id).property_payment_term_id
+            date = fields.Date.to_date(self.date_order) or fields.Date.context_today(self)
+            term = (partner_term | self.config_id.ppd_payment_term_id).filtered(
+                lambda candidate: candidate._is_pos_deferred_term(self.company_id, date)
+            )[:1] or self.env.ref('entintados_pdv.payment_term_pos_ppd')
             values['invoice_payment_term_id'] = term.id
             if 'l10n_mx_edi_payment_policy' in self.env['account.move']._fields:
                 values['l10n_mx_edi_payment_policy'] = 'PPD'
@@ -205,6 +203,52 @@ class AccountMove(models.Model):
 class ResPartner(models.Model):
     _inherit = 'res.partner'
 
+    pos_require_overdue_approval = fields.Boolean(
+        string='Solicitar autorización por facturas vencidas en el PDV',
+        default=True, copy=False,
+        help='Bloquea las ventas de contado y a crédito del cliente hasta obtener autorización si tiene saldo vencido.',
+    )
+    pos_overdue_approval_editable = fields.Boolean(compute='_compute_pos_overdue_approval_editable')
+
+    def _can_edit_pos_overdue_approval(self, company):
+        if self.env.su or self.env.user.has_group('base.group_system'):
+            return True
+        department = self.env.ref('hr.dep_administration', raise_if_not_found=False)
+        return bool(department and company in self.env.companies and self.env['hr.employee'].sudo().search_count([
+            ('user_id', '=', self.env.uid), ('company_id', '=', company.id),
+            ('department_id', '=', department.id),
+        ], limit=1))
+
+    @api.depends('company_id')
+    @api.depends_context('uid', 'company')
+    def _compute_pos_overdue_approval_editable(self):
+        for partner in self:
+            partner.pos_overdue_approval_editable = self._can_edit_pos_overdue_approval(
+                partner.company_id or self.env.company)
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            setting = vals.setdefault('pos_require_overdue_approval', True)
+            if not setting:
+                company_id = vals.get('company_id', self.env.context.get('default_company_id'))
+                company = self.env['res.company'].browse(company_id) or self.env.company
+                if not self._can_edit_pos_overdue_approval(company):
+                    raise AccessError(_('Solo Administración puede cambiar la autorización por facturas vencidas del cliente.'))
+        return super().create(vals_list)
+
+    def write(self, vals):
+        if 'pos_require_overdue_approval' in vals:
+            for partner in self:
+                if (partner.pos_require_overdue_approval != vals['pos_require_overdue_approval']
+                        and not self._can_edit_pos_overdue_approval(partner.company_id or self.env.company)):
+                    raise AccessError(_('Solo Administración puede cambiar la autorización por facturas vencidas del cliente.'))
+        return super().write(vals)
+
+    def _pos_overdue_requires_approval(self):
+        self.ensure_one()
+        return self.pos_require_overdue_approval and self._pos_has_overdue_balance()
+
     def _pos_has_overdue_balance(self):
         self.ensure_one()
         return bool(self.env['account.move.line'].sudo().search_count([
@@ -218,7 +262,7 @@ class ResPartner(models.Model):
 
     def _pos_cash_requires_approval(self):
         self.ensure_one()
-        return (self._pos_has_overdue_balance()
+        return (self._pos_overdue_requires_approval()
                 or self.risk_currency_id.compare_amounts(self._pos_credit_exposure(), max(self.credit_limit, 0)) > 0)
 
     def _pos_credit_exposure(self, exclude_order=None, exclude_invoice=None):

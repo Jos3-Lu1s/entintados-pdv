@@ -249,7 +249,6 @@ Catálogo de entintado
         # acción se define ahí.
         'views/lines_product_views.xml',
         'views/tint_menu_views.xml',
-        'views/pos_config_views.xml',
         'views/pos_bank_payment_views.xml',
         'data/pos_bank_payment_data.xml',
         # Contactos, ventas, compras y riesgo financiero
@@ -266,6 +265,8 @@ Catálogo de entintado
         'views/purchase_order_views.xml',
         'views/branch_purchase_request_views.xml',
         'views/osel_operation_controls_views.xml',
+        # Actualizar la vista de resurtido guardada antes de validar el formulario compartido de Ajustes.
+        'views/pos_config_views.xml',
         'report/branch_request_reports.xml',
         'views/product_supplierinfo_views.xml',
         'views/account_move_views.xml',

@@ -111,14 +111,9 @@
                                                t-att-disabled="!canSplitPaymentInvoice" t-on-change="changePaymentInvoiceSplitCount"/>
                                     </div>
                                     <div t-if="showPaymentTerm" class="col-12 mt-1 mt-lg-2">
-                                        <label for="payment_invoice_term" class="form-label text-secondary-emphasis fw-semibold mb-1">Términos de pago</label>
-                                        <select id="payment_invoice_term" class="form-select form-select-sm" t-on-change="changePaymentTerm">
-                                            <option value="" t-att-selected="!currentOrder.pos_payment_term_id">
-                                                <t t-esc="defaultPaymentTerm?.name || 'Plazo predeterminado'"/>
-                                            </option>
-                                            <option t-foreach="paymentTermOptions" t-as="term" t-key="term.id" t-att-value="term.id"
-                                                    t-att-selected="term.id === currentOrder.pos_payment_term_id?.id" t-esc="term.name"/>
-                                        </select>
+                                        <div class="form-label text-secondary-emphasis fw-semibold mb-1">Términos de pago</div>
+                                        <div class="border rounded bg-light px-2 py-1 user-select-none"
+                                             t-esc="customerPaymentTerm?.name || 'Sin término en la ficha del contacto'"/>
                                     </div>
                                 </div>
                             </div>

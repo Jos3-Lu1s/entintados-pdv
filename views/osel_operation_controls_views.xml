@@ -12,9 +12,10 @@
         <field name="arch" type="xml">
             <xpath expr="//app[@name='stock']" position="inside">
                 <block title="Autorizaciones y aclaraciones" name="osel_stock_controls">
-                    <setting string="Rol de resurtido de esta sucursal" company_dependent="1"
-                             help="Asigna Principal o Veracruz. Deja el rol vacío para una sucursal solicitante.">
-                        <field name="branch_supply_role"/>
+                    <setting string="Roles de resurtido" groups="base.group_erp_manager"
+                             help="Configura Principal, Veracruz y las sucursales solicitantes.">
+                        <button name="%(action_branch_supply_roles)d" type="action"
+                                string="Sucursales de resurtido" class="btn-link" icon="oi-arrow-right"/>
                     </setting>
                     <setting string="Departamento de control de almacén" company_dependent="1"
                              help="Los empleados vinculados a usuarios de este departamento autorizan traslados y revisan físicamente las recepciones.">

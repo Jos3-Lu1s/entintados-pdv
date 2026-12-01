@@ -245,6 +245,7 @@
     <record id="view_branch_supply_roles_list" model="ir.ui.view">
         <field name="name">res.company.branch.supply.roles.list</field>
         <field name="model">res.company</field>
+        <field name="priority">99</field>
         <field name="arch" type="xml">
             <list string="Sucursales de resurtido" editable="bottom" create="0" delete="0" duplicate="0">
                 <field name="id" column_invisible="True"/>

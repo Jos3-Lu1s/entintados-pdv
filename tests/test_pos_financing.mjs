@@ -6,7 +6,7 @@ import fs from 'node:fs';
 const source = fs.readFileSync(new URL('../static/src/app/overrides/pos_financing.js', import.meta.url), 'utf8')
     .replace(/^import .*;\r?\n/gm, '');
 
-function fixture({ paid = 300, authorized = true, limit = 1000, approvalState = 'pending' } = {}) {
+function fixture({ paid = 300, authorized = true, limit = 1000, approvalState = 'pending', choosePayment } = {}) {
     const effects = [], timers = [], intervals = [], clearedIntervals = [];
     class Screen {
         setup() {}
@@ -16,11 +16,16 @@ function fixture({ paid = 300, authorized = true, limit = 1000, approvalState = 
         async addNewPaymentLine(method) { this.addedMethod = method; return true; }
     }
     class Controls {}
+    class Validation {
+        async isOrderValid() { return true; }
+    }
     vm.runInNewContext(source, { patch: (target, extension) => {
         Object.setPrototypeOf(extension, Object.create(Object.getPrototypeOf(target), Object.getOwnPropertyDescriptors(target)));
         Object.defineProperties(target, Object.getOwnPropertyDescriptors(extension));
-    }, PaymentScreen: Screen, ControlButtons: Controls, OrderPaymentValidation: class {},
+    }, PaymentScreen: Screen, ControlButtons: Controls, OrderPaymentValidation: Validation,
         CustomSelectCreateDialog: class {}, _t: (value) => value,
+        SelectionPopup: class {}, NumberPopup: class {},
+        makeAwaitable: async (_dialog, _popup, props) => choosePayment?.(props),
         useEffect: (fn, dependencies) => effects.push({ fn, dependencies }),
         setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {},
         setInterval: (fn, delay) => { intervals.push({ fn, delay }); return intervals.length; },
@@ -46,6 +51,7 @@ function fixture({ paid = 300, authorized = true, limit = 1000, approvalState = 
     const screen = new Screen();
     const notices = [];
     Object.assign(screen, { currentOrder: order, payment_methods_from_config: [cash, deferred],
+        env: { utils: { formatCurrency: String } },
         notification: { add: (value) => notices.push(value) },
         pos: { config: { id: 1, payment_method_ids: [cash, deferred] }, currency: { round: (value) => value },
             syncAllOrders: async () => { order.id = 42; order.state = 'draft'; },
@@ -54,8 +60,110 @@ function fixture({ paid = 300, authorized = true, limit = 1000, approvalState = 
                 : { credit_authorized: authorized, credit_limited: true,
                     purchase_power: limit, risk_exception: false } } },
     });
-    return { screen, order, notices, deferred, makePayment, effects, timers, intervals, clearedIntervals };
+    const validation = Object.assign(new Validation(), { order, pos: screen.pos });
+    screen.pos.notification = screen.notification;
+    return { screen, order, notices, deferred, makePayment, effects, timers, intervals, clearedIntervals, validation };
 }
+
+test('overdue invoices block a cash sale pending approval even without customer credit', async () => {
+    const { screen, order, validation, notices } = fixture({ paid: 1000, authorized: false });
+    const calls = [];
+    screen.pos.data.call = async (_model, method, args) => {
+        if (method === 'get_advance_pos_info') {
+            return { cash_requires_approval: true, overdue_requires_approval: true };
+        }
+        calls.push(args);
+        return { name: 'ACRED-1', state: calls.length === 1 ? 'pending' : 'approved', credit_amount: 0 };
+    };
+    assert.equal(await validation.isOrderValid(), false);
+    assert.equal(order.uiState.cashApproval.state, 'pending');
+    assert.equal(calls[0][4], 0);
+    assert.equal(notices.length, 1);
+    assert.equal(await validation.isOrderValid(), true);
+});
+
+test('overdue invoices require approval for credit only when enabled on the customer', async () => {
+    for (const enabled of [true, false]) {
+        const { screen, order, deferred } = fixture({ paid: 0 });
+        order.getPartner = () => ({ id: 7, pos_contact_info: { credit_authorized: true, credit_limit: 1000 } });
+        screen.pos.data.call = async (_model, method) => method === 'get_advance_pos_info'
+            ? { credit_authorized: true, credit_limited: true, purchase_power: 1000,
+                has_overdue_balance: true, overdue_requires_approval: enabled }
+            : { state: 'pending' };
+        assert.equal(await screen.addNewPaymentLine(deferred), !enabled);
+        assert.equal(order.payment_ids.length, enabled ? 0 : 1);
+    }
+});
+
+test('credit limit wizard applies only available credit and leaves the rest due', async () => {
+    const { screen, order, deferred } = fixture({
+        paid: 0,
+        limit: 200,
+        choosePayment: ({ list }) => {
+            assert.equal(list.map(({ id }) => id).join(','), 'split,full,custom');
+            return 'split';
+        },
+    });
+    order.getPartner = () => ({ id: 7, pos_contact_info: { credit_authorized: true, credit_limit: 200 } });
+    assert.equal(await screen.addNewPaymentLine(deferred), true);
+    assert.equal(order.payment_ids.length, 1);
+    assert.equal(order.payment_ids[0].amount, 200);
+    assert.equal(order.priceIncl - order.payment_ids[0].amount, 800);
+    assert.equal(order.pos_payment_flow, 'credit');
+    assert.equal(Boolean(order.pos_customer_credit_blocked), false);
+    assert.equal(order.to_invoice, true);
+    assert.equal(order.uiState.creditApproval, undefined);
+});
+
+test('credit limit wizard offers full payment at zero credit and blocks credit only for that order', async () => {
+    const { screen, order, deferred } = fixture({
+        paid: 0,
+        limit: 0,
+        choosePayment: ({ list }) => {
+            assert.equal(list.map(({ id }) => id).join(','), 'full');
+            return 'full';
+        },
+    });
+    order.getPartner = () => ({ id: 7, pos_contact_info: { credit_authorized: true, credit_limit: 200 } });
+    assert.equal(await screen.addNewPaymentLine(deferred), false);
+    assert.equal(order.payment_ids.length, 0);
+    assert.equal(order.pos_payment_flow, 'standard');
+    assert.equal(order.to_invoice, false);
+    assert.equal(order.pos_customer_credit_blocked, true);
+    assert.equal(screen.isCustomerCreditDisabled, true);
+    assert.equal(screen.canOfferDeferredPayment, false);
+    assert.equal(await screen.addNewPaymentLine(deferred), false);
+    assert.equal(await screen.setDeferredPayment('credit'), false);
+    assert.equal(await screen.addNewPaymentLine({ type: 'cash' }), true);
+    screen.currentOrder = { ...order, pos_customer_credit_blocked: false };
+    assert.equal(screen.isCustomerCreditDisabled, false);
+    assert.equal(screen.canOfferDeferredPayment, true);
+});
+
+test('credit limit wizard applies a custom decimal amount and leaves the remainder due', async () => {
+    const { screen, order, deferred } = fixture({
+        paid: 0, limit: 200,
+        choosePayment: ({ list }) => list ? 'custom' : '125,50',
+    });
+    order.getPartner = () => ({ id: 7, pos_contact_info: { credit_authorized: true, credit_limit: 200 } });
+    assert.equal(await screen.addNewPaymentLine(deferred), true);
+    assert.equal(order.payment_ids[0].amount, 125.5);
+    assert.equal(order.priceIncl - order.payment_ids[0].amount, 874.5);
+});
+
+test('credit limit wizard rejects invalid amounts and supports cancelling the amount prompt', async () => {
+    for (const amount of ['201', '0', '-10', 'abc', undefined]) {
+        const { screen, order, deferred, notices } = fixture({
+            paid: 0, limit: 200,
+            choosePayment: ({ list }) => list ? 'custom' : amount,
+        });
+        order.getPartner = () => ({ id: 7, pos_contact_info: { credit_authorized: true, credit_limit: 200 } });
+        assert.equal(await screen.addNewPaymentLine(deferred), false);
+        assert.equal(order.payment_ids.length, 0);
+        assert.equal(Boolean(order.pos_customer_credit_blocked), false);
+        assert.equal(notices.length, amount === undefined ? 0 : 1);
+    }
+});
 
 test('PPD keeps the actual receipt and puts only the remainder on account', async () => {
     const { screen, order } = fixture({ authorized: true });

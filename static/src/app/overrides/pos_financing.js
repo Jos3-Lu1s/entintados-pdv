@@ -4,6 +4,7 @@ import { PaymentScreen } from "@point_of_sale/app/screens/payment_screen/payment
 import { ControlButtons } from "@point_of_sale/app/screens/product_screen/control_buttons/control_buttons";
 import { CustomSelectCreateDialog } from "@pos_settle_due/app/views/view_dialogs/select_create_dialog";
 import { SelectionPopup } from "@point_of_sale/app/components/popups/selection_popup/selection_popup";
+import { NumberPopup } from "@point_of_sale/app/components/popups/number_popup/number_popup";
 import { ask, makeAwaitable } from "@point_of_sale/app/utils/make_awaitable_dialog";
 import OrderPaymentValidation from "@point_of_sale/app/utils/order_payment_validation";
 import { useEffect, useState } from "@odoo/owl";
@@ -99,6 +100,10 @@ patch(PaymentScreen.prototype, {
                     return;
                 }
                 order.uiState.cashApproval = undefined;
+                if (order.pos_customer_credit_blocked) {
+                    order.uiState.creditApproval = undefined;
+                    return;
+                }
                 order.uiState.creditApproval = request || undefined;
                 if (request?.state === 'refused') {
                     this.clearDeferredPayment();
@@ -141,6 +146,10 @@ patch(PaymentScreen.prototype, {
         const credit = partner?.pos_contact_info;
         return Boolean(credit?.credit_authorized && Number(credit.credit_limit) > 0);
     },
+    get isCustomerCreditDisabled() {
+        return this.currentOrder.pos_customer_credit_blocked ||
+            (!this.isCreditCustomer && !this.currentOrder.is_settling_account);
+    },
     get appliedCustomerAdvance() {
         return -this.currentOrder.lines.filter((line) => line.advance_source_ref ||
             (line.sale_order_line_id?.is_downpayment && line.price_unit * line.qty < 0))
@@ -153,6 +162,9 @@ patch(PaymentScreen.prototype, {
                     line.product_id?.id === this.pos.config.down_payment_product_id?.id)));
     },
     async addNewPaymentLine(paymentMethod) {
+        if (paymentMethod.type === "pay_later" && this.currentOrder.pos_customer_credit_blocked) {
+            return false;
+        }
         if (paymentMethod.type === "pay_later" && !this.isCreditCustomer && !this.currentOrder.is_settling_account) {
             this.notification.add(_t("Las opciones de pago diferido requieren un contacto con la condición Crédito habilitada."), { type: "warning" });
             return false;
@@ -164,7 +176,15 @@ patch(PaymentScreen.prototype, {
         const order = this.currentOrder;
         if (paymentMethod.type === "pay_later" && !order.is_settling_account && !order.isRefund &&
             !order.lines.some((line) => line.isSettleDueLine?.() || line.isSettleInvoiceLine?.())) {
-            return (await this.setDeferredPayment("credit", true)) === true;
+            if (this._selectingCustomerCredit) {
+                return false;
+            }
+            this._selectingCustomerCredit = true;
+            try {
+                return (await this.setDeferredPayment("credit", true)) === true;
+            } finally {
+                this._selectingCustomerCredit = false;
+            }
         }
         return await super.addNewPaymentLine(...arguments);
     },
@@ -225,7 +245,8 @@ patch(PaymentScreen.prototype, {
     },
     get canOfferDeferredPayment() {
         const order = this.currentOrder;
-        return this.isCreditCustomer && !order.isRefund && !order.is_settling_account && order.priceIncl > 0 &&
+        return !order.pos_customer_credit_blocked && this.isCreditCustomer &&
+            !order.isRefund && !order.is_settling_account && order.priceIncl > 0 &&
             !order.lines.some((line) => line.isSettleDueLine?.() || line.isSettleInvoiceLine?.() ||
                 (line.price_unit * line.qty > 0 &&
                     (line.product_id?.product_tmpl_id?.is_accounting_advance ||
@@ -283,8 +304,52 @@ patch(PaymentScreen.prototype, {
             return false;
         }
     },
+    async selectCreditLimitPayment(due, available) {
+        const format = (amount) => this.env.utils.formatCurrency(amount);
+        const list = [];
+        if (available > 0) {
+            list.push({
+                id: "split",
+                label: _t("Usar %s de crédito y pagar %s con otro método",
+                    format(available), format(this.pos.currency.round(due - available))),
+                item: "split",
+            });
+        }
+        list.push({ id: "full", label: _t("Pagar %s con otro método", format(due)), item: "full" });
+        if (available > 0) {
+            list.push({
+                id: "custom",
+                label: _t("Elegir cuánto crédito usar y pagar el resto con otro método"),
+                item: "custom",
+            });
+        }
+        const choice = await makeAwaitable(this.dialog, SelectionPopup, {
+            title: _t("El saldo de %s supera el crédito disponible de %s", format(due), format(available)),
+            list,
+        });
+        if (choice !== "custom") {
+            return choice === "split" ? available : choice;
+        }
+        const value = await makeAwaitable(this.dialog, NumberPopup, {
+            title: _t("Importe de crédito a usar"),
+            subtitle: _t("Crédito disponible: %s", format(available)),
+        });
+        if (value === undefined) {
+            return;
+        }
+        const amount = Number(String(value).replace(",", "."));
+        const roundedAmount = Number.isFinite(amount) ? this.pos.currency.round(amount) : 0;
+        if (roundedAmount <= 0 || amount > available || roundedAmount > available) {
+            this.notification.add(_t("Ingresa un importe mayor a cero y de hasta %s.", format(available)), { type: "warning" });
+            return;
+        }
+        return roundedAmount;
+    },
     async setDeferredPayment(flow, newAttempt = false) {
         const order = this.currentOrder;
+        if (order.pos_customer_credit_blocked) {
+            return false;
+        }
         const partner = order.getPartner();
         if (!this.isCreditCustomer) {
             this.notification.add(_t("Las opciones de pago diferido requieren un contacto con la condición Crédito habilitada."), { type: "warning" });
@@ -316,17 +381,40 @@ patch(PaymentScreen.prototype, {
         }
         try {
             const info = await this.pos.data.call("res.partner", "get_advance_pos_info", [[partner.id], this.pos.config.id]);
+            if (this.currentOrder !== order || order.getPartner()?.id !== partner.id ||
+                order.finalized || order.pos_customer_credit_blocked || this.requestedCreditAmount !== pending) {
+                return false;
+            }
             if (!info.credit_authorized) {
                 this.notification.add(_t("El contacto ya no tiene la condición Crédito habilitada."), { type: "warning" });
                 return;
+            }
+            const needsApproval = !info.credit_limited || info.risk_exception || info.overdue_requires_approval ||
+                ['pending', 'approved', 'refused'].includes(order.uiState.creditApproval?.state);
+            const available = Math.max(this.pos.currency.round(info.purchase_power), 0);
+            let creditAmount = pending;
+            if (newAttempt && !needsApproval && pending > available) {
+                const choice = await this.selectCreditLimitPayment(pending, available);
+                if (this.currentOrder !== order || order.getPartner()?.id !== partner.id ||
+                    order.finalized || order.pos_customer_credit_blocked || this.requestedCreditAmount !== pending) {
+                    return false;
+                }
+                if (choice === "full") {
+                    this.clearDeferredPayment();
+                    order.update({ pos_customer_credit_blocked: true });
+                    order.uiState.creditApproval = undefined;
+                    return false;
+                }
+                if (!Number.isFinite(choice) || choice <= 0 || choice > available) {
+                    return false;
+                }
+                creditAmount = choice;
             }
             // Credit/PPD always produces one invoice, including tickets previously set to split.
             order.uiState.invoice_split_count = 1;
             order.invoice_split_count = 1;
             const applied = this.appliedCustomerAdvance;
-            if (!info.credit_limited || info.risk_exception || info.has_overdue_balance ||
-                this.pos.currency.round(pending - info.purchase_power) > 0 ||
-                ['pending', 'approved', 'refused'].includes(order.uiState.creditApproval?.state)) {
+            if (needsApproval || creditAmount > available) {
                 order.setToInvoice(true);
                 await this.pos.syncAllOrders({ orders: [order], force: true, throw: true });
                 if (!Number.isInteger(order.id)) {
@@ -369,7 +457,7 @@ patch(PaymentScreen.prototype, {
             for (const duplicate of existing.slice(1)) {
                 duplicate.delete();
             }
-            line.setAmount(pending);
+            line.setAmount(creditAmount);
             order.update({ pos_payment_flow: flow });
             order.setToInvoice(true);
             if (Number.isInteger(order.id) && order.uiState.creditApproval?.state === "approved") {
@@ -426,6 +514,9 @@ patch(OrderPaymentValidation.prototype, {
             order.uiState.creditApproval = undefined;
             if (request.state === "approved") {
                 return true;
+            }
+            if (request.state === "pending" && info.overdue_requires_approval) {
+                notify(_t("La venta está bloqueada por facturas vencidas. Se solicitó autorización (%s).", request.name));
             }
         } catch (error) {
             notify(error.data?.message || error.message || _t("No se pudo consultar la autorización. Revisa la conexión."));
