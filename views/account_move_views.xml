@@ -78,6 +78,10 @@
                 </button>
             </xpath>
             <xpath expr="//header" position="inside">
+                <field name="can_cancel_linked_sale" invisible="1"/>
+                <button name="action_cancel_linked_sale" type="object" string="Cancelar venta completa"
+                        invisible="not can_cancel_linked_sale" groups="account.group_account_invoice"
+                        confirm="¿Quieres cancelar el pedido completo y revertir sus entregas y facturas?"/>
                 <button name="action_retry_cancellation_inventory_return" type="object"
                         string="Reintentar devolución de inventario"
                         invisible="move_type != 'out_invoice' or l10n_mx_edi_cfdi_state != 'cancel'"

@@ -1,7 +1,7 @@
 import logging
 from collections import defaultdict
 
-from odoo import fields, models, _
+from odoo import api, fields, models, _
 from odoo.exceptions import UserError
 
 
@@ -16,6 +16,27 @@ class StockPickingInvoiceCancellation(models.Model):
         index=True, check_company=True, readonly=True,
     )
 
+    def _entintados_return_quantities(self, quantities, invoice=None):
+        self.ensure_one()
+        wizard = self.env['stock.return.picking'].create({'picking_id': self.id})
+        for line in wizard.product_return_moves:
+            line.quantity = quantities.get(line.move_id.id, 0)
+            if 'to_refund' in line._fields:
+                line.to_refund = True
+        returned = wizard._create_return()
+        if invoice:
+            returned.cancelled_invoice_id = invoice
+            returned.message_post(body=_('Devolución por cancelación de la factura %s.', invoice.display_name))
+        return returned
+
+    def _entintados_validate_cancellation_returns(self):
+        for picking in self.filtered(lambda record: record.state not in ('done', 'cancel')):
+            picking.action_assign()
+            picking.move_ids.picked = True
+            picking.with_context(skip_backorder=True).button_validate()
+            if picking.state != 'done':
+                raise UserError(_('La devolución %s requiere validación del almacén.', picking.display_name))
+
 
 class AccountMoveInventoryCancellation(models.Model):
     _inherit = 'account.move'
@@ -23,6 +44,22 @@ class AccountMoveInventoryCancellation(models.Model):
     cancellation_return_ids = fields.One2many(
         'stock.picking', 'cancelled_invoice_id', string='Devoluciones por cancelación',
     )
+    can_cancel_linked_sale = fields.Boolean(compute='_compute_can_cancel_linked_sale')
+
+    @api.depends('move_type', 'pos_order_ids', 'invoice_line_ids.sale_line_ids.order_id.state')
+    def _compute_can_cancel_linked_sale(self):
+        for invoice in self:
+            orders = invoice.invoice_line_ids.sale_line_ids.order_id
+            invoice.can_cancel_linked_sale = (invoice.move_type == 'out_invoice' and not invoice.sudo().pos_order_ids
+                                              and len(orders) == 1 and orders.state == 'sale')
+
+    def action_cancel_linked_sale(self):
+        self.ensure_one()
+        self.check_access('write')
+        order = self.invoice_line_ids.sale_line_ids.order_id
+        if self.move_type != 'out_invoice' or self.sudo().pos_order_ids or len(order) != 1:
+            raise UserError(_('La factura debe corresponder a un solo pedido de Ventas.'))
+        return order.action_cancel()
 
     def _l10n_mx_edi_cfdi_invoice_post_cancel(self):
         result = super()._l10n_mx_edi_cfdi_invoice_post_cancel()
@@ -40,7 +77,27 @@ class AccountMoveInventoryCancellation(models.Model):
                     'El CFDI fue cancelado, pero no se completó la devolución de inventario. '
                     'Revise las entregas y utilice Reintentar devolución de inventario.'
                 ))
+        self.filtered(lambda invoice: invoice.move_type == 'out_invoice'
+                      and invoice.l10n_mx_edi_cfdi_state == 'cancel')._resume_linked_sale_cancellation()
         return result
+
+    def _l10n_mx_edi_cfdi_global_invoice_post_cancel(self):
+        result = super()._l10n_mx_edi_cfdi_global_invoice_post_cancel()
+        self.filtered(lambda invoice: invoice.l10n_mx_edi_cfdi_state == 'global_cancel')._resume_linked_sale_cancellation()
+        return result
+
+    def _resume_linked_sale_cancellation(self):
+        for invoice in self:
+            for order in invoice.invoice_line_ids.sale_line_ids.order_id.filtered('sale_cancellation_pending'):
+                try:
+                    with self.env.cr.savepoint():
+                        order._action_cancel()
+                except Exception:
+                    _logger.exception('Could not complete pending cancellation of sale %s', order.id)
+                    invoice.message_post(body=_(
+                        'El CFDI fue cancelado. La cancelación del pedido %s sigue pendiente. '
+                        'Abre el pedido y vuelve a pulsar Cancelar para revisar el motivo.', order.display_name,
+                    ))
 
     def action_retry_cancellation_inventory_return(self):
         self.check_access('write')
@@ -48,6 +105,7 @@ class AccountMoveInventoryCancellation(models.Model):
             if invoice.move_type != 'out_invoice' or invoice.l10n_mx_edi_cfdi_state != 'cancel':
                 raise UserError(_('La devolución requiere una factura de cliente con CFDI cancelado.'))
             invoice.sudo()._entintados_return_cancelled_invoice_products()
+        self._resume_linked_sale_cancellation()
         return self.action_view_cancellation_returns()
 
     def action_view_cancellation_returns(self):
@@ -118,22 +176,8 @@ class AccountMoveInventoryCancellation(models.Model):
         # Recalculate after locking, to account for concurrent/manual returns.
         plan = self._entintados_cancellation_return_plan()
         for picking_id, quantities in plan.items():
-            wizard = self.env['stock.return.picking'].create({'picking_id': picking_id})
-            for line in wizard.product_return_moves:
-                line.quantity = quantities.get(line.move_id.id, 0)
-                if 'to_refund' in line._fields:
-                    line.to_refund = True
-            returned = wizard._create_return()
-            returned.cancelled_invoice_id = self
-            returned.message_post(body=_('Devolución por cancelación de la factura %s.', self.display_name))
-        pending = self.cancellation_return_ids.filtered(lambda p: p.state not in ('done', 'cancel'))
-        for picking in pending:
-            # Native return reservation preserves the original lots and serials.
-            picking.action_assign()
-            picking.move_ids.picked = True
-            picking.with_context(skip_backorder=True).button_validate()
-            if picking.state != 'done':
-                raise UserError(_('La devolución %s requiere validación del almacén.', picking.display_name))
+            self.env['stock.picking'].browse(picking_id)._entintados_return_quantities(quantities, self)
+        self.cancellation_return_ids._entintados_validate_cancellation_returns()
         if self.cancellation_return_ids:
             self.message_post(body=_('Devolución de inventario completada para la factura cancelada.'))
 

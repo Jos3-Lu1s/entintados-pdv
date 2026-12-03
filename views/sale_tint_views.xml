@@ -16,23 +16,21 @@
         <field name="model">sale.tint.wizard</field>
         <field name="arch" type="xml">
             <form string="Agregar entintado">
-                <sheet>
+                <sheet class="o_sale_tint_wizard">
                     <field name="order_id" invisible="1"/>
                     <field name="currency_id" invisible="1"/>
-                    <field name="unit_price" invisible="1"/>
-                    <field name="total_price" invisible="1"/>
-                    <div class="mb-4">
-                        <h2><i class="fa fa-paint-brush me-2"/>Agrega un color a tu cotización</h2>
-                        <p class="text-muted mb-0">Busca el color por nombre o código, elige su presentación y revisa los productos antes de agregarlo.</p>
-                    </div>
-                    <group>
-                        <group string="1. Elige el color">
+                    <group class="o_sale_tint_inputs">
+                        <group string="Color y presentación">
                             <field name="gallery_id" placeholder="Todas las cartas" options="{'no_create': True, 'no_open': True}"/>
-                            <field name="color_id" placeholder="Nombre o código del color…" domain="[('has_formula', '=', True)] + ([('gallery_id', '=', gallery_id)] if gallery_id else [])" options="{'no_create': True, 'no_open': True}"/>
-                            <field name="formula_id" placeholder="Selecciona base y presentación…" domain="[('color_id', '=', color_id)] if color_id else []" options="{'no_create': True, 'no_open': True}" context="{'list_view_ref': 'entintados_pdv.sale_tint_formula_picker_list'}"/>
+                            <field name="color_id" placeholder="Nombre o código del color…"
+                                   domain="[('active', '=', True), ('formula_ids', 'any', [('active', '=', True), ('line_ids', '!=', False), ('fits', '=', True)])] + ([('gallery_id', '=', gallery_id)] if gallery_id else [])"
+                                   options="{'no_create': True, 'no_open': True}"/>
+                            <field name="formula_id" placeholder="Selecciona base y presentación…"
+                                   domain="[('active', '=', True), ('color_id.active', '=', True), ('line_ids', '!=', False), ('fits', '=', True)] + ([('color_id', '=', color_id)] if color_id else [('gallery_id', '=', gallery_id)] if gallery_id else [])"
+                                   options="{'no_create': True, 'no_open': True}" context="{'list_view_ref': 'entintados_pdv.sale_tint_formula_picker_list'}"/>
                             <field name="color_code" invisible="not formula_id"/>
                         </group>
-                        <group string="2. Selecciona la pintura">
+                        <group string="Base y cantidad">
                             <field name="base_type_id" readonly="1"/>
                             <field name="size_id" readonly="1"/>
                             <field name="warehouse_id" options="{'no_open': True}" invisible="not formula_id"/>
@@ -44,29 +42,34 @@
                             <field name="quantity"/>
                         </group>
                     </group>
-                    <div class="alert alert-info" role="status" invisible="formula_id">Selecciona una fórmula para comparar las bases compatibles.</div>
-                    <div invisible="not formula_id">
-                        <h3 class="mt-3">Bases compatibles</h3>
+                    <section class="o_sale_tint_panel" invisible="not formula_id">
+                        <h3 class="h5 mb-3">Bases compatibles</h3>
                         <field name="base_choices_html" widget="html" nolabel="1" readonly="1" invisible="not available_base_ids"/>
-                        <div class="alert alert-warning" role="status" invisible="available_base_ids">
+                        <div class="alert alert-warning mb-0" role="status" invisible="available_base_ids">
                             No hay bases que coincidan con la fórmula y el filtro de existencias.
                         </div>
-                    </div>
-                    <div invisible="not formula_id or not base_id">
-                        <h3 class="mt-3">3. Revisa tu entintado</h3>
-                        <field name="preview_html" widget="html" nolabel="1" readonly="1"/>
-                        <group>
-                            <group string="Fórmula por envase">
+                    </section>
+                    <section class="o_sale_tint_panel" invisible="not formula_id or not base_id">
+                        <h3 class="h5 mb-3">Resumen del entintado</h3>
+                        <div class="o_sale_tint_review">
+                            <div class="o_sale_tint_recipe">
+                                <h4 class="h6">Fórmula por envase</h4>
                                 <field name="recipe" nolabel="1" readonly="1"/>
-                            </group>
-                            <group class="bg-light rounded p-3">
-                                <field name="amount_untaxed"/>
-                                <field name="amount_tax"/>
-                                <field name="amount_total" class="fw-bold fs-4"/>
-                            </group>
-                        </group>
-                    </div>
-                    <p class="text-muted small mb-0">Se agregará la base con su código y nombre. La descripción mostrará únicamente el código y nombre del color. Los colorantes se descuentan al validar la salida.</p>
+                                <p class="small text-muted mb-0 mt-2">Los colorantes se descuentan del inventario al validar la salida.</p>
+                            </div>
+                            <div class="o_sale_tint_quote" aria-label="Importes de la cotización">
+                                <div><span>Precio por envase</span><field name="unit_price" nolabel="1"/></div>
+                                <field name="price_notice" nolabel="1" class="o_sale_tint_price_note small" invisible="not price_notice"/>
+                                <div><span>Subtotal</span><field name="amount_untaxed" nolabel="1"/></div>
+                                <div><span>Impuestos</span><field name="amount_tax" nolabel="1"/></div>
+                                <div class="o_sale_tint_total"><span>Total con impuestos</span><field name="amount_total" nolabel="1"/></div>
+                            </div>
+                        </div>
+                        <details class="o_sale_tint_details">
+                            <summary>Ver componentes, existencias e importes de referencia</summary>
+                            <field name="preview_html" widget="html" nolabel="1" readonly="1"/>
+                        </details>
+                    </section>
                 </sheet>
                 <footer>
                     <button name="action_apply" type="object" string="Agregar a la cotización" class="btn-primary" invisible="not formula_id or not base_id or quantity &lt;= 0"/>

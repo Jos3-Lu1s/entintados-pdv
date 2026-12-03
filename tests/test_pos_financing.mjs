@@ -36,7 +36,8 @@ function fixture({ paid = 300, authorized = true, limit = 1000, approvalState = 
         uuid: 'test-ticket-uuid', uiState: {},
         lines: [{ qty: 1, price_unit: 1000, product_id: { id: 10, product_tmpl_id: {} } }],
         priceIncl: 1000, payment_ids: [], to_invoice: false, pos_payment_flow: 'standard',
-        getPartner: () => ({ id: 7, is_credit: authorized }), setToInvoice(value) { this.to_invoice = value; },
+        getPartner: () => ({ id: 7, pos_contact_info: { credit_authorized: authorized, credit_limit: 1000 } }),
+        setToInvoice(value) { this.to_invoice = value; },
         update(values) { Object.assign(this, values); },
         addPaymentline(method) { return { status: true, data: makePayment(method, 0) }; },
     };
@@ -100,7 +101,7 @@ test('credit limit wizard applies only available credit and leaves the rest due'
         paid: 0,
         limit: 200,
         choosePayment: ({ list }) => {
-            assert.equal(list.map(({ id }) => id).join(','), 'split,full,custom');
+            assert.equal(list.map(({ id }) => id).join(','), 'split,full,custom,authorize');
             return 'split';
         },
     });
@@ -120,7 +121,7 @@ test('credit limit wizard offers full payment at zero credit and blocks credit o
         paid: 0,
         limit: 0,
         choosePayment: ({ list }) => {
-            assert.equal(list.map(({ id }) => id).join(','), 'full');
+            assert.equal(list.map(({ id }) => id).join(','), 'full,authorize');
             return 'full';
         },
     });
@@ -138,6 +139,24 @@ test('credit limit wizard offers full payment at zero credit and blocks credit o
     screen.currentOrder = { ...order, pos_customer_credit_blocked: false };
     assert.equal(screen.isCustomerCreditDisabled, false);
     assert.equal(screen.canOfferDeferredPayment, true);
+});
+
+test('credit limit wizard can request authorization for the entire unpaid amount', async () => {
+    const { screen, order, deferred } = fixture({ paid: 300, limit: 200, choosePayment: () => 'authorize' });
+    order.getPartner = () => ({ id: 7, pos_contact_info: { credit_authorized: true, credit_limit: 200 } });
+    const call = screen.pos.data.call;
+    screen.pos.data.call = async (model, method, args) => {
+        if (method === 'request_credit_approval') {
+            assert.equal(args[4], 700);
+            assert.equal(args[6], 42);
+            assert.equal(args[7], true);
+        }
+        return call(model, method, args);
+    };
+    assert.equal(await screen.addNewPaymentLine(deferred), false);
+    assert.equal(order.uiState.creditApproval.state, 'pending');
+    assert.equal(order.payment_ids.length, 1);
+    assert.equal(Boolean(order.pos_customer_credit_blocked), false);
 });
 
 test('credit limit wizard applies a custom decimal amount and leaves the remainder due', async () => {
@@ -253,7 +272,7 @@ test('Customer account preserves inline CFDI options without opening the popup',
 
 test('Customer account button requests approval and adds debt only after approval', async () => {
     for (const approvalState of ['pending', 'refused', 'approved']) {
-        const { screen, order, deferred } = fixture({ limit: 100, approvalState });
+        const { screen, order, deferred } = fixture({ limit: 100, approvalState, choosePayment: () => 'authorize' });
         assert.equal(await screen.addNewPaymentLine(deferred), approvalState === 'approved');
         assert.equal(order.uiState.creditApproval.state, approvalState);
         assert.equal(order.payment_ids.length, approvalState === 'approved' ? 2 : approvalState === 'refused' ? 0 : 1);
@@ -270,7 +289,7 @@ test('Native debt settlement keeps its account-payment behavior', async () => {
 });
 
 test('Approval waits for draft synchronization and is linked to the database order id', async () => {
-    const { screen, order, deferred } = fixture({ limit: 100 });
+    const { screen, order, deferred } = fixture({ limit: 100, choosePayment: () => 'authorize' });
     const events = [];
     screen.pos.syncAllOrders = async (options) => {
         assert.equal(options.orders[0], order);
@@ -291,7 +310,7 @@ test('Approval waits for draft synchronization and is linked to the database ord
 });
 
 test('A failed draft save never creates an approval or deferred debt', async () => {
-    const { screen, order, deferred } = fixture({ limit: 100 });
+    const { screen, order, deferred } = fixture({ limit: 100, choosePayment: () => 'authorize' });
     screen.pos.syncAllOrders = async () => { throw new Error('Offline'); };
     assert.equal(await screen.addNewPaymentLine(deferred), false);
     assert.equal(order.uiState.creditApproval, undefined);

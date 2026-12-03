@@ -1,4 +1,5 @@
 import json
+import math
 from urllib.parse import urlencode
 
 from odoo import api, Command, fields, models, _
@@ -204,3 +205,174 @@ class AccountAdvanceApply(models.TransientModel):
             document.l10n_mx_edi_cfdi_origin = relation
         document._check_advance_applications()
         return document._action_open_moves(document, _('Documento de aplicación de anticipo'))
+
+
+class SaleInvoiceAdvance(models.TransientModel):
+    _name = 'sale.invoice.advance'
+    _description = 'Elegir anticipo al facturar una venta'
+
+    invoice_id = fields.Many2one('account.move', readonly=True)
+    order_id = fields.Many2one('sale.order', readonly=True)
+    division_id = fields.Many2one('sale.invoice.division', readonly=True)
+    deduct_down_payments = fields.Boolean(readonly=True)
+    currency_id = fields.Many2one('res.currency', compute='_compute_currency_id')
+    invoice_total = fields.Monetary(readonly=True)
+    source_line_ids = fields.One2many('sale.invoice.advance.line', 'wizard_id', string='Anticipos disponibles')
+    choice = fields.Selection([
+        ('skip', 'Continuar sin usar anticipo'),
+        ('maximum', 'Usar el máximo disponible hasta cubrir la factura'),
+        ('partial', 'Usar solo una parte del anticipo'),
+    ], required=True, string='¿Qué deseas hacer?')
+    amount = fields.Monetary(string='Importe a descontar con IVA')
+    available_total = fields.Monetary(string='Anticipo disponible', compute='_compute_amounts')
+    maximum = fields.Monetary(string='Máximo que puedes aplicar', compute='_compute_amounts')
+    remaining = fields.Monetary(string='Total restante', compute='_compute_amounts')
+    confirmed = fields.Boolean(readonly=True, copy=False)
+
+    @api.depends('invoice_id.currency_id', 'order_id.currency_id')
+    def _compute_currency_id(self):
+        for wizard in self:
+            wizard.currency_id = wizard.invoice_id.currency_id or wizard.order_id.currency_id
+
+    @api.depends('source_line_ids.available', 'source_line_ids.selected', 'invoice_total', 'choice', 'amount')
+    def _compute_amounts(self):
+        for wizard in self:
+            wizard.available_total = sum(wizard.source_line_ids.mapped('available'))
+            selected_total = sum(wizard.source_line_ids.filtered('selected').mapped('available'))
+            wizard.maximum = max(0, min(wizard.invoice_total, selected_total))
+            applied = {'maximum': wizard.maximum, 'partial': wizard.amount}.get(wizard.choice, 0)
+            wizard.remaining = wizard.invoice_total - applied
+
+    def action_confirm(self):
+        self.ensure_one()
+        self.check_access('write')
+        if not self.choice:
+            raise UserError(_('Selecciona cómo deseas continuar con el anticipo.'))
+        with self.env.cr.savepoint():
+            return self._confirm_sale_invoice()
+
+    def _confirm_sale_invoice(self):
+        self.env['res.company']._with_locked_records(self)
+        self.invalidate_recordset(['invoice_id', 'confirmed'])
+        invoice = self.invoice_id
+        if not invoice:
+            invoice = self._create_requested_invoice()
+            if invoice.currency_id.compare_amounts(invoice.amount_total, self.invoice_total):
+                raise UserError(_('El total de la factura cambió. Vuelve a abrir el asistente para revisar el importe actualizado.'))
+            self.invoice_id = invoice
+        invoice.check_access('write')
+        orders = invoice.invoice_line_ids.sale_line_ids.order_id
+        orders.check_access('write')
+        self.env['res.company']._with_locked_records(invoice)
+        invoice.invalidate_recordset(['state', 'invoice_line_ids', 'amount_total'])
+        self.invalidate_recordset(['confirmed'])
+        if self.confirmed or invoice.state == 'posted':
+            return orders.action_view_invoice(invoices=invoice)
+        if (not orders or orders.filtered(lambda order: order.state != 'sale' or order.sale_cancellation_pending)
+                or invoice.state != 'draft' or invoice.move_type != 'out_invoice'
+                or invoice.is_advance_invoice or invoice.pos_order_ids
+                or invoice.invoice_line_ids.advance_source_id):
+            raise UserError(_('La factura cambió. Revisa sus datos antes de aplicar el anticipo.'))
+        if self.choice != 'skip':
+            self._apply_selected_advances(invoice)
+        self.confirmed = True
+        if self.division_id or (not self.order_id and any(orders.mapped('divide_invoices_by_lines'))):
+            return orders.action_view_invoice(invoices=invoice)
+        return orders._sale_finalize_invoices(invoice)
+
+    def _create_requested_invoice(self):
+        order = self.order_id
+        if not order:
+            raise UserError(_('Vuelve a abrir el asistente desde el pedido de Ventas.'))
+        order.check_access('write')
+        if self.division_id:
+            if self.division_id.order_id != order:
+                raise UserError(_('La selección de líneas debe pertenecer al pedido.'))
+            self.division_id._check_requested_lines()
+            return self.division_id._create_selected_invoice()
+        self.env['res.company']._with_locked_records(order)
+        order.invalidate_recordset(['invoice_status', 'state', 'sale_cancellation_pending'])
+        if order.state != 'sale' or order.sale_cancellation_pending or order.invoice_status != 'to invoice':
+            raise UserError(_('El pedido cambió o sus líneas ya se facturaron. Revisa el pedido antes de continuar.'))
+        order._check_sale_payment_policy()
+        invoice = order.with_context(sale_auto_invoice_checkout=True)._create_invoices(final=self.deduct_down_payments)
+        if len(invoice) != 1 or invoice.move_type != 'out_invoice':
+            raise UserError(_('La selección debe generar una factura de cliente.'))
+        return invoice
+
+    def _apply_selected_advances(self, invoice):
+        currency = invoice.currency_id
+        selected = self.source_line_ids.filtered('selected').source_id
+        if not selected:
+            raise UserError(_('Selecciona al menos un anticipo disponible.'))
+        selected.check_access('read')
+        with self.env.cr.savepoint():
+            selected._lock_advance_balances()
+            eligible = invoice._sale_advance_sources()
+            if selected - eligible:
+                raise UserError(_('Al menos un anticipo seleccionado ya no tiene saldo disponible para esta factura.'))
+            sources = eligible.filtered(lambda source: source in selected)
+            maximum = min(invoice.amount_total, sum(sources.mapped('advance_available')))
+            amount = maximum if self.choice == 'maximum' else self.amount
+            if (not math.isfinite(amount) or currency.compare_amounts(amount, 0) <= 0
+                    or currency.compare_amounts(amount, maximum) > 0):
+                raise UserError(_('Ingresa un importe positivo que no supere el máximo aplicable.'))
+            remaining = currency.round(amount)
+            for source in sources:
+                if currency.is_zero(remaining):
+                    break
+                applied = min(remaining, source.advance_available)
+                self.env['account.advance.apply'].create({
+                    'invoice_id': invoice.id, 'source_id': source.id,
+                    'amount': applied, 'mode': 'deduction',
+                }).action_apply()
+                remaining = currency.round(remaining - applied)
+
+
+class SaleInvoiceAdvanceLine(models.TransientModel):
+    _name = 'sale.invoice.advance.line'
+    _description = 'Anticipo disponible para una factura de Ventas'
+
+    wizard_id = fields.Many2one('sale.invoice.advance', required=True, ondelete='cascade')
+    source_id = fields.Many2one('account.move', string='Factura de anticipo', required=True)
+    selected = fields.Boolean(string='Usar', default=True)
+    invoice_date = fields.Date(related='source_id.invoice_date', compute_sudo=False)
+    currency_id = fields.Many2one(related='wizard_id.currency_id')
+    available = fields.Monetary(related='source_id.advance_available', string='Saldo disponible', compute_sudo=False)
+
+
+class AccountMoveSaleAdvance(models.Model):
+    _inherit = 'account.move'
+
+    def _sale_advance_sources(self):
+        self.ensure_one()
+        if (self.state != 'draft' or self.move_type != 'out_invoice' or self.is_advance_invoice
+                or self.pos_order_ids or not self.invoice_line_ids.sale_line_ids
+                or self.invoice_line_ids.advance_source_id
+                or self.currency_id.compare_amounts(self.amount_total, 0) <= 0):
+            return self.browse()
+        return self._available_sale_advances(self.company_id, self.currency_id, self.commercial_partner_id)
+
+    def _available_sale_advances(self, company, currency, partner):
+        candidates = self.search([
+            ('move_type', '=', 'out_invoice'), ('state', '=', 'posted'), ('is_advance_invoice', '=', True),
+            ('company_id', '=', company.id), ('currency_id', '=', currency.id),
+            ('commercial_partner_id', '=', partner.id),
+        ], order='invoice_date, id')
+        return candidates.filtered(lambda source: currency.compare_amounts(source.advance_available, 0) > 0
+                                   and (source.advance_fiscal_kind != 'fiscal' or source.l10n_mx_edi_cfdi_uuid))
+
+    def _sale_advance_choice_action(self):
+        sources = self._sale_advance_sources()
+        if not sources:
+            return False
+        return {
+            'type': 'ir.actions.act_window', 'name': _('Usar anticipo en la factura'),
+            'res_model': 'sale.invoice.advance', 'view_mode': 'form', 'target': 'new',
+            'context': {
+                'default_invoice_id': self.id,
+                'default_invoice_total': self.amount_total,
+                'default_source_line_ids': [Command.create({'source_id': source.id, 'selected': True})
+                                            for source in sources],
+            },
+        }

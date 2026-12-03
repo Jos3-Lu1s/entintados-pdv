@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_sale_checkout_form" model="ir.ui.view">
+        <field name="name">sale.invoice.division.form</field>
+        <field name="model">sale.invoice.division</field>
+        <field name="arch" type="xml">
+            <form string="Dividir facturas">
+                <group>
+                    <field name="order_id"/>
+                    <field name="available_line_ids" invisible="1"/>
+                    <field name="order_line_ids" widget="many2many_tags"
+                           domain="[('id', 'in', available_line_ids)]" options="{'no_create': True}"/>
+                </group>
+                <footer>
+                    <button name="action_prepare_invoice" type="object" string="Preparar factura" class="btn-primary"/>
+                    <button special="cancel" string="Cerrar"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+    <record id="view_sale_order_checkout_buttons" model="ir.ui.view">
+        <field name="name">sale.order.invoice.division.option</field>
+        <field name="model">sale.order</field>
+        <field name="inherit_id" ref="sale.view_order_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//page[@name='other_information']//group[@name='sale_info']" position="inside">
+                <field name="sale_cancellation_pending" invisible="1"/>
+                <field name="divide_invoices_by_lines" readonly="state == 'cancel' or sale_cancellation_pending"/>
+            </xpath>
+        </field>
+    </record>
+    <record id="action_sale_open_customer_invoices" model="ir.actions.act_window">
+        <field name="name">Facturas pendientes</field>
+        <field name="res_model">account.move</field>
+        <field name="view_mode">list,form</field>
+        <field name="view_id" ref="account.view_out_invoice_tree"/>
+        <field name="domain">[('move_type', '=', 'out_invoice'), ('state', '=', 'posted'), ('amount_residual', '&gt;', 0)]</field>
+        <field name="context">{'default_move_type': 'out_invoice', 'create': False}</field>
+    </record>
+    <menuitem id="menu_sale_open_customer_invoices" name="Facturas pendientes" parent="sale.menu_sale_invoicing"
+              action="action_sale_open_customer_invoices" groups="account.group_account_invoice" sequence="30"/>
+</odoo>

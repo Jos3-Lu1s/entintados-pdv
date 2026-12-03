@@ -112,14 +112,27 @@ class SaleOrder(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
-        for vals in vals_list:
-            opportunity_id = vals.get('opportunity_id', self.env.context.get('default_opportunity_id'))
-            if opportunity_id:
-                self.env['crm.lead'].browse(opportunity_id)._check_can_create_quotation()
-        orders = super().create(vals_list)
+        opportunity_ids = {
+            vals.get('opportunity_id', self.env.context.get('default_opportunity_id')) for vals in vals_list
+        } - {False, None}
+        opportunities = self.env['crm.lead'].browse(sorted(opportunity_ids))
+        with self.env.cr.savepoint():
+            opportunities._lock_quotation_customer()
+            opportunities._check_can_create_quotation()
+            orders = super().create(vals_list)
+            orders._sync_quotation_customer()
         for order in orders:
             order._sync_opportunity_stage()
         return orders
+
+    def _sync_quotation_customer(self):
+        for order in self.filtered('opportunity_id'):
+            opportunity = order.opportunity_id
+            opportunity._check_quotation_customer(order.partner_id)
+            if not opportunity.partner_id:
+                opportunity.partner_id = order.partner_id
+            elif opportunity.partner_id != order.partner_id:
+                raise ValidationError(_('El cliente de la cotización o pedido debe coincidir con el de la oportunidad.'))
 
     def write(self, vals):
         if vals.get('opportunity_id'):
@@ -150,7 +163,14 @@ class SaleOrder(models.Model):
                 line: (line.currency_id, line.combo_package_price)
                 for line in packages
             }
-        res = super().write(vals)
+        if vals.keys() & {'opportunity_id', 'partner_id'}:
+            opportunities = self.opportunity_id | self.env['crm.lead'].browse(vals.get('opportunity_id'))
+            with self.env.cr.savepoint():
+                opportunities._lock_quotation_customer()
+                res = super().write(vals)
+                self._sync_quotation_customer()
+        else:
+            res = super().write(vals)
         for order in self:
             if 'opportunity_id' in vals:
                 order._sync_opportunity_stage()
@@ -804,6 +824,15 @@ class SaleOrder(models.Model):
         self._check_stock_availability()
         return super().action_confirm()
 
+    def action_view_crm_opportunity(self):
+        self.ensure_one()
+        self.check_access('read')
+        opportunity = self.opportunity_id
+        if not opportunity:
+            return False
+        opportunity.check_access('read')
+        return opportunity.get_formview_action()
+
     def _check_stock_availability(self):
         for order in self:
             insufficient_lines = []
@@ -854,6 +883,8 @@ class SaleOrder(models.Model):
         )
 
     def _create_invoices(self, grouped=False, final=False, date=None):
+        if self.filtered('sale_cancellation_pending'):
+            raise UserError(_('Este pedido está pendiente de cancelación. Si necesitas facturar, abre una nueva orden.'))
         moves = super()._create_invoices(grouped=grouped, final=final, date=date)
         if not self.env.context.get('sale_auto_invoice_checkout'):
             moves.filtered(lambda move: move.state == 'draft' and not move._is_sale_credit_invoice()

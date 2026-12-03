@@ -82,7 +82,7 @@
                 <xpath expr="//notebook" position="inside">
                     <page string="Acuerdos comerciales" name="commercial_agreements" invisible="not is_sales_contact">
                         <field name="is_sales_contact" invisible="1"/>
-                        <group string="Autorizaciones del punto de venta" invisible="not is_company and parent_id">
+                        <group string="Autorizaciones de venta" invisible="not is_company and parent_id">
                             <field name="pos_overdue_approval_editable" invisible="1"/>
                             <field name="pos_require_overdue_approval" readonly="not pos_overdue_approval_editable"/>
                         </group>

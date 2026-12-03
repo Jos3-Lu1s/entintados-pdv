@@ -90,6 +90,11 @@ class ResCompany(models.Model):
                     'property_account_expense_id': values['supplier_advance_account_id'],
                     'taxes_id': [Command.clear()], 'supplier_taxes_id': [Command.clear()],
                 })
+        sale_tax = company.account_sale_tax_id
+        if (company.account_fiscal_country_id.code == 'MX' and sale_tax.active
+                and sale_tax.amount_type == 'percent' and sale_tax.amount == 16
+                and not product.taxes_id.filtered(lambda tax: tax.company_id == company)):
+            product.taxes_id = [Command.link(sale_tax.id)]
         values['advance_product_id'] = product.id
         if activate:
             values['advance_risk_enabled'] = True
@@ -442,7 +447,8 @@ class AccountMove(models.Model):
         return {
             'type': 'ir.actions.act_window', 'res_model': 'account.advance.apply',
             'view_mode': 'form', 'target': 'new', 'name': _('Aplicar anticipo'),
-            'context': {'default_invoice_id': self.id},
+            'context': {'default_invoice_id': self.id,
+                        'default_mode': 'deduction' if self.state == 'draft' else 'credit_note'},
         }
 
     def _lock_advance_balances(self):

@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from odoo import Command
 from odoo.exceptions import AccessError, UserError
 from odoo.tests.common import new_test_user, tagged
@@ -28,23 +30,66 @@ class TestSaleCredit(TestAdvanceAccounting):
             'taxes_id': [Command.clear()],
         })
 
-    def _sale_invoice(self, amount, credit=True):
-        order = self.env['sale.order'].create({
+    def _sale_order(self, amount, credit=True, product=None):
+        return self.env['sale.order'].create({
             'partner_id': self.partner.id, 'company_id': self.company.id,
             'l10n_mx_edi_payment_policy': 'PPD' if credit else 'PUE',
-            'order_line': [Command.create({'product_id': self.sale_product.id, 'price_unit': amount})],
+            'order_line': [Command.create({'product_id': (product or self.sale_product).id, 'price_unit': amount})],
         })
-        order.action_confirm()
+
+    def _sale_invoice(self, amount, credit=True):
+        order = self._sale_order(amount, credit)
+        # Exercise invoice-level checks for legacy orders already confirmed in Ventas.
+        with patch.object(type(order), '_sale_order_credit_check', return_value=(self.partner, amount, 0, False)):
+            order.action_confirm()
         invoice = order._create_invoices()
         self.assertEqual(invoice.state, 'draft')
         return invoice
+
+    def test_sales_order_requires_credit_approval_before_stock_delivery(self):
+        product = self.env['product.product'].create({
+            'name': 'Mercancía QA crédito', 'type': 'consu', 'is_storable': True,
+            'invoice_policy': 'order', 'property_account_income_id': self.accounts['income'].id,
+            'taxes_id': [Command.clear()],
+        })
+        order = self._sale_order(1100, product=product)
+        self.env['stock.quant']._update_available_quantity(product, order.warehouse_id.lot_stock_id, 4)
+        order.action_confirm()
+        self.assertEqual(order.state, 'draft')
+        self.assertFalse(order.picking_ids)
+        request = order.sale_credit_order_request_ids
+        self.assertEqual(request.request_status, 'pending')
+        order.action_confirm()
+        self.assertEqual(order.sale_credit_order_request_ids, request)
+        with self.assertRaises(AccessError):
+            request.approver_ids.filtered(lambda line: line.user_id == self.authorizer).with_user(
+                self.outsider).write({'status': 'approved'})
+        request.with_user(self.authorizer).action_approve()
+        order.action_confirm()
+        self.assertEqual(order.state, 'sale')
+        self.assertTrue(order.picking_ids)
+        self.assertEqual(set(order.picking_ids.mapped('state')), {'done'})
+        invoice = order._create_invoices()
+        invoice.action_post()
+        self.assertEqual(invoice.state, 'posted')
+        self.assertTrue(request.sale_credit_consumed)
+
+    def test_sales_order_overdue_cash_sale_requires_approval_when_enabled(self):
+        order = self._sale_order(100, credit=False)
+        with patch.object(type(self.partner), '_pos_has_overdue_balance', return_value=True):
+            order.action_confirm()
+            self.assertEqual(order.state, 'draft')
+            self.assertEqual(order.sale_credit_order_request_ids.request_status, 'pending')
+            self.partner.pos_require_overdue_approval = False
+            order.action_confirm()
+            self.assertEqual(order.state, 'sale')
 
     def test_sales_generic_advance_is_paid_and_applied_explicitly(self):
         invoice = self._sale_invoice(1100)
         order = self.env['sale.order'].create({'partner_id': self.partner.id, 'company_id': self.company.id})
         self.assertFalse(order.order_line)
         wizard = self.env['sale.cash.advance'].create({'order_id': order.id, 'amount': 300})
-        advance = self.env['account.move'].browse(wizard.action_create_invoice()['res_id'])
+        advance = wizard._create_advance_invoice()
         self.assertEqual(advance.invoice_line_ids.product_id, self.advance_product)
         self.assertEqual(advance.l10n_mx_edi_payment_policy, 'PUE')
         self.assertEqual(advance.advance_available, 0)
@@ -60,6 +105,133 @@ class TestSaleCredit(TestAdvanceAccounting):
         self.assertEqual(invoice.amount_residual, 1000)
         self.assertEqual(advance.advance_available, 200)
         self.assertEqual(request.request_status, 'cancel')
+
+    def test_sales_standalone_advance_is_available_for_multiple_invoices(self):
+        wizard = self.env['sale.cash.advance'].create({'partner_id': self.partner.id, 'amount': 100})
+        advance = wizard._create_advance_invoice()
+        self.assertFalse(wizard.order_id)
+        self.assertFalse(advance.invoice_origin)
+        self._pay(advance)
+        first = self._sale_invoice(200)
+        second = self._sale_invoice(200)
+        self._apply(advance, first, 40)
+        self._apply(advance, second, 35)
+        self.assertEqual(first.advance_source_ids, advance)
+        self.assertEqual(second.advance_source_ids, advance)
+        self.assertEqual(advance.advance_available, 25)
+
+    def test_sales_invoice_advance_choice_deducts_only_the_selected_amount(self):
+        advance = self._invoice(180, advance=True)
+        second_advance = self._invoice(150, advance=True)
+        self._pay(advance)
+        self._pay(second_advance)
+        for choice, amount, final_total, available, second_available in (
+            ('skip', 0, 200, 180, 150),
+            ('partial', 75, 125, 105, 150),
+            ('maximum', 0, 0, 0, 55),
+        ):
+            with self.subTest(choice=choice):
+                order = self._sale_order(200)
+                order.action_confirm()
+                action = order.action_generate_validated_invoice()
+                self.assertEqual(action['res_model'], 'sale.invoice.advance')
+                self.assertFalse(order.invoice_ids)
+                self.assertEqual(action['context']['default_invoice_total'], 200)
+                # Closing the first dialog leaves the order ready to invoice again.
+                action = order.action_generate_validated_invoice()
+                self.assertFalse(order.invoice_ids)
+                wizard = self.env['sale.invoice.advance'].with_context(**action['context']).create({
+                    'choice': choice, 'amount': amount,
+                })
+                self.assertFalse(wizard.invoice_id)
+                self.assertEqual(wizard.source_line_ids.source_id, advance | second_advance)
+                if choice == 'partial':
+                    wizard.source_line_ids.filtered(lambda line: line.source_id == second_advance).selected = False
+                    self.assertEqual(wizard.maximum, 180)
+                    wizard.amount = 181
+                    with self.assertRaises(UserError):
+                        wizard.action_confirm()
+                    self.assertFalse(order.invoice_ids)
+                    wizard.amount = amount
+                wizard.action_confirm()
+                self.assertEqual(wizard.invoice_id.state, 'posted')
+                self.assertEqual(wizard.invoice_id.amount_total, final_total)
+                self.assertEqual(advance.advance_available, available)
+                self.assertEqual(second_advance.advance_available, second_available)
+                wizard.action_confirm()
+                self.assertEqual(advance.advance_available, available)
+                self.assertEqual(second_advance.advance_available, second_available)
+
+    def test_sales_divided_invoice_waits_for_advance_choice(self):
+        advance = self._invoice(100, advance=True)
+        self._pay(advance)
+        order = self._sale_order(200)
+        order.divide_invoices_by_lines = True
+        order.action_confirm()
+        division = self.env['sale.invoice.division'].create({
+            'order_id': order.id, 'order_line_ids': [Command.set(order.order_line.ids)],
+        })
+        action = division.action_prepare_invoice()
+        self.assertEqual(action['res_model'], 'sale.invoice.advance')
+        self.assertFalse(order.invoice_ids)
+        wizard = self.env['sale.invoice.advance'].with_context(**action['context']).create({'choice': 'maximum'})
+        wizard.action_confirm()
+        self.assertEqual(order.invoice_ids, wizard.invoice_id)
+        self.assertEqual(wizard.invoice_id.state, 'draft')
+        self.assertEqual(wizard.invoice_id.amount_total, 100)
+        self.assertEqual(advance.advance_reserved, 100)
+
+    def test_sales_advance_capture_includes_vat(self):
+        group = self.env['account.tax.group'].create({
+            'name': 'IVA QA', 'company_id': self.company.id,
+            'country_id': self.company.account_fiscal_country_id.id,
+        })
+        tax = self.env['account.tax'].create({
+            'name': 'IVA 16% QA anticipo', 'company_id': self.company.id,
+            'type_tax_use': 'sale', 'amount_type': 'percent', 'amount': 16, 'tax_group_id': group.id,
+        })
+        self.advance_product.taxes_id = [Command.set(tax.ids)]
+        wizard = self.env['sale.cash.advance'].create({
+            'partner_id': self.partner.id, 'company_id': self.company.id,
+            'currency_id': self.company.currency_id.id, 'amount': 116,
+        })
+        advance = wizard._create_advance_invoice()
+        self.assertEqual(advance.amount_untaxed, 100)
+        self.assertEqual(advance.amount_tax, 16)
+        self.assertEqual(advance.amount_total, 116)
+
+    def test_sales_advance_automatically_registers_transfer(self):
+        fiscal_method = self.env.ref('l10n_mx_edi.payment_method_transferencia')
+        pos_methods = self.env['pos.payment.method']
+        pos_method = pos_methods.search([
+            ('company_id', '=', self.company.id),
+            ('l10n_mx_edi_payment_method_id', '=', fiscal_method.id),
+        ], limit=1)
+        if not pos_method:
+            pos_method = pos_methods.create({
+                'name': 'Transferencia QA anticipos',
+                'company_id': self.company.id,
+                'journal_id': self.journals['bank'].id,
+                'collection_type': 'transfer',
+                'outstanding_account_id': self.accounts['outstanding'].id,
+                'l10n_mx_edi_payment_method_id': fiscal_method.id,
+            })
+        wizard = self.env['sale.cash.advance'].create({
+            'partner_id': self.partner.id, 'company_id': self.company.id,
+            'currency_id': self.company.currency_id.id,
+            'amount': 116, 'payment_method_id': fiscal_method.id,
+        })
+        action = wizard.action_create_invoice()
+        invoice = wizard.invoice_id
+        self.assertEqual(action['res_id'], invoice.id)
+        self.assertEqual(invoice.state, 'posted')
+        self.assertEqual(invoice.l10n_mx_edi_payment_policy, 'PUE')
+        self.assertEqual(invoice.l10n_mx_edi_payment_method_id, fiscal_method)
+        self.assertEqual(invoice.amount_residual, 0)
+        self.assertEqual(invoice.advance_available, 116)
+        self.assertEqual(invoice.reconciled_payment_ids.journal_id, pos_method.journal_id)
+        self.assertEqual(wizard.action_create_invoice()['res_id'], invoice.id)
+        self.assertEqual(len(invoice.reconciled_payment_ids), 1)
 
     def test_sales_native_approval_permissions_and_revision(self):
         self.partner.risk_invoice_draft_include = True

@@ -22,8 +22,14 @@ patch(PosOrderline.prototype, {
         return super.setQuantity(value, ...args);
     },
     setUnitPrice(value, ...args) {
-        if (this.isAdvanceLocked && Number(value) !== Number(this.price_unit)) {
-            return false;
+        if (this.isAdvanceLocked) {
+            if (Number(value) !== Number(this.price_unit)) {
+                return false;
+            }
+            // Preserve the unrounded base of a collected advance during line setup.
+            if (this.qty > 0 && !this.advance_source_ref) {
+                return;
+            }
         }
         return super.setUnitPrice(value, ...args);
     },

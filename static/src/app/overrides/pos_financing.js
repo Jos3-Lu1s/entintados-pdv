@@ -323,6 +323,11 @@ patch(PaymentScreen.prototype, {
                 item: "custom",
             });
         }
+        list.push({
+            id: "authorize",
+            label: _t("Solicitar autorización para financiar %s", format(due)),
+            item: "authorize",
+        });
         const choice = await makeAwaitable(this.dialog, SelectionPopup, {
             title: _t("El saldo de %s supera el crédito disponible de %s", format(due), format(available)),
             list,
@@ -405,10 +410,12 @@ patch(PaymentScreen.prototype, {
                     order.uiState.creditApproval = undefined;
                     return false;
                 }
-                if (!Number.isFinite(choice) || choice <= 0 || choice > available) {
-                    return false;
+                if (choice !== "authorize") {
+                    if (!Number.isFinite(choice) || choice <= 0 || choice > available) {
+                        return false;
+                    }
+                    creditAmount = choice;
                 }
-                creditAmount = choice;
             }
             // Credit/PPD always produces one invoice, including tickets previously set to split.
             order.uiState.invoice_split_count = 1;

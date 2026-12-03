@@ -204,9 +204,9 @@ class ResPartner(models.Model):
     _inherit = 'res.partner'
 
     pos_require_overdue_approval = fields.Boolean(
-        string='Solicitar autorización por facturas vencidas en el PDV',
+        string='Solicitar autorización por facturas vencidas',
         default=True, copy=False,
-        help='Bloquea las ventas de contado y a crédito del cliente hasta obtener autorización si tiene saldo vencido.',
+        help='Bloquea las ventas de contado y a crédito en Ventas y en el PDV hasta obtener autorización si el cliente tiene saldo vencido.',
     )
     pos_overdue_approval_editable = fields.Boolean(compute='_compute_pos_overdue_approval_editable')
 

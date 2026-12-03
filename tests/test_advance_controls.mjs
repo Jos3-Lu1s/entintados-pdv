@@ -6,12 +6,13 @@ import fs from 'node:fs';
 const source = fs.readFileSync(new URL('../static/src/app/overrides/advance_controls.js', import.meta.url), 'utf8')
     .replace(/^import .*;\r?\n/gm, '');
 
-function fixture({ partner = true, cart = 500, replies = [], available = 300, networkError = false, tax = false } = {}) {
+function fixture({ partner = true, cart = 500, replies = [], available = 300, networkError = false, tax = false, collectionTax = [] } = {}) {
     class Controls {}
-    const template = { id: 9, is_accounting_advance: true };
+    const template = { id: 9, is_accounting_advance: true, taxes_id: collectionTax };
+    const currency = { round: (amount) => Math.round(amount * 100) / 100 };
     const order = {
         lines: cart ? [{ qty: 1, price_unit: cart, prices: { total_included_currency: cart } }] : [],
-        payment_ids: [], to_invoice: false,
+        payment_ids: [], to_invoice: false, currency,
         getPartner: () => partner ? { id: 8 } : false,
         setToInvoice(value) { this.to_invoice = value; },
         get priceIncl() { return this.lines.reduce((total, line) => total + line.prices.total_included_currency, 0); },
@@ -25,7 +26,7 @@ function fixture({ partner = true, cart = 500, replies = [], available = 300, ne
     const pos = {
         getOrder: () => currentOrder,
         addNewOrder() {
-            currentOrder = { lines: [], payment_ids: [],
+            currentOrder = { lines: [], payment_ids: [], currency,
                 setPartner(partner) { this.partner = partner; },
                 setToInvoice(value) { this.to_invoice = value; } };
             return currentOrder;
@@ -41,11 +42,12 @@ function fixture({ partner = true, cart = 500, replies = [], available = 300, ne
             return { advance_available: available, purchase_power: 1300, credit_limited: true, sources: [advance] };
         } },
         async addLineToCurrentOrder(values) {
-            const rate = (values.tax_ids || []).reduce((sum, command) => {
+            const rate = (values.tax_ids || collectionTax.map((tax) => ['link', tax])).reduce((sum, command) => {
                 assert.equal(command[0], 'link');
-                return sum + command[1].amount / 100;
+                return sum + (command[1].price_include ? 0 : command[1].amount / 100);
             }, 0);
-            const line = { ...values, prices: { total_included_currency: values.price_unit * values.qty * (1 + rate) } };
+            const total = currency.round(values.price_unit * values.qty * (1 + rate));
+            const line = { ...values, priceIncl: total, prices: { total_included_currency: total } };
             currentOrder.lines.push(line);
             return line;
         },
@@ -54,6 +56,14 @@ function fixture({ partner = true, cart = 500, replies = [], available = 300, ne
         patch: (target, extension) => Object.assign(target, extension),
         ControlButtons: Controls, NumberPopup: class {}, SelectionPopup: class {},
         _t: (value) => value,
+        parseFloat: (value) => Number(value.replace(',', '.')),
+        accountTaxHelpers: { get_tax_details(taxes, total, quantity, options) {
+            assert.equal(quantity, 1);
+            assert.equal(options.special_mode, 'total_included');
+            const rate = taxes.reduce((sum, tax) => sum + tax.amount / 100, 0);
+            const base = total / (1 + rate);
+            return { total_excluded: base, taxes_data: taxes.map((tax) => ({ tax, tax_amount: base * tax.amount / 100 })) };
+        } },
         makeAwaitable: async (_dialog, _component, props) => {
             popups.push(props);
             const result = replies.shift();
@@ -111,6 +121,20 @@ test('Receiving an advance from the menu uses the generic product without mercha
     assert.equal(f.order.lines[0].price_unit, 250);
     assert.equal(f.order.to_invoice, true);
     assert.equal(f.notices.length, 0);
+});
+
+test('Collecting an advance preserves the entered total with 16% VAT', async () => {
+    for (const price_include of [false, true]) {
+        const f = fixture({ cart: 0, replies: ['collect', '116,00'], collectionTax: [{ amount: 16, price_include }] });
+        await f.controls.onClickAdvances();
+        assert.equal(f.order.lines[0].price_unit, price_include ? 116 : 100);
+        assert.equal(f.order.lines[0].priceIncl, 116);
+        assert.equal(f.order.to_invoice, true);
+    }
+    const f = fixture({ cart: 0, replies: ['collect', '116,03'], collectionTax: [{ amount: 16 }] });
+    await f.controls.onClickAdvances();
+    assert.ok(Math.abs(f.order.lines[0].price_unit - 116.03 / 1.16) < 1e-9);
+    assert.equal(f.order.lines[0].priceIncl, 116.03);
 });
 
 test('Unconfigured advances explain the missing setup instead of opening a sales order', async () => {

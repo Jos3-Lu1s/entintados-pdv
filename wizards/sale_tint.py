@@ -26,6 +26,7 @@ class SaleTintWizard(models.TransientModel):
     amount_tax = fields.Monetary(string='Impuestos', compute='_compute_price')
     amount_total = fields.Monetary(string='Total del entintado', compute='_compute_price')
     preview_html = fields.Html(string='Productos del entintado', compute='_compute_price')
+    price_notice = fields.Char(compute='_compute_price')
     recipe = fields.Text(string='Fórmula por envase', compute='_compute_recipe')
     warehouse_id = fields.Many2one(related='order_id.warehouse_id', string='Almacén de la cotización')
     stock_filter = fields.Selection([
@@ -34,7 +35,8 @@ class SaleTintWizard(models.TransientModel):
     available_base_ids = fields.Many2many('product.product', compute='_compute_base_choices')
     base_choices_html = fields.Html(compute='_compute_base_choices')
 
-    @api.depends('formula_id', 'stock_filter', 'order_id.partner_id', 'order_id.company_id',
+    @api.depends('formula_id.active', 'formula_id.color_id.active', 'formula_id.line_ids',
+                 'formula_id.fits', 'stock_filter', 'order_id.partner_id', 'order_id.company_id',
                  'order_id.fiscal_position_id', 'order_id.currency_id', 'warehouse_id')
     def _compute_base_choices(self):
         for wizard in self:
@@ -53,7 +55,7 @@ class SaleTintWizard(models.TransientModel):
             rows = []
             for base in bases:
                 details = wizard.order_id._tint_price_details(wizard.formula_id, base)
-                rows.append(Markup('<tr><td>%s</td><td>%s</td><td>%s</td><td class="text-end">%s</td>'
+                rows.append(Markup('<tr><th scope="row">%s</th><td>%s</td><td>%s</td><td class="text-end">%s</td>'
                                    '<td class="text-end">%s</td><td class="text-end">%s</td>'
                                    '<td class="text-end">%s</td></tr>') % (
                     base.display_name, base.scheme_id.display_name or '—', base.lines_product_id.display_name or '—',
@@ -65,7 +67,7 @@ class SaleTintWizard(models.TransientModel):
             headings = (_('Base'), _('Esquema'), _('Línea'), _('Disponible'), _('Mínimo'), _('Máximo'),
                         _('Precio por envase'))
             wizard.base_choices_html = Markup(
-                '<div class="table-responsive"><table class="table table-sm align-middle">'
+                '<div class="table-responsive"><table class="table table-sm align-middle mb-0">'
                 '<thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>'
             ) % (Markup('').join(Markup('<th>%s</th>') % label for label in headings), Markup('').join(rows))
 
@@ -91,6 +93,7 @@ class SaleTintWizard(models.TransientModel):
             wizard.unit_price = wizard.total_price = 0
             wizard.amount_untaxed = wizard.amount_tax = wizard.amount_total = 0
             wizard.preview_html = False
+            wizard.price_notice = False
             if not wizard.formula_id or not wizard.base_id:
                 continue
             items = [(wizard.base_id, wizard.base_id.uom_id, 1)] + [
@@ -109,7 +112,7 @@ class SaleTintWizard(models.TransientModel):
                                             product=product, partner=order.partner_id)
                 available = (product.uom_id._compute_quantity(stock[product.id], uom, round=False)
                              if product.id in stock else None)
-                rows.append(Markup('<tr><td>%s</td><td class="text-end">%s %s</td>'
+                rows.append(Markup('<tr><th scope="row">%s</th><td class="text-end">%s %s</td>'
                                    '<td class="text-end">%s</td><td class="text-end">%s</td>'
                                    '<td class="text-end">%s</td></tr>') % (
                     product.display_name, formatLang(wizard.env, per_container * quantity, digits=4),
@@ -125,28 +128,24 @@ class SaleTintWizard(models.TransientModel):
             wizard.amount_untaxed = charged['total_excluded']
             wizard.amount_total = charged['total_included']
             wizard.amount_tax = charged['total_included'] - charged['total_excluded']
-            wizard.preview_html = Markup('<div class="table-responsive"><table class="table table-sm align-middle">'
+            wizard.preview_html = Markup('<div class="table-responsive"><table class="table table-sm align-middle mb-0">'
                 '<thead><tr><th>Producto</th><th class="text-end">Cantidad total</th>'
                 '<th class="text-end">Disponible</th><th class="text-end">Precio unitario</th>'
-                '<th class="text-end">Subtotal</th></tr></thead>'
+                '<th class="text-end">Subtotal de referencia</th></tr></thead>'
                 '<tbody>%s</tbody></table></div>') % Markup('').join(rows)
             limits = []
             if details['minimum']:
                 limits.append(_('Mínimo %(price)s', price=money(details['minimum'])))
             if details['maximum']:
                 limits.append(_('Máximo %(price)s', price=money(details['maximum'])))
-            if limits:
-                wizard.preview_html += Markup('<p class="text-muted mb-1">%s</p>') % (
-                    _('Rango de la base seleccionada (%(limits)s)', limits=' · '.join(limits)))
             status = {
                 'min': _('Ajustado al mínimo'),
                 'max': _('Ajustado al máximo'),
                 'fixed': _('Precio fijo acordado para la base'),
             }.get(details['status'])
-            price_label = _('Precio por envase %(price)s', price=money(unit))
             if status:
-                price_label += ' · ' + status
-            wizard.preview_html += Markup('<p class="fw-semibold mb-0">%s</p>') % price_label
+                limits.insert(0, status)
+            wizard.price_notice = ' · '.join(limits)
 
     @api.depends('formula_id')
     def _compute_recipe(self):
@@ -158,7 +157,8 @@ class SaleTintWizard(models.TransientModel):
     def _compatible_bases(self):
         self.ensure_one()
         formula = self.formula_id
-        if not formula or not self.order_id:
+        if (not formula or not self.order_id or not formula.active or not formula.color_id.active
+                or not formula.line_ids or not formula.fits):
             return self.env['product.product']
         domain = [('sale_ok', '=', True), ('is_storable', '=', True), ('tint_role', '=', 'base'),
                   ('tint_base_type_id', '=', formula.base_type_id.id), ('tint_size_id', '=', formula.size_id.id),
@@ -175,7 +175,10 @@ class SaleTintWizard(models.TransientModel):
         if self.formula_id.color_id != self.color_id:
             self.formula_id = self.base_id = False
         if self.color_id and not self.formula_id:
-            formulas = self.env['tint.color.formula'].search([('color_id', '=', self.color_id.id)], limit=2)
+            formulas = self.env['tint.color.formula'].search([
+                ('color_id', '=', self.color_id.id), ('color_id.active', '=', True),
+                ('active', '=', True), ('line_ids', '!=', False), ('fits', '=', True),
+            ], limit=2)
             if len(formulas) == 1:
                 self.formula_id = formulas
                 self._onchange_formula()

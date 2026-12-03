@@ -29,16 +29,28 @@
         <field name="model">sale.order</field>
         <field name="inherit_id" ref="sale.view_order_form"/>
         <field name="arch" type="xml">
+            <xpath expr="//div[@name='button_box']" position="inside">
+                <field name="opportunity_id" invisible="1"/>
+                <button name="action_view_crm_opportunity" type="object" class="oe_stat_button"
+                        icon="fa-bullseye" string="Oportunidad CRM" invisible="not opportunity_id"/>
+            </xpath>
             <xpath expr="//button[@id='create_invoice']" position="attributes">
                 <attribute name="name">action_generate_validated_invoice</attribute>
                 <attribute name="type">object</attribute>
-                <attribute name="invisible" add="can_prepare_reinvoice" separator=" or "/>
+                <attribute name="invisible" add="(can_prepare_reinvoice or sale_cancellation_pending)" separator=" or "/>
             </xpath>
             <xpath expr="//button[@id='create_invoice_percentage']" position="attributes">
                 <attribute name="name">action_generate_validated_invoice</attribute>
                 <attribute name="type">object</attribute>
                 <attribute name="context">{}</attribute>
-                <attribute name="invisible" add="can_prepare_reinvoice" separator=" or "/>
+                <attribute name="invisible" add="(can_prepare_reinvoice or sale_cancellation_pending)" separator=" or "/>
+            </xpath>
+            <xpath expr="//form/sheet" position="before">
+                <field name="sale_cancellation_pending" invisible="1"/>
+                <div class="alert alert-warning mb-0" role="status" invisible="not sale_cancellation_pending">
+                    La cancelación de esta venta está pendiente. Revisa el estado del CFDI desde Facturas.
+                    Si necesitas facturar mientras tanto, abre una nueva orden.
+                </div>
             </xpath>
             <xpath expr="//button[@id='create_invoice']" position="after">
                 <field name="can_prepare_reinvoice" invisible="1"/>

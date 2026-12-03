@@ -4,6 +4,8 @@ import { ControlButtons } from "@point_of_sale/app/screens/product_screen/contro
 import { NumberPopup } from "@point_of_sale/app/components/popups/number_popup/number_popup";
 import { SelectionPopup } from "@point_of_sale/app/components/popups/selection_popup/selection_popup";
 import { makeAwaitable } from "@point_of_sale/app/utils/make_awaitable_dialog";
+import { accountTaxHelpers } from "@account/helpers/account_tax";
+import { parseFloat } from "@web/views/fields/parsers";
 
 patch(ControlButtons.prototype, {
     async onClickAdvances(requestedAction = null) {
@@ -47,11 +49,11 @@ patch(ControlButtons.prototype, {
                 return;
             }
             if (action === "collect") {
-                const value = await makeAwaitable(this.dialog, NumberPopup, { title: _t("Importe del anticipo antes de impuestos"), startingValue: "0" });
-                if (value === undefined) {
+                const value = await makeAwaitable(this.dialog, NumberPopup, { title: _t("Importe total del anticipo con IVA incluido"), startingValue: "0" });
+                if (value === undefined || this.pos.getOrder() !== order || order.getPartner()?.id !== partner.id) {
                     return;
                 }
-                const amount = Number(value);
+                const amount = order.currency.round(parseFloat(String(value)));
                 if (!Number.isFinite(amount) || amount <= 0) {
                     return;
                 }
@@ -61,8 +63,25 @@ patch(ControlButtons.prototype, {
                 if (advanceOrder !== order) {
                     advanceOrder.setPartner(partner);
                 }
-                const line = await this.pos.addLineToCurrentOrder({ product_id: product, product_tmpl_id: template, price_unit: amount, qty: 1, price_type: "manual" }, { merge: false }, false);
+                const taxes = advanceOrder.fiscal_position_id
+                    ? advanceOrder.fiscal_position_id.getTaxesAfterFiscalPosition(template.taxes_id)
+                    : template.taxes_id;
+                const details = accountTaxHelpers.get_tax_details(taxes, amount, 1, {
+                    rounding_method: "round_globally",
+                    special_mode: "total_included",
+                    product,
+                    product_uom: product.uom_id,
+                });
+                const priceUnit = details.total_excluded + details.taxes_data.reduce(
+                    (included, detail) => included + (detail.tax.price_include ? detail.tax_amount : 0), 0
+                );
+                const line = await this.pos.addLineToCurrentOrder({ product_id: product, product_tmpl_id: template, price_unit: priceUnit, qty: 1, price_type: "manual" }, { merge: false }, false);
                 if (!line) {
+                    return;
+                }
+                if (advanceOrder.currency.round(line.priceIncl - amount) !== 0) {
+                    advanceOrder.removeOrderline(line);
+                    this.notification.add(_t("El total con IVA no coincide con el importe capturado. Revisa los impuestos del producto de anticipo."), { type: "warning" });
                     return;
                 }
                 advanceOrder.setToInvoice(true);

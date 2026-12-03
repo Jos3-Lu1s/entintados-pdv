@@ -17,7 +17,7 @@
                             <label for="advance_product_id"/>
                             <field name="advance_product_id"/>
                             <button name="action_setup_advance_accounts" type="object" string="Preparar cuentas y producto de anticipos" class="btn-link" groups="account.group_account_manager"/>
-                            <div class="text-muted">Los impuestos se seleccionan según el comprobante. La preparación no asigna IVA ni modifica los diarios bancarios.</div>
+                            <div class="text-muted">Captura el total con IVA incluido. En México, la preparación usa el IVA de ventas predeterminado si es del 16% y el producto aún no tiene impuestos de venta de esta compañía.</div>
                         </div>
                     </setting>
                 </block>
@@ -31,7 +31,9 @@
         <field name="arch" type="xml">
             <xpath expr="//header" position="inside">
                 <field name="is_advance_invoice" invisible="1"/>
-                <button name="action_apply_advance" type="object" string="Aplicar anticipo" invisible="1" groups="account.group_account_invoice"/>
+                <button name="action_apply_advance" type="object" string="Aplicar anticipo"
+                        invisible="move_type != 'out_invoice' or is_advance_invoice or state not in ('draft', 'posted') or (state == 'posted' and amount_residual &lt;= 0)"
+                        groups="account.group_account_invoice"/>
             </xpath>
             <xpath expr="//div[@name='button_box']" position="inside">
                 <button name="action_view_supplier_prepayment_usage" type="object" class="oe_stat_button"
@@ -189,6 +191,43 @@
                 <p>La aplicación no mueve efectivo. Elige el procedimiento que corresponde a los comprobantes: factura por remanente o factura completa con nota de aplicación. Para proveedores, registra los CFDI recibidos antes de contabilizar.</p>
                 <footer>
                     <button name="action_apply" type="object" string="Preparar aplicación" class="btn-primary"/>
+                    <button string="Cancelar" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+    <record id="sale_invoice_advance_form" model="ir.ui.view">
+        <field name="name">sale.invoice.advance.form</field>
+        <field name="model">sale.invoice.advance</field>
+        <field name="arch" type="xml">
+            <form string="Usar anticipo en la factura">
+                <group>
+                    <field name="invoice_id" invisible="1" force_save="1"/>
+                    <field name="order_id" invisible="1" force_save="1"/>
+                    <field name="division_id" invisible="1" force_save="1"/>
+                    <field name="deduct_down_payments" invisible="1" force_save="1"/>
+                    <field name="currency_id" invisible="1"/>
+                    <field name="invoice_total" string="Total de la factura" force_save="1"/>
+                    <field name="available_total" string="Saldo total de anticipos"/>
+                </group>
+                <field name="source_line_ids" nolabel="1">
+                    <list editable="bottom" create="0" delete="0">
+                        <field name="selected" widget="boolean_toggle"/>
+                        <field name="source_id" readonly="1" force_save="1" options="{'no_open': True}"/>
+                        <field name="invoice_date"/>
+                        <field name="currency_id" column_invisible="True"/>
+                        <field name="available"/>
+                    </list>
+                </field>
+                <p class="small text-muted">Si eliges varios anticipos, se aplica primero el más antiguo.</p>
+                <group>
+                    <field name="choice" widget="radio"/>
+                    <field name="maximum" invisible="not choice or choice == 'skip'"/>
+                    <field name="amount" invisible="choice != 'partial'" required="choice == 'partial'"/>
+                    <field name="remaining"/>
+                </group>
+                <footer>
+                    <button name="action_confirm" type="object" string="Continuar" class="btn-primary"/>
                     <button string="Cancelar" special="cancel"/>
                 </footer>
             </form>

@@ -12,6 +12,28 @@ class CrmLead(models.Model):
     user_id = fields.Many2one(readonly=True)
 
     can_cancel_demo = fields.Boolean(compute='_compute_can_cancel_demo')
+    quotation_customer_locked = fields.Boolean(compute='_compute_quotation_customer_locked', compute_sudo=True)
+
+    @api.depends('partner_id', 'order_ids.partner_id')
+    def _compute_quotation_customer_locked(self):
+        for lead in self:
+            lead.quotation_customer_locked = bool(lead.partner_id and lead.partner_id in lead.order_ids.partner_id)
+
+    def _lock_quotation_customer(self):
+        if self:
+            self.check_access('read')
+            self.env['res.company']._with_locked_records(self)
+            # Force a retry if a concurrent transaction linked a quotation without changing the contact.
+            self.env.cr.execute('UPDATE crm_lead SET write_date = write_date WHERE id IN %s', [tuple(self.ids)])
+            self.invalidate_recordset(['partner_id', 'order_ids'])
+
+    def _check_quotation_customer(self, partner):
+        self.ensure_one()
+        if self.sudo().order_ids.partner_id - partner.sudo():
+            raise ValidationError(_(
+                'Todas las cotizaciones y pedidos de una oportunidad deben conservar el mismo cliente. '
+                'Crea otra oportunidad si necesitas cotizar para un cliente distinto.'
+            ))
 
     def _can_cancel_demo(self):
         self.ensure_one()
@@ -149,6 +171,12 @@ class CrmLead(models.Model):
         return res
     
     def write(self, vals):
+        if 'partner_id' in vals:
+            self.check_access('write')
+            self._lock_quotation_customer()
+            partner = self.env['res.partner'].browse(vals['partner_id'])
+            for lead in self.filtered(lambda item: item.partner_id != partner):
+                lead._check_quotation_customer(partner)
         if 'stage_id' in vals and not self.env.context.get('skip_stage_sequence_check'):
             new_stage = self.env['crm.stage'].browse(vals['stage_id'])
             for record in self:

@@ -12,3 +12,97 @@
         }
     }
 }
+.o_sale_tint_wizard {
+    .o_sale_tint_inputs {
+        margin-bottom: 0;
+    }
+
+    .o_sale_tint_panel {
+        margin-top: 1rem;
+        padding: 1rem;
+        border: 1px solid var(--bs-border-color);
+        border-radius: .75rem;
+
+        .o_field_widget {
+            margin-bottom: 0;
+        }
+
+        th, td {
+            padding: .65rem .5rem;
+        }
+
+        th[scope="row"] {
+            min-width: 12rem;
+            font-weight: 600;
+        }
+
+        th:not(:first-child), td:not(:first-child) {
+            white-space: nowrap;
+        }
+    }
+
+    .o_sale_tint_review {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 1rem;
+    }
+
+    .o_sale_tint_recipe,
+    .o_sale_tint_quote {
+        padding: .875rem 1rem;
+        border-radius: .5rem;
+        background: var(--bs-tertiary-bg, var(--bs-light));
+    }
+
+    .o_sale_tint_recipe .o_field_widget {
+        white-space: pre-line;
+    }
+
+    .o_sale_tint_quote {
+        > div:not(.o_field_widget) {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 1rem;
+            padding-block: .25rem;
+
+            .o_field_widget {
+                flex: none;
+                width: auto;
+                font-variant-numeric: tabular-nums;
+            }
+        }
+
+        .o_sale_tint_price_note {
+            display: block;
+            margin: 0 0 .5rem;
+            color: var(--bs-secondary-color, inherit);
+        }
+
+        .o_sale_tint_total {
+            border-top: 1px solid var(--bs-border-color);
+            margin-top: .5rem;
+            font-weight: 700;
+            font-size: 1.125rem;
+        }
+    }
+
+    .o_sale_tint_details {
+        margin-top: 1rem;
+
+        summary {
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+        &[open] summary {
+            margin-bottom: .75rem;
+        }
+    }
+
+    @media (max-width: 767.98px) {
+        .o_sale_tint_review {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+}

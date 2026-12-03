@@ -253,6 +253,8 @@ Catálogo de entintado
         'data/pos_bank_payment_data.xml',
         # Contactos, ventas, compras y riesgo financiero
         'views/res_partner_views.xml',
+        # Reemplazar el botón anterior de cobro antes de validar otras vistas de Ventas.
+        'views/sale_invoice_division_views.xml',
         # Update the stored advance button before validating the tint view it used to inherit.
         'views/sale_cash_advance_button_views.xml',
         'views/sale_order_views.xml',
