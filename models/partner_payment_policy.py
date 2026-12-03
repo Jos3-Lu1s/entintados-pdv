@@ -12,6 +12,22 @@ class ResPartner(models.Model):
         for partner in self:
             partner.payment_credit_authorized = partner.commercial_partner_id.sudo().is_credit
 
+    @api.model
+    def name_search(self, name='', domain=None, operator='ilike', limit=100):
+        results = super().name_search(name=name, domain=domain, operator=operator, limit=limit)
+        if not self.env.context.get('show_sale_credit_label') or not results:
+            return results
+        partners = self.browse([partner_id for partner_id, _label in results])
+        credit_ids = set(partners.filtered('payment_credit_authorized').ids)
+        labels = []
+        for partner_id, label in results:
+            if partner_id in credit_ids:
+                first_line, separator, details = label.partition('\n')
+                label = _('%(name)s · Crédito', name=first_line) + separator + details
+            labels.append((partner_id, label))
+        return labels
+
+
 class SaleOrder(models.Model):
     _inherit = 'sale.order'
 

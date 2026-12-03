@@ -29,6 +29,9 @@
         <field name="model">sale.order</field>
         <field name="inherit_id" ref="sale.view_order_form"/>
         <field name="arch" type="xml">
+            <xpath expr="//field[@name='partner_id'][@widget='res_partner_many2one']" position="attributes">
+                <attribute name="context">{'res_partner_search_mode': 'customer', 'show_address': 1, 'show_vat': True, 'show_sale_credit_label': True}</attribute>
+            </xpath>
             <xpath expr="//div[@name='button_box']" position="inside">
                 <field name="opportunity_id" invisible="1"/>
                 <button name="action_view_crm_opportunity" type="object" class="oe_stat_button"

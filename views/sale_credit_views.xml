@@ -87,15 +87,22 @@
         <field name="model">account.move</field>
         <field name="inherit_id" ref="account.view_move_form"/>
         <field name="arch" type="xml">
-            <xpath expr="//field[@name='invoice_date']" position="after">
-                <field name="sale_credit_status" invisible="not sale_credit_status"/>
+            <xpath expr="//sheet" position="before">
+                <div class="alert alert-warning mb-0" role="status"
+                     invisible="state != 'draft' or not sale_credit_status">
+                    <strong>Autorización de crédito</strong>
+                    <span class="ms-2"><field name="sale_credit_status" nolabel="1" class="oe_inline"/></span>
+                    <div invisible="sale_credit_stage != 'credit_pending'">
+                        La factura queda pendiente de validación en Contabilidad.
+                    </div>
+                </div>
             </xpath>
             <xpath expr="//header" position="inside">
                 <field name="sale_credit_stage" widget="statusbar" statusbar_visible="draft,credit_pending,posted"
                        invisible="sale_credit_stage != 'credit_pending'"/>
                 <field name="sale_credit_needs_review" invisible="1"/>
                 <button name="action_request_sale_credit" type="object" string="Solicitar autorización de crédito"
-                        invisible="state != 'draft' or not sale_credit_needs_review or sale_credit_stage == 'credit_pending'" groups="account.group_account_invoice"/>
+                        invisible="state != 'draft' or not sale_credit_needs_review or not sale_credit_status or sale_credit_stage == 'credit_pending'" groups="account.group_account_invoice"/>
             </xpath>
             <xpath expr="//header/field[@name='state']" position="attributes">
                 <attribute name="invisible" add="sale_credit_stage == 'credit_pending'" separator=" or "/>

@@ -297,7 +297,6 @@ class SaleOrder(models.Model):
             if invoice.state == 'draft':
                 invoice.l10n_mx_edi_payment_policy = policy
             if policy == 'PUE' and invoice.amount_residual:
-                self._sale_cash_journal(invoice)
                 if invoice.state == 'draft':
                     invoice.l10n_mx_edi_payment_method_id = self.env.ref('l10n_mx_edi.payment_method_efectivo')
             if invoice.state == 'draft':

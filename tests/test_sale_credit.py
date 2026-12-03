@@ -39,50 +39,54 @@ class TestSaleCredit(TestAdvanceAccounting):
 
     def _sale_invoice(self, amount, credit=True):
         order = self._sale_order(amount, credit)
-        # Exercise invoice-level checks for legacy orders already confirmed in Ventas.
-        with patch.object(type(order), '_sale_order_credit_check', return_value=(self.partner, amount, 0, False)):
-            order.action_confirm()
+        order.action_confirm()
         invoice = order._create_invoices()
         self.assertEqual(invoice.state, 'draft')
         return invoice
 
-    def test_sales_order_requires_credit_approval_before_stock_delivery(self):
-        product = self.env['product.product'].create({
-            'name': 'Mercancía QA crédito', 'type': 'consu', 'is_storable': True,
-            'invoice_policy': 'order', 'property_account_income_id': self.accounts['income'].id,
-            'taxes_id': [Command.clear()],
-        })
-        order = self._sale_order(1100, product=product)
-        self.env['stock.quant']._update_available_quantity(product, order.warehouse_id.lot_stock_id, 4)
+    def test_sales_invoice_opens_with_credit_approval_reference(self):
+        order = self._sale_order(1100)
         order.action_confirm()
-        self.assertEqual(order.state, 'draft')
-        self.assertFalse(order.picking_ids)
-        request = order.sale_credit_order_request_ids
+        self.assertEqual(order.state, 'sale')
+        self.assertFalse(order.sale_credit_order_request_ids)
+
+        action = order.action_generate_validated_invoice()
+        invoice = order.invoice_ids
+        self.assertEqual(action['res_model'], 'account.move')
+        self.assertEqual(action['res_id'], invoice.id)
+        request = invoice.sale_credit_request_ids
+        self.assertEqual(invoice.state, 'draft')
         self.assertEqual(request.request_status, 'pending')
-        order.action_confirm()
-        self.assertEqual(order.sale_credit_order_request_ids, request)
+        self.assertIn(request.name, invoice.sale_credit_status)
+        invoice.action_post()
+        self.assertEqual(invoice.sale_credit_request_ids, request)
         with self.assertRaises(AccessError):
             request.approver_ids.filtered(lambda line: line.user_id == self.authorizer).with_user(
                 self.outsider).write({'status': 'approved'})
         request.with_user(self.authorizer).action_approve()
-        order.action_confirm()
-        self.assertEqual(order.state, 'sale')
-        self.assertTrue(order.picking_ids)
-        self.assertEqual(set(order.picking_ids.mapped('state')), {'done'})
-        invoice = order._create_invoices()
-        invoice.action_post()
         self.assertEqual(invoice.state, 'posted')
         self.assertTrue(request.sale_credit_consumed)
 
-    def test_sales_order_overdue_cash_sale_requires_approval_when_enabled(self):
+    def test_sales_cash_invoice_requires_approval_for_overdue_balance(self):
+        journal = self.env['account.journal'].create({
+            'name': 'Caja QA autorización', 'code': 'ADCAS',
+            'type': 'cash', 'company_id': self.company.id,
+        })
+        self.company.sale_cash_payment_journal_id = journal
         order = self._sale_order(100, credit=False)
         with patch.object(type(self.partner), '_pos_has_overdue_balance', return_value=True):
             order.action_confirm()
-            self.assertEqual(order.state, 'draft')
-            self.assertEqual(order.sale_credit_order_request_ids.request_status, 'pending')
-            self.partner.pos_require_overdue_approval = False
-            order.action_confirm()
             self.assertEqual(order.state, 'sale')
+            action = order.action_generate_validated_invoice()
+            invoice = order.invoice_ids
+            self.assertEqual(action['res_id'], invoice.id)
+            self.assertEqual(invoice.state, 'draft')
+            self.assertEqual(invoice.sale_credit_request_ids.request_status, 'pending')
+            self.assertFalse(invoice.reconciled_payment_ids)
+            invoice.sale_credit_request_ids.with_user(self.authorizer).action_approve()
+            self.assertEqual(invoice.state, 'posted')
+            self.assertEqual(invoice.amount_residual, 0)
+            self.assertEqual(invoice.reconciled_payment_ids.journal_id, journal)
 
     def test_sales_generic_advance_is_paid_and_applied_explicitly(self):
         invoice = self._sale_invoice(1100)

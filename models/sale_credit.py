@@ -2,9 +2,6 @@ import json
 
 from odoo import api, Command, fields, models, _
 from odoo.exceptions import AccessError, UserError
-from odoo.tools import format_amount
-
-from .sale_order_line import POS_CHARGED_PRICES
 
 
 class SaleOrder(models.Model):
@@ -36,78 +33,6 @@ class SaleOrder(models.Model):
                     line.price_unit, line.discount, tuple(sorted(line.tax_ids.ids)))
                    for line in self.order_line if not line.display_type),
         ])
-
-    def _sale_order_credit_check(self):
-        self.ensure_one()
-        partner = (self.partner_invoice_id or self.partner_id).commercial_partner_id.sudo().with_company(
-            self.company_id).with_context(allowed_company_ids=self.company_id.ids)
-        self.env.cr.execute('UPDATE res_partner SET write_date = write_date WHERE id = %s', [partner.id])
-        partner.invalidate_recordset()
-        credit = self.l10n_mx_edi_payment_policy == 'PPD'
-        amount = self.currency_id.round(self.amount_total)
-        if credit and not partner.is_credit:
-            raise UserError(_('El cliente debe tener habilitada la condición Crédito para confirmar este pedido PPD.'))
-        projected = partner._pos_credit_exposure()
-        if credit:
-            projected += self.currency_id._convert(amount, partner.risk_currency_id, self.company_id,
-                                                   fields.Date.context_today(self))
-        required = partner._pos_overdue_requires_approval() or (credit and (
-            partner.credit_limit <= 0 or partner.risk_exception
-            or partner.risk_currency_id.compare_amounts(projected, partner.credit_limit) > 0))
-        return partner, amount, projected, required
-
-    def _request_sale_order_approval(self, partner, amount, projected):
-        self.ensure_one()
-        scope = self._sale_order_approval_scope(partner)
-        request = self._latest_sale_order_approval()
-        request._lock_sale_credit_requests()
-        if (request.request_status in ('pending', 'approved') and not request.sale_credit_consumed
-                and request.sale_credit_scope == scope
-                and partner.risk_currency_id.compare_amounts(projected, request.sale_credit_projected) <= 0):
-            return request
-        Approval = self.env['approval.request'].sudo()
-        users = Approval._sale_credit_approvers(self.company_id)
-        if request.request_status in ('new', 'pending', 'approved'):
-            request.action_cancel()
-        request = Approval.create({
-            'name': self.env.ref('entintados_pdv.seq_pos_credit_approval').sudo().next_by_id(),
-            'category_id': Approval._sale_credit_category(self.company_id).id,
-            'sale_credit_order_id': self.id, 'request_owner_id': self.env.uid,
-            'partner_id': partner.id, 'amount': amount, 'reference': self.name,
-            'sale_credit_scope': scope, 'sale_credit_projected': projected,
-            'approver_ids': [Command.create({'user_id': user.id, 'required': False}) for user in users],
-        })
-        request.action_confirm()
-        self.message_post(body=_('Autorización %s solicitada antes de confirmar la venta.', request.name))
-        return request
-
-    def action_confirm(self):
-        candidates = self.filtered(lambda order: order.state in ('draft', 'sent') and order.amount_total > 0)
-        if self.env.context.get('pos_charged_prices') is POS_CHARGED_PRICES:
-            # Only a fully settled order can reuse the checks performed by the POS.
-            candidates -= candidates.filtered(lambda order: order.currency_id.compare_amounts(
-                order.sudo().amount_unpaid, 0) <= 0 and order.sudo().order_line.pos_order_line_ids.order_id.filtered(
-                    lambda ticket: ticket.state in ('paid', 'done') and not ticket.is_refund))
-        candidates.check_access('write')
-        if candidates:
-            self.env['res.company']._with_locked_records(candidates)
-            candidates.invalidate_recordset()
-        waiting = []
-        for order in candidates.sorted(lambda item: ((item.partner_invoice_id or item.partner_id).commercial_partner_id.id, item.id)):
-            partner, amount, projected, required = order._sale_order_credit_check()
-            if required:
-                request = order._request_sale_order_approval(partner, amount, projected)
-                if request.request_status != 'approved':
-                    waiting.append(request.name)
-        if waiting:
-            return {'type': 'ir.actions.client', 'tag': 'display_notification', 'params': {
-                'title': _('Venta pendiente de autorización'),
-                'message': _('Espera la aprobación de %(requests)s antes de confirmar y entregar el pedido.',
-                             requests=', '.join(waiting)),
-                'type': 'warning', 'sticky': True,
-                'next': {'type': 'ir.actions.client', 'tag': 'soft_reload'},
-            }}
-        return super().action_confirm()
 
     def _get_invoice_grouping_keys(self):
         return super()._get_invoice_grouping_keys() + ['l10n_mx_edi_payment_policy']
@@ -251,7 +176,12 @@ class ApprovalRequest(models.Model):
             invoice = request.sale_credit_move_id
             if invoice.state == 'draft' and invoice._is_sale_credit_invoice():
                 # Reuse all posting checks, including the approved amount and current exposure.
-                invoice.with_company(invoice.company_id).action_post()
+                invoice = invoice.with_company(invoice.company_id)
+                orders = invoice.invoice_line_ids.sale_line_ids.order_id
+                if invoice.l10n_mx_edi_payment_policy == 'PUE' and not orders.filtered('divide_invoices_by_lines'):
+                    orders._sale_finalize_invoices(invoice)
+                else:
+                    invoice.action_post()
         return result
 
 
@@ -323,7 +253,7 @@ class AccountMove(models.Model):
             move.sale_credit_status = '%s · %s' % (request.name, status) if status else False
 
     @api.depends('move_type', 'l10n_mx_edi_payment_policy', 'pos_order_ids', 'is_advance_invoice',
-                 'invoice_line_ids.sale_line_ids.order_id.l10n_mx_edi_payment_policy')
+                 'invoice_line_ids.sale_line_ids.order_id.l10n_mx_edi_payment_policy', 'sale_credit_request_ids')
     def _compute_sale_credit_needs_review(self):
         for move in self:
             move.sale_credit_needs_review = move._is_sale_credit_invoice()
@@ -347,8 +277,14 @@ class AccountMove(models.Model):
         if self.move_type != 'out_invoice' or self.is_advance_invoice or self.sudo().pos_order_ids:
             return False
         orders = self.sudo().invoice_line_ids.sale_line_ids.order_id
-        return bool(orders and (self.l10n_mx_edi_payment_policy == 'PPD'
-                               or 'PPD' in orders.mapped('l10n_mx_edi_payment_policy')))
+        return bool(orders and (
+            self.l10n_mx_edi_payment_policy == 'PPD'
+            or 'PPD' in orders.mapped('l10n_mx_edi_payment_policy')
+            or self.sudo().sale_credit_request_ids
+            or self.commercial_partner_id.sudo().with_company(self.company_id).with_context(
+                allowed_company_ids=self.company_id.ids,
+            )._pos_overdue_requires_approval()
+        ))
 
     def _set_sale_invoice_dates(self):
         # The native CFDI policy uses the invoice date to infer PPD from payment terms.
@@ -360,28 +296,30 @@ class AccountMove(models.Model):
 
     def _sale_credit_data(self):
         self.ensure_one()
-        if self.l10n_mx_edi_payment_policy != 'PPD':
+        credit = self.l10n_mx_edi_payment_policy == 'PPD'
+        if not credit and 'PPD' in self.sudo().invoice_line_ids.sale_line_ids.order_id.mapped('l10n_mx_edi_payment_policy'):
             raise UserError(_('La orden está marcada a crédito. La factura debe usar PPD.'))
         partner = self.commercial_partner_id.sudo().with_company(self.company_id).with_context(
             allowed_company_ids=self.company_id.ids)
-        if not partner.is_credit:
+        if credit and not partner.is_credit:
             raise UserError(_('El cliente debe tener habilitada la condición Crédito.'))
         # Force a retry if a competing credit posting used the same exposure snapshot.
         self.env.cr.execute('UPDATE res_partner SET write_date = write_date WHERE id = %s', [partner.id])
         partner.invalidate_recordset()
         date = fields.Date.context_today(self)
         amount = self.currency_id.round(max(self.amount_total, 0))
-        projected = partner._pos_credit_exposure(exclude_invoice=self) + self.currency_id._convert(
-            amount, partner.risk_currency_id, self.company_id, date)
+        projected = partner._pos_credit_exposure(exclude_invoice=self)
+        if credit:
+            projected += self.currency_id._convert(amount, partner.risk_currency_id, self.company_id, date)
         scope = json.dumps([
             partner.id, self.company_id.id, self.currency_id.id, partner.risk_currency_id.id,
-            partner.credit_limit, amount, self.invoice_payment_term_id.id,
+            partner.credit_limit, amount, self.invoice_payment_term_id.id, self.l10n_mx_edi_payment_policy,
             sorted(self.sudo().invoice_line_ids.sale_line_ids.order_id.ids),
             sorted((line.advance_source_id.id, line.price_total) for line in self.invoice_line_ids if line.advance_source_id),
         ])
-        requires = bool(amount and (partner.credit_limit <= 0 or partner.risk_exception
-            or partner._pos_overdue_requires_approval()
-            or partner.risk_currency_id.compare_amounts(projected, partner.credit_limit) > 0))
+        requires = bool(amount and (partner._pos_overdue_requires_approval() or (credit and (
+            partner.credit_limit <= 0 or partner.risk_exception
+            or partner.risk_currency_id.compare_amounts(projected, partner.credit_limit) > 0))))
         return partner, amount, projected, scope, requires
 
     def _latest_sale_credit_request(self):
@@ -446,27 +384,17 @@ class AccountMove(models.Model):
         self.message_post(body=_('Autorización de crédito %s solicitada para esta factura.', request.name))
         return request
 
-    def _sale_credit_notification(self, message):
-        return {'type': 'ir.actions.client', 'tag': 'display_notification',
-                'params': {'title': _('Crédito de Ventas'), 'message': message, 'type': 'warning', 'sticky': True}}
-
-
     def action_request_sale_credit(self):
         self.ensure_one()
         self.check_access('write')
         if self.state != 'draft' or not self._is_sale_credit_invoice():
-            raise UserError(_('Selecciona una factura PPD de Ventas en borrador.'))
+            raise UserError(_('Selecciona una factura de Ventas en borrador.'))
         data = self._sale_credit_data()
-        if not data[-1]:
-            return self._sale_credit_notification(_('La factura está dentro del crédito disponible. Puedes contabilizarla.'))
-        request = self._latest_sale_credit_request()
-        order_request = self._sale_order_approval_for_invoice(*data[:3])
-        if order_request:
-            return self._sale_credit_notification(_('La autorización %s está aprobada.', order_request.name))
-        if self._sale_credit_approval_covers(request, data[0], data[2], data[3]):
-            return self._sale_credit_notification(_('La autorización %s está aprobada.', request.name))
-        request = self._request_sale_credit(data, request, retry=True)
-        return self._sale_credit_notification(_('Solicitud %s pendiente de aprobación.', request.name))
+        if data[-1] and not self._sale_order_approval_for_invoice(*data[:3]):
+            request = self._latest_sale_credit_request()
+            if not self._sale_credit_approval_covers(request, data[0], data[2], data[3]):
+                self._request_sale_credit(data, request, retry=True)
+        return self._action_open_moves(self, _('Factura de venta'))
 
 
     def action_post(self):
@@ -481,17 +409,8 @@ class AccountMove(models.Model):
                     continue
                 request = move._latest_sale_credit_request()
                 if not move._sale_credit_approval_covers(request, data[0], data[2], data[3]):
-                    request = move._request_sale_credit(data, request)
-                    message = (_('La solicitud %s no fue autorizada. Usa Solicitar autorización de crédito para un nuevo intento.', request.name)
-                               if request.request_status in ('refused', 'cancel')
-                               else _(
-                                   'El cliente %(customer)s excede el límite de crédito permitido. '
-                                   'El departamento correspondiente debe autorizar la solicitud %(folio)s '
-                                   'con un monto de %(amount)s.',
-                                   customer=move.commercial_partner_id.display_name, folio=request.name,
-                                   amount=format_amount(move.env, request.amount, move.currency_id),
-                               ))
-                    return move._sale_credit_notification(message)
+                    move._request_sale_credit(data, request)
+                    return move._action_open_moves(move, _('Factura de venta'))
         return super().action_post()
 
 
@@ -505,7 +424,7 @@ class AccountMove(models.Model):
         if credit_invoices and len(draft_invoices) > 1:
             by_customer = draft_invoices.grouped(lambda move: (move.company_id, move.commercial_partner_id))
             if any(len(by_customer[move.company_id, move.commercial_partner_id]) > 1 for move in credit_invoices):
-                raise UserError(_('Contabiliza por separado las facturas del mismo cliente cuando alguna sea PPD de Ventas.'))
+                raise UserError(_('Contabiliza por separado las facturas de Ventas del mismo cliente.'))
         for move in credit_invoices.sorted(lambda record: (record.commercial_partner_id.id, record.id)):
             partner, amount, projected, scope, requires = move._sale_credit_data()
             request = move._latest_sale_credit_request()
@@ -513,7 +432,7 @@ class AccountMove(models.Model):
                 if not move._sale_credit_approval_covers(request, partner, projected, scope):
                     request = move._sale_order_approval_for_invoice(partner, amount, projected)
                 if not request:
-                    raise UserError(_('La factura PPD requiere una autorización vigente. Contabilízala desde su formulario para solicitarla.'))
+                    raise UserError(_('La factura requiere una autorización vigente. Confírmala desde su formulario para solicitarla.'))
                 consumed.append((move, request))
             elif request.request_status in ('new', 'pending', 'approved') and not request.sale_credit_consumed:
                 obsolete.append((move, request))
