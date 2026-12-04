@@ -46,7 +46,7 @@
                                     <td><span t-esc="line.product_id.default_code or ''"/></td>
                                     <td><span t-esc="line.product_id.name"/></td>
                                     <td class="text-right"><span t-esc="line.quantity"/></td>
-                                    <td><span t-esc="line.uom_id.name or ''"/></td>
+                                    <td><span t-esc="line[vals.get('line_uom_field', 'uom_id')].name or ''"/></td>
                                     <td><span t-esc="line.description or ''"/></td>
                                 </tr>
                             </tbody>
@@ -81,6 +81,10 @@
                 </t>
             </t>
         </t>
+    </template>
+
+    <template id="report_material_document_approval">
+        <t t-call="entintados_pdv.report_material_document"/>
     </template>
 
     <template id="report_material_document_picking">

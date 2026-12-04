@@ -11,6 +11,19 @@
         <field name="binding_type">report</field>
     </record>
 
+    <record id="action_report_material_approval" model="ir.actions.report">
+        <field name="name">Solicitud de salida de demostración</field>
+        <field name="model">approval.request</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">entintados_pdv.report_material_document_approval</field>
+        <field name="report_file">entintados_pdv.report_material_document_approval</field>
+        <field name="print_report_name">'Solicitud Material - %s' % (object.name)</field>
+        <field name="binding_model_id" ref="approvals.model_approval_request"/>
+        <field name="binding_type">report</field>
+        <field name="binding_view_types">form</field>
+        <field name="domain" eval="str([('crm_lead_id', '!=', False), ('category_id', '=', ref('entintados_pdv.approval_category_salida_material'))])"/>
+    </record>
+
     <record id="action_report_material_stock_picking" model="ir.actions.report">
         <field name="name">Solicitud de Salida de Material</field>
         <field name="model">stock.picking</field>

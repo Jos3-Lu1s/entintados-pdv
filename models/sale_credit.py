@@ -307,16 +307,21 @@ class AccountMove(models.Model):
         self.env.cr.execute('UPDATE res_partner SET write_date = write_date WHERE id = %s', [partner.id])
         partner.invalidate_recordset()
         date = fields.Date.context_today(self)
-        amount = self.currency_id.round(max(self.amount_total, 0))
+        notes = self.sale_advance_note_ids.filtered(lambda note: note.state == 'draft')
+        amount = self.currency_id.round(max(self.amount_total - sum(notes.mapped('amount_total')), 0))
         projected = partner._pos_credit_exposure(exclude_invoice=self)
         if credit:
             projected += self.currency_id._convert(amount, partner.risk_currency_id, self.company_id, date)
-        scope = json.dumps([
+        scope_values = [
             partner.id, self.company_id.id, self.currency_id.id, partner.risk_currency_id.id,
             partner.credit_limit, amount, self.invoice_payment_term_id.id, self.l10n_mx_edi_payment_policy,
             sorted(self.sudo().invoice_line_ids.sale_line_ids.order_id.ids),
             sorted((line.advance_source_id.id, line.price_total) for line in self.invoice_line_ids if line.advance_source_id),
-        ])
+        ]
+        if notes:
+            scope_values.append(sorted((line.advance_source_id.id, line.price_total)
+                                       for line in notes.invoice_line_ids if line.advance_source_id))
+        scope = json.dumps(scope_values)
         requires = bool(amount and (partner._pos_overdue_requires_approval() or (credit and (
             partner.credit_limit <= 0 or partner.risk_exception
             or partner.risk_currency_id.compare_amounts(projected, partner.credit_limit) > 0))))

@@ -62,19 +62,21 @@ class SaleOrder(models.Model):
         for order in orders:
             invoices = order.invoice_ids.filtered(lambda move: move.move_type == 'out_invoice')
             active = invoices.filtered(lambda move: move.state != 'cancel')
+            notes = invoices.sale_advance_note_ids
             if active.filtered(lambda move: move.sudo().pos_order_ids):
                 raise UserError(_('El pedido tiene facturas del Punto de Venta. Cancela esa operación desde el PDV.'))
             if active.filtered(lambda move: move.invoice_line_ids.sale_line_ids.order_id - order):
                 raise UserError(_('Hay una factura compartida con otro pedido. Revisa su cancelación desde Contabilidad.'))
             if active.filtered(lambda move: move.is_advance_invoice and move.sudo().advance_used_invoice_ids - invoices):
                 raise UserError(_('Hay un anticipo aplicado a otra factura. Revisa su cancelación desde Contabilidad.'))
-            fiscal = order._sale_cancellation_fiscal_blockers(invoices)
+            fiscal = order._sale_cancellation_fiscal_blockers(invoices | notes)
             if fiscal:
                 order.sale_cancellation_pending = True
                 waiting |= order
                 blocked_invoices |= fiscal
                 continue
             if active:
+                notes.filtered(lambda note: note.state != 'cancel').button_cancel()
                 active.button_cancel()
                 if active.filtered(lambda move: move.state != 'cancel'):
                     raise UserError(_('No se pudo cancelar toda la facturación del pedido. Revisa las facturas en Contabilidad.'))

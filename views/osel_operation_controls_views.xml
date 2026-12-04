@@ -172,8 +172,6 @@
             <xpath expr="//field[@name='order_line']/list/field[@name='tax_ids']" position="after">
                 <field name="availability_warehouse_id" optional="hide"/>
                 <field name="osel_cost_amount" optional="hide" groups="sales_team.group_sale_manager"/>
-                <field name="osel_margin_amount" optional="show" groups="sales_team.group_sale_manager"/>
-                <field name="osel_margin_ratio" widget="percentage" optional="show" groups="sales_team.group_sale_manager"/>
             </xpath>
         </field>
     </record>

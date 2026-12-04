@@ -241,7 +241,7 @@
             </xpath>
             <!-- force_save: el servidor no recalcula el origen si `price_unit` viene en los valores. -->
             <xpath expr="//list/field[@name='price_unit']" position="after">
-                <field name="price_origin" string="Origen del precio" optional="hide" nolabel="1" widget="price_origin_icon" readonly="1" force_save="1" width="24px" invisible="is_downpayment"/>
+                <field name="price_origin" string="Origen del precio" nolabel="1" widget="price_origin_icon" readonly="1" force_save="1" width="24px" invisible="is_downpayment"/>
                 <field name="price_origin_label" column_invisible="True" force_save="1"/>
                 <field name="combo_price_snapshot" column_invisible="True"/>
             </xpath>

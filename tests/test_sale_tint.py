@@ -229,6 +229,16 @@ class TestSaleTint(TransactionCase):
         self.assertEqual(line.tint_color_description, color_description)
         self.assertFalse(self.colorant.sale_ok)
 
+    def test_native_margin_includes_tint_colorant_cost(self):
+        self.base.standard_price = 100
+        self.colorant.standard_price = 2
+        order = self._order()
+        line = order._apply_tint(self.formula, self.base, 2)
+        self.assertAlmostEqual(line.osel_cost_amount, 248)
+        self.assertAlmostEqual(line.margin, 200)
+        self.assertAlmostEqual(line.margin_percent, 200 / 448)
+        self.assertAlmostEqual(order.margin, 200)
+
     def test_normal_products_and_tints_stay_in_insertion_order(self):
         order = self._order()
         brush = self.env['product.product'].create({'name': 'Brocha', 'list_price': 50, 'taxes_id': [Command.clear()]})

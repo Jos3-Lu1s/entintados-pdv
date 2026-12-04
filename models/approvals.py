@@ -160,6 +160,48 @@ class ApprovalRequest(models.Model):
         category = self.env.ref(APPROVAL_CATEGORY_XMLID, raise_if_not_found=False)
         return self.filtered(lambda request: category and request.category_id == category)
 
+    can_print_crm_material = fields.Boolean(compute='_compute_can_print_crm_material')
+
+    @api.depends('crm_lead_id', 'category_id')
+    def _compute_can_print_crm_material(self):
+        for request in self:
+            request.can_print_crm_material = bool(request.crm_lead_id and request._is_material_output_request())
+
+    def _check_crm_material_report_access(self):
+        self.ensure_one()
+        self.sudo(False).check_access('read')
+        if not self.can_print_crm_material:
+            raise UserError(_('El formato solo está disponible para solicitudes de salida de material de CRM.'))
+        lead = self.crm_lead_id
+        if lead.sudo().approval_request_id.id != self.id:
+            lead.sudo(False).check_access('read')
+
+    def action_print_crm_material(self):
+        self._check_crm_material_report_access()
+        return self.env.ref('entintados_pdv.action_report_material_approval').report_action(self, config=False)
+
+    def _get_material_report_values(self):
+        self._check_crm_material_report_access()
+        # Approvers can read the request even when they have no CRM or Stock role.
+        request = self.sudo()
+        lead = request.crm_lead_id
+        picking = request._get_material_pickings().filtered(
+            lambda item: item.crm_lead_id == lead and item._is_material_output_type() and item.state != 'cancel',
+        ).sorted('id', reverse=True)[:1]
+        approved_by = request.approver_ids.filtered(lambda approver: approver.status == 'approved').user_id[:1]
+        return {
+            'lead': lead,
+            'picking': picking,
+            'partner': request.partner_id or lead.partner_id,
+            'salesperson': request.request_owner_id,
+            'approver': picking.material_auditor_id or approved_by or lead._get_material_approver(),
+            'lines': request.product_line_ids,
+            'line_uom_field': 'product_uom_id',
+            'date': request.date or fields.Date.context_today(self),
+            'signature': picking.signature,
+            'signature_date': picking.signature_date,
+        }
+
     def _get_material_pickings(self):
         self.ensure_one()
         return self.picking_ids | self.generated_picking_id

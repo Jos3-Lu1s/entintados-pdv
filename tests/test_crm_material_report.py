@@ -1,4 +1,5 @@
 from odoo import Command, fields
+from odoo.exceptions import UserError
 from odoo.tests.common import TransactionCase, tagged
 
 
@@ -70,6 +71,35 @@ class TestCrmMaterialReport(TransactionCase):
     def test_pdf_download_from_crm_with_stock_output(self):
         self._picking()
         self._assert_report('entintados_pdv.action_report_material_crm_lead', self.lead)
+
+    def test_pdf_download_from_crm_approval_before_stock_output(self):
+        request = self.env['approval.request'].create({
+            'name': 'Report approval',
+            'category_id': self.env.ref('entintados_pdv.approval_category_salida_material').id,
+            'crm_lead_id': self.lead.id,
+            'request_owner_id': self.env.uid,
+            'product_line_ids': [Command.create({
+                'product_id': self.product.id, 'quantity': 2, 'description': 'Material de esta solicitud',
+            })],
+        })
+        self.assertTrue(request.can_print_crm_material)
+        report = self.env.ref('entintados_pdv.action_report_material_approval')
+        self.assertEqual(report.binding_model_id.model, 'approval.request')
+        self.assertEqual(report.binding_view_types, 'form')
+        self.assertEqual(report.get_valid_action_reports('approval.request', request.ids), report.ids)
+        action = request.action_print_crm_material()
+        self.assertEqual(action['report_name'], 'entintados_pdv.report_material_document_approval')
+        self.assertFalse(request._get_material_report_values()['signature'])
+        self.assertEqual(request._get_material_report_values()['lines'].quantity, 2)
+        self._assert_report('entintados_pdv.action_report_material_approval', request)
+
+        request.crm_lead_id = False
+        self.assertFalse(request.can_print_crm_material)
+        self.assertFalse(report.get_valid_action_reports('approval.request', request.ids))
+        with self.assertRaises(UserError):
+            request.action_print_crm_material()
+        with self.assertRaises(UserError):
+            request._get_material_report_values()
 
     def test_pdf_download_from_stock_output_is_preserved(self):
         picking = self._picking()

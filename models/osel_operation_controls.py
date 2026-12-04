@@ -466,6 +466,14 @@ class SaleOrderLine(models.Model):
         groups='sales_team.group_sale_manager',
     )
 
+    @api.depends('tint_snapshot', 'osel_margin_amount', 'osel_margin_ratio')
+    def _compute_margin(self):
+        tinted = self.filtered(lambda line: line._tint_recipe().get('doses'))
+        super(SaleOrderLine, self - tinted)._compute_margin()
+        for line in tinted.sudo():
+            line.margin = line.osel_margin_amount
+            line.margin_percent = line.osel_margin_ratio
+
     @api.depends(lambda self: [
         'price_subtotal', 'product_uom_qty', 'product_id.standard_price', 'product_uom_id',
         'order_id.currency_id', 'order_id.company_id', 'order_id.date_order', 'tint_snapshot',

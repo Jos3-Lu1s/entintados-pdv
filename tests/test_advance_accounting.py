@@ -459,11 +459,46 @@ class TestAdvanceAccounting(TransactionCase):
         })
         order.with_context(generate_pdf=False)._process_saved_order(draft=False)
         self.assertEqual(order.account_move.state, 'posted')
-        self.assertEqual(order.account_move.amount_total, 0)
+        self.assertEqual(order.account_move.amount_total, 1500)
+        self.assertFalse(order.account_move.invoice_line_ids.advance_source_id)
+        self.assertEqual(order.account_move.sale_advance_note_ids.state, 'posted')
+        self.assertEqual(order.account_move.sale_advance_note_ids.amount_total, 1500)
         self.assertEqual(order.account_move.amount_residual, 0)
         self.assertEqual(source.advance_available, 3500)
         data = self.env['res.partner']._load_pos_data_read(self.partner, order.config_id)[0]
         self.assertEqual(data['customer_advance_available'], 3500)
+
+    def test_pos_invoice_with_advance_and_bank_payment_reconciles_both(self):
+        group = self.env['account.tax.group'].create({
+            'name': 'IVA QA PdV', 'company_id': self.company.id,
+            'country_id': self.company.account_fiscal_country_id.id,
+        })
+        tax = self.env['account.tax'].create({
+            'name': 'IVA 16% QA PdV', 'company_id': self.company.id, 'tax_group_id': group.id,
+            'type_tax_use': 'sale', 'amount_type': 'percent', 'amount': 16,
+        })
+        source = self._invoice(100, advance=True, tax=tax)
+        self._pay(source)
+        order = self._financed_pos_order(paid=300, pending=0, flow='standard')
+        order.payment_ids.filtered(lambda p: p.payment_method_id.type == 'pay_later').unlink()
+        order.payment_ids.amount = 232
+        order.lines.write({'tax_ids': [Command.set(tax.ids)], 'price_subtotal_incl': 348})
+        order.write({
+            'amount_total': 232, 'amount_paid': 232, 'amount_tax': 32,
+            'lines': [Command.create({
+                'product_id': self.advance_product.id, 'qty': 1, 'price_unit': -100,
+                'price_subtotal': -100, 'price_subtotal_incl': -116, 'advance_source_ref': source.id,
+                'tax_ids': [Command.set(tax.ids)],
+            })],
+        })
+        order.with_context(generate_pdf=False)._process_saved_order(draft=False)
+        invoice = order.account_move
+        self.assertEqual(invoice.amount_total, 348)
+        self.assertEqual(invoice.amount_tax, 48)
+        self.assertEqual(invoice.sale_advance_note_ids.amount_total, 116)
+        self.assertEqual(invoice.sale_advance_note_ids.amount_tax, 16)
+        self.assertEqual(invoice.amount_residual, 0)
+        self.assertEqual(source.advance_available, 0)
 
     def test_financial_risk_converts_company_residual_correctly(self):
         other = self.env.ref('base.MXN') if self.company.currency_id != self.env.ref('base.MXN') else self.env.ref('base.USD')

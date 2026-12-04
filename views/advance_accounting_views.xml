@@ -43,6 +43,12 @@
                 <button name="action_view_advance_links" type="object" class="oe_stat_button" icon="fa-exchange" invisible="advance_link_count == 0">
                     <field name="advance_link_count" widget="statinfo" string="Anticipos / aplicaciones"/>
                 </button>
+                <button name="action_view_advance_credit_notes" type="object" class="oe_stat_button" icon="fa-file-text-o"
+                        invisible="move_type != 'out_invoice' or not advance_credit_note_count">
+                    <field name="advance_credit_note_count" widget="statinfo" string="Notas de crédito de anticipo"/>
+                </button>
+                <button name="action_view_advance_target_invoice" type="object" class="oe_stat_button" icon="fa-file-text-o"
+                        string="Factura relacionada" invisible="move_type != 'out_refund' or not advance_target_id"/>
             </xpath>
             <xpath expr="//notebook" position="inside">
                 <page name="advance_details" string="Anticipos" invisible="move_type not in ('in_invoice', 'out_invoice', 'in_refund', 'out_refund')">
@@ -67,6 +73,18 @@
                         </group>
                     </group>
                     <div class="d-flex flex-column gap-3" style="min-width: 0;">
+                        <div class="w-100 overflow-auto" invisible="not advance_credit_note_ids or move_type != 'out_invoice'">
+                            <separator string="Notas de crédito por anticipos"/>
+                            <field name="advance_credit_note_ids" readonly="1" nolabel="1">
+                                <list create="0" edit="0" delete="0">
+                                    <field name="name"/>
+                                    <field name="invoice_date"/>
+                                    <field name="currency_id" column_invisible="True"/>
+                                    <field name="amount_total"/>
+                                    <field name="state" widget="badge"/>
+                                </list>
+                            </field>
+                        </div>
                         <div class="w-100 overflow-auto" invisible="not advance_source_ids">
                             <separator string="Anticipos aplicados"/>
                             <field name="advance_source_ids" readonly="1" nolabel="1">

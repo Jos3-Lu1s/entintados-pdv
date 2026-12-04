@@ -124,7 +124,7 @@ class TestSaleCredit(TestAdvanceAccounting):
         self.assertEqual(second.advance_source_ids, advance)
         self.assertEqual(advance.advance_available, 25)
 
-    def test_sales_invoice_advance_choice_deducts_only_the_selected_amount(self):
+    def test_sales_invoice_advance_choice_creates_credit_notes(self):
         advance = self._invoice(180, advance=True)
         second_advance = self._invoice(150, advance=True)
         self._pay(advance)
@@ -159,7 +159,22 @@ class TestSaleCredit(TestAdvanceAccounting):
                     wizard.amount = amount
                 wizard.action_confirm()
                 self.assertEqual(wizard.invoice_id.state, 'posted')
-                self.assertEqual(wizard.invoice_id.amount_total, final_total)
+                self.assertEqual(wizard.invoice_id.amount_total, 200)
+                self.assertEqual(wizard.invoice_id.amount_residual, final_total)
+                self.assertFalse(wizard.invoice_id.invoice_line_ids.advance_source_id)
+                notes = wizard.invoice_id.sale_advance_note_ids
+                self.assertEqual(sum(notes.mapped('amount_total')), 200 - final_total)
+                self.assertTrue(all(note.state == 'posted' for note in notes))
+                self.assertEqual(wizard.invoice_id.advance_credit_note_count, len(notes))
+                note_action = wizard.invoice_id.action_view_advance_credit_notes()
+                if len(notes) == 1:
+                    self.assertEqual(note_action['res_id'], notes.id)
+                    self.assertEqual(notes.action_view_advance_target_invoice()['res_id'], wizard.invoice_id.id)
+                elif notes:
+                    self.assertEqual(note_action['domain'][0][:2], ('id', 'in'))
+                    self.assertCountEqual(note_action['domain'][0][2], notes.ids)
+                else:
+                    self.assertFalse(note_action)
                 self.assertEqual(advance.advance_available, available)
                 self.assertEqual(second_advance.advance_available, second_available)
                 wizard.action_confirm()
@@ -182,8 +197,31 @@ class TestSaleCredit(TestAdvanceAccounting):
         wizard.action_confirm()
         self.assertEqual(order.invoice_ids, wizard.invoice_id)
         self.assertEqual(wizard.invoice_id.state, 'draft')
-        self.assertEqual(wizard.invoice_id.amount_total, 100)
+        self.assertEqual(wizard.invoice_id.amount_total, 200)
+        self.assertEqual(wizard.invoice_id.sale_advance_note_ids.amount_total, 100)
         self.assertEqual(advance.advance_reserved, 100)
+        wizard.invoice_id.action_post()
+        self.assertEqual(wizard.invoice_id.amount_residual, 100)
+        self.assertEqual(advance.advance_reserved, 0)
+
+    def test_sales_cash_invoice_charges_only_after_applying_credit_note(self):
+        journal = self.env['account.journal'].create({
+            'name': 'Caja QA anticipo', 'code': 'ADANT',
+            'type': 'cash', 'company_id': self.company.id,
+        })
+        self.company.sale_cash_payment_journal_id = journal
+        advance = self._invoice(75, advance=True)
+        self._pay(advance)
+        order = self._sale_order(200, credit=False)
+        order.action_confirm()
+        action = order.action_generate_validated_invoice()
+        wizard = self.env['sale.invoice.advance'].with_context(**action['context']).create({'choice': 'maximum'})
+        wizard.action_confirm()
+        invoice = wizard.invoice_id
+        self.assertEqual(invoice.amount_total, 200)
+        self.assertEqual(invoice.sale_advance_note_ids.amount_total, 75)
+        self.assertEqual(invoice.reconciled_payment_ids.amount, 125)
+        self.assertEqual(invoice.amount_residual, 0)
 
     def test_sales_advance_capture_includes_vat(self):
         group = self.env['account.tax.group'].create({

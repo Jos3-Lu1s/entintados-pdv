@@ -27,6 +27,10 @@
                     invisible="not is_company and parent_id"
                     groups="entintados_pdv.group_account_financial_risk_user"
                 >
+                    <group string="Autorizaciones de venta">
+                        <field name="pos_overdue_approval_editable" invisible="1"/>
+                        <field name="pos_require_overdue_approval" readonly="not pos_overdue_approval_editable"/>
+                    </group>
                     <group name="risk_general">
                         <group name="risk_include" class="o_group_col_6">
                             <group

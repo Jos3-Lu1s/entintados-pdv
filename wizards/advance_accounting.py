@@ -133,6 +133,10 @@ class AccountAdvanceApply(models.TransientModel):
         self.amount = min(self.available, self.invoice_id.amount_residual or self.invoice_id.amount_total)
 
     def action_apply(self):
+        document = self._prepare_application()
+        return document._action_open_moves(document, _('Documento de aplicación de anticipo'))
+
+    def _prepare_application(self, automatic_sale_note=False):
         self.ensure_one()
         target, source = self.invoice_id, self.source_id
         target.check_access('write')
@@ -147,11 +151,14 @@ class AccountAdvanceApply(models.TransientModel):
                 or source.currency_id.compare_amounts(self.amount, source.advance_available) > 0):
             raise UserError(_('El importe debe ser positivo y no superar el anticipo disponible.'))
         limit = target.amount_total if self.mode == 'deduction' else target.amount_residual
+        if automatic_sale_note:
+            limit = target.amount_total - sum(target.sale_advance_note_ids.filtered(
+                lambda note: note.state == 'draft').mapped('amount_total'))
         if target.currency_id.compare_amounts(self.amount, limit) > 0:
             raise UserError(_('El anticipo aplicado no puede superar el importe pendiente de la factura.'))
         if self.mode == 'deduction' and target.state != 'draft':
             raise UserError(_('Solo puedes deducir anticipos en una factura en borrador.'))
-        if self.mode == 'credit_note' and target.state != 'posted':
+        if self.mode == 'credit_note' and target.state != 'posted' and not automatic_sale_note:
             raise UserError(_('Contabiliza la factura completa antes de preparar su nota de aplicación.'))
         account = source._advance_account()
         originals = source.invoice_line_ids.filtered(lambda line: line.display_type == 'product')
@@ -186,11 +193,12 @@ class AccountAdvanceApply(models.TransientModel):
                 'invoice_date': fields.Date.context_today(self),
                 'ref': _('Aplicación de anticipo %s a %s') % (source.name, target.name),
                 'advance_target_id': target.id, 'invoice_line_ids': commands,
+                'sale_advance_auto_apply': automatic_sale_note,
             })
             applied = document.amount_total
         if target.currency_id.compare_amounts(applied, self.amount):
             raise UserError(_('Los impuestos o redondeos dan una aplicación de %(actual)s en lugar de %(expected)s. Ajusta el importe.', actual=applied, expected=self.amount))
-        if source.advance_fiscal_kind == 'fiscal':
+        if source.advance_fiscal_kind == 'fiscal' and not automatic_sale_note:
             # Remnant relates to the advance; the application credit relates to the full invoice.
             origin = source if self.mode == 'deduction' else target
             uuid = getattr(origin, 'l10n_mx_edi_cfdi_uuid', False)
@@ -204,7 +212,7 @@ class AccountAdvanceApply(models.TransientModel):
                 relation = '07|' + ','.join(sorted(set([uuid] + [value.strip() for value in existing[3:].split(',')])))
             document.l10n_mx_edi_cfdi_origin = relation
         document._check_advance_applications()
-        return document._action_open_moves(document, _('Documento de aplicación de anticipo'))
+        return document
 
 
 class SaleInvoiceAdvance(models.TransientModel):
@@ -271,7 +279,8 @@ class SaleInvoiceAdvance(models.TransientModel):
         if (not orders or orders.filtered(lambda order: order.state != 'sale' or order.sale_cancellation_pending)
                 or invoice.state != 'draft' or invoice.move_type != 'out_invoice'
                 or invoice.is_advance_invoice or invoice.pos_order_ids
-                or invoice.invoice_line_ids.advance_source_id):
+                or invoice.invoice_line_ids.advance_source_id
+                or invoice.sale_advance_note_ids.filtered(lambda note: note.state != 'cancel')):
             raise UserError(_('La factura cambió. Revisa sus datos antes de aplicar el anticipo.'))
         if self.choice != 'skip':
             self._apply_selected_advances(invoice)
@@ -324,8 +333,8 @@ class SaleInvoiceAdvance(models.TransientModel):
                 applied = min(remaining, source.advance_available)
                 self.env['account.advance.apply'].create({
                     'invoice_id': invoice.id, 'source_id': source.id,
-                    'amount': applied, 'mode': 'deduction',
-                }).action_apply()
+                    'amount': applied, 'mode': 'credit_note',
+                })._prepare_application(automatic_sale_note=True)
                 remaining = currency.round(remaining - applied)
 
 
@@ -349,6 +358,7 @@ class AccountMoveSaleAdvance(models.Model):
         if (self.state != 'draft' or self.move_type != 'out_invoice' or self.is_advance_invoice
                 or self.pos_order_ids or not self.invoice_line_ids.sale_line_ids
                 or self.invoice_line_ids.advance_source_id
+                or self.sale_advance_note_ids.filtered(lambda note: note.state != 'cancel')
                 or self.currency_id.compare_amounts(self.amount_total, 0) <= 0):
             return self.browse()
         return self._available_sale_advances(self.company_id, self.currency_id, self.commercial_partner_id)

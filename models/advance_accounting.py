@@ -274,6 +274,16 @@ class AccountMove(models.Model):
     advance_purchase_id = fields.Many2one('purchase.order', string='Compra del anticipo', check_company=True, copy=False)
     advance_application_line_ids = fields.One2many('account.move.line', 'advance_source_id')
     advance_target_id = fields.Many2one('account.move', string='Factura a liquidar con la aplicación', check_company=True, copy=False)
+    sale_advance_auto_apply = fields.Boolean(copy=False)
+    sale_advance_note_ids = fields.One2many(
+        'account.move', 'advance_target_id', string='Notas de crédito por anticipos',
+        domain=[('sale_advance_auto_apply', '=', True)], readonly=True,
+    )
+    advance_credit_note_ids = fields.One2many(
+        'account.move', 'advance_target_id', string='Notas de crédito de anticipo',
+        domain=[('move_type', '=', 'out_refund')], readonly=True,
+    )
+    advance_credit_note_count = fields.Integer(compute='_compute_advance_credit_note_count')
     is_advance_invoice = fields.Boolean(compute='_compute_is_advance_invoice', store=True)
     advance_paid = fields.Monetary(compute='_compute_advance_balance', string='Anticipo pagado')
     advance_applied = fields.Monetary(compute='_compute_advance_balance', string='Anticipo aplicado')
@@ -442,6 +452,29 @@ class AccountMove(models.Model):
         self.ensure_one()
         return self._action_open_moves(self.advance_source_ids | self.advance_final_ids, _('Documentos de anticipos'))
 
+    @api.depends('advance_credit_note_ids')
+    def _compute_advance_credit_note_count(self):
+        for move in self:
+            move.advance_credit_note_count = len(move.advance_credit_note_ids)
+
+    def action_view_advance_credit_notes(self):
+        self.ensure_one()
+        self.check_access('read')
+        if self.move_type != 'out_invoice' or not self.advance_credit_note_ids:
+            return False
+        notes = self.advance_credit_note_ids
+        notes.check_access('read')
+        return self._action_open_moves(notes, _('Notas de crédito de anticipo'))
+
+    def action_view_advance_target_invoice(self):
+        self.ensure_one()
+        self.check_access('read')
+        target = self.advance_target_id
+        if self.move_type != 'out_refund' or target.move_type != 'out_invoice':
+            return False
+        target.check_access('read')
+        return self._action_open_moves(target, _('Factura de aplicación del anticipo'))
+
     def action_apply_advance(self):
         self.ensure_one()
         return {
@@ -508,6 +541,10 @@ class AccountMove(models.Model):
                     raise UserError(_('No puedes retirar un pago de un anticipo ya aplicado.'))
 
     def _post(self, soft=True):
+        invoices = self.filtered(lambda move: move.move_type == 'out_invoice' and move.state == 'draft'
+                                 and move.sale_advance_note_ids.filtered(lambda note: note.state == 'draft'))
+        if invoices:
+            self = self.with_context(sale_auto_invoice_checkout=True)
         for move in self.filtered(lambda item: item.move_type in ('out_refund', 'in_refund')
                                  and item.reversed_entry_id.is_advance_invoice):
             move.invoice_line_ids.filtered(lambda line: line.display_type == 'product').advance_source_id = move.reversed_entry_id
@@ -527,6 +564,20 @@ class AccountMove(models.Model):
                 if existing != relation:
                     move.l10n_mx_edi_cfdi_origin = relation
         result = super()._post(soft)
+        for invoice in invoices.filtered(lambda move: move.state == 'posted'):
+            notes = invoice.sale_advance_note_ids.filtered(
+                lambda note: note.state == 'draft',
+            ).with_context(sale_auto_invoice_checkout=True)
+            for note in notes:
+                residual_before = invoice.amount_residual
+                if invoice.currency_id.compare_amounts(note.amount_total, residual_before) > 0:
+                    raise UserError(_('La nota de anticipo supera el saldo pendiente de la factura.'))
+                note.ref = _('Aplicación de anticipo a %s', invoice.name)
+                note.action_post()
+                if note.state != 'posted' or invoice.currency_id.compare_amounts(
+                    residual_before - invoice.amount_residual, note.amount_total,
+                ):
+                    raise UserError(_('No se pudo aplicar por completo la nota de crédito a la factura.'))
         for move in self.filtered(lambda item: item.state == 'posted' and item.advance_target_id):
             target = move.advance_target_id
             if (target.state != 'posted' or target.move_type not in ('in_invoice', 'out_invoice')
@@ -542,14 +593,28 @@ class AccountMove(models.Model):
                     account_lines.reconcile()
         return result
 
+    def button_cancel(self):
+        notes = self.filtered(lambda move: move.move_type == 'out_invoice').sale_advance_note_ids
+        if notes.filtered(lambda note: note.state == 'posted'):
+            raise UserError(_('Cancela primero las notas de crédito aplicadas a la factura.'))
+        drafts = notes.filtered(lambda note: note.state == 'draft')
+        if drafts:
+            drafts.button_cancel()
+        return super().button_cancel()
+
     def button_draft(self):
+        if self.filtered(lambda move: move.move_type == 'out_invoice').sale_advance_note_ids.filtered(
+            lambda note: note.state == 'posted',
+        ):
+            raise UserError(_('Cancela primero las notas de crédito aplicadas a la factura.'))
         if any(move._advance_application_lines().filtered(lambda line: line.move_id.state != 'cancel')
                for move in self.filtered('is_advance_invoice')):
             raise UserError(_('Cancela primero los documentos que aplican este anticipo antes de restablecerlo a borrador.'))
         return super().button_draft()
 
     def write(self, vals):
-        protected = {'advance_document', 'advance_fiscal_kind', 'advance_purchase_id', 'advance_target_id'}
+        protected = {'advance_document', 'advance_fiscal_kind', 'advance_purchase_id', 'advance_target_id',
+                     'sale_advance_auto_apply'}
         if protected.intersection(vals) and any(move.state != 'draft' for move in self):
             raise UserError(_('Los datos del anticipo solo pueden modificarse en borrador.'))
         return super().write(vals)

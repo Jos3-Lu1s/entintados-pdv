@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError
 
@@ -166,3 +168,35 @@ class PosOrder(models.Model):
             values['advance_document'] = True
             values.update(l10n_mx_edi_payment_policy='PUE', invoice_payment_term_id=False)
         return values
+
+    def _create_invoice(self, move_vals):
+        if len(self) != 1 or move_vals['move_type'] != 'out_invoice':
+            return super()._create_invoice(move_vals)
+        applications = defaultdict(float)
+        for line in self.lines.filtered(lambda item: item.price_unit * item.qty < 0):
+            source = line._accounting_advance_source()
+            if source:
+                applications[source.id] -= line.price_subtotal_incl
+        if not applications:
+            return super()._create_invoice(move_vals)
+
+        self._check_pos_advances()
+        # Keep the application on the POS ticket so it still determines what is
+        # collected at the register. The invoice itself only contains the sale.
+        invoice_lines = [
+            command for command in move_vals['invoice_line_ids']
+            if not (command[0] == 0 and command[2].get('advance_source_id') in applications)
+        ]
+        with self.env.cr.savepoint():
+            invoice = super()._create_invoice(dict(move_vals, invoice_line_ids=invoice_lines))
+            currency = invoice.currency_id
+            amounts = {source: currency.round(amount) for source, amount in applications.items()}
+            if currency.compare_amounts(invoice.amount_total - sum(amounts.values()), self.amount_total):
+                raise UserError(_('El total de la factura menos el anticipo no coincide con el importe del ticket.'))
+            apply_wizard = invoice.env['account.advance.apply'].sudo().with_company(invoice.company_id)
+            for source_id, amount in sorted(amounts.items()):
+                apply_wizard.create({
+                    'invoice_id': invoice.id, 'source_id': source_id,
+                    'amount': amount, 'mode': 'credit_note',
+                })._prepare_application(automatic_sale_note=True)
+        return invoice

@@ -16,3 +16,4 @@ migrations/
 .archify/
 tmp/
 .worktrees/
+upgrades/
