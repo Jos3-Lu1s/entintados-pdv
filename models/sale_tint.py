@@ -5,6 +5,10 @@ from odoo.exceptions import UserError, ValidationError
 
 # An RPC context cannot impersonate an internal recipe operation.
 _TINT_OPERATION = object()
+_TINT_CONTROLLED_FIELDS = frozenset({
+    'product_id', 'product_uom_id', 'product_uom_qty', 'price_unit', 'discount', 'name',
+    'tint_snapshot', 'tint_container_qty', 'order_id', 'display_type',
+})
 
 
 class SaleOrder(models.Model):
@@ -89,9 +93,6 @@ class SaleOrder(models.Model):
         product = product.with_company(self.company_id)
         return self._tint_sale_price(product, product.lst_price, uom)
 
-    def _tint_unit_price(self, formula, base):
-        return self._tint_price_details(formula, base)['price']
-
     def _tint_price_details(self, formula, base):
         self.ensure_one()
         point = self.env.ref('entintados_pdv.uom_tint_point')
@@ -125,7 +126,7 @@ class SaleOrder(models.Model):
         self.ensure_one()
         base = self.env['product.product'].browse(snapshot.get('base_id')).exists()
         color = self._tint_color_description(snapshot)
-        return '\n'.join(filter(None, [base.display_name if base else '', '+ ' + color if color else '']))
+        return '\n'.join(filter(None, [base.display_name, color and '+ ' + color]))
 
     def _tint_color_description(self, snapshot):
         code = (snapshot.get('color_code') or '').strip()
@@ -162,7 +163,6 @@ class SaleOrder(models.Model):
             raise ValidationError(_('Solo se puede agregar un entintado en una cotización sin bloquear.'))
         if not math.isfinite(quantity) or quantity <= 0 or quantity != int(quantity):
             raise ValidationError(_('Indica un número entero de envases mayor que cero.'))
-        lines = self.env['sale.order.line'].with_context(_tint_operation=_TINT_OPERATION)
         formula.check_access('read')
         base.check_access('read')
         if (not formula.active or not formula.color_id.active or not formula.line_ids
@@ -175,7 +175,7 @@ class SaleOrder(models.Model):
         snapshot = {
             'name': '%s — %s — %s' % (formula.color_id.display_name, base.display_name, formula.size_id.display_name),
             'formula_id': formula.id, 'currency_id': self.currency_id.id,
-            'base_id': base.id, 'unit_price': self._tint_unit_price(formula, base),
+            'base_id': base.id, 'unit_price': self._tint_price_details(formula, base)['price'],
             'line_id': base.lines_product_id.id, 'scheme_id': base.scheme_id.id,
             'base_only': True, 'color_name': formula.color_id.name, 'color_code': formula.color_id.code,
             'size_name': formula.size_id.display_name,
@@ -190,7 +190,7 @@ class SaleOrder(models.Model):
             snapshot['doses'].append({'product_id': product.id, 'points': dose.points,
                                       'name': product.display_name, 'unit_price': self._tint_component_price(product, point)})
         sequence = max(self.order_line.mapped('sequence') or [0]) + 10
-        return lines.create({
+        return self.env['sale.order.line'].with_context(_tint_operation=_TINT_OPERATION).create({
             'order_id': self.id, 'sequence': sequence, 'product_id': base.id,
             'name': self._tint_base_description(snapshot), 'product_uom_qty': quantity,
             'product_uom_id': base.uom_id.id, 'price_unit': snapshot['unit_price'],
@@ -233,16 +233,13 @@ class SaleOrderLine(models.Model):
 
     def _tint_price_within_range(self):
         self.ensure_one()
+        minimum, maximum = self.presentation_price_min, self.presentation_price_max
         partner = self.order_id.partner_id.with_company(self.company_id)
-        if partner._get_partner_pricing_rule(self.product_id)['type'] == 'fixed_price':
+        if (not minimum and not maximum
+                or partner._get_partner_pricing_rule(self.product_id)['type'] == 'fixed_price'):
             return self.price_unit
-        minimum, maximum = self._presentation_price_limits()
-        price = self.price_unit
-        if minimum:
-            price = max(price, minimum)
-        if maximum:
-            price = min(price, maximum)
-        return price
+        price = max(self.price_unit, minimum) if minimum else self.price_unit
+        return min(price, maximum) if maximum else price
 
     def _is_regular_product_line(self):
         return not self._tint_recipe() and super()._is_regular_product_line()
@@ -317,11 +314,9 @@ class SaleOrderLine(models.Model):
         return super().create(vals_list)
 
     def write(self, vals):
-        controlled = {'product_id', 'product_uom_id', 'product_uom_qty', 'price_unit', 'discount', 'name',
-                      'tint_snapshot', 'tint_container_qty', 'order_id', 'display_type'}
         if self.env.context.get('_tint_operation') is not _TINT_OPERATION:
             if {'tint_snapshot', 'tint_container_qty'} & vals.keys() or (
-                    controlled & vals.keys() and self.filtered('tint_snapshot')):
+                    _TINT_CONTROLLED_FIELDS & vals.keys() and self.filtered('tint_snapshot')):
                 raise ValidationError(_('No se pueden modificar los envases ni los componentes de un entintado agregado.'))
         return super().write(vals)
 
