@@ -6,6 +6,8 @@ from odoo.exceptions import UserError, ValidationError
 from odoo.tests.common import TransactionCase, tagged
 from odoo.tools import mute_logger
 
+from ..utils.points import format_points
+
 
 @tagged('post_install', '-at_install')
 class TestTintCapacity(TransactionCase):
@@ -121,8 +123,8 @@ class TestTintCapacity(TransactionCase):
         white = self.base_types.search([('code', '=', 'W')], limit=1)
         bucket = self.sizes.search([('code', '=', 'Q')], limit=1)
         liter = self.sizes.search([('code', '=', 'L')], limit=1)
-        self.assertEqual(white.capacity_display_for(bucket), '9Y 24')
-        self.assertEqual(white.capacity_display_for(liter), '24 Pts.')
+        self.assertEqual(format_points(white.capacity_for(bucket)), '9Y 24')
+        self.assertEqual(format_points(white.capacity_for(liter)), '24 Pts.')
 
     def test_capacity_for_missing_combination_raises(self):
         """Falla explícitamente en lugar de devolver cero en silencio."""
