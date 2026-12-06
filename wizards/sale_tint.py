@@ -21,7 +21,6 @@ class SaleTintWizard(models.TransientModel):
     color_code = fields.Char(related='formula_id.color_id.code', string='Código del color')
     currency_id = fields.Many2one(related='order_id.currency_id')
     unit_price = fields.Monetary(string='Productos por envase', compute='_compute_price')
-    total_price = fields.Monetary(string='Productos seleccionados', compute='_compute_price')
     amount_untaxed = fields.Monetary(string='Subtotal', compute='_compute_price')
     amount_tax = fields.Monetary(string='Impuestos', compute='_compute_price')
     amount_total = fields.Monetary(string='Total del entintado', compute='_compute_price')
@@ -42,34 +41,26 @@ class SaleTintWizard(models.TransientModel):
         for wizard in self:
             bases = wizard._compatible_bases()
             stock = wizard._warehouse_availability(bases)
-            if stock and wizard.stock_filter == 'available':
-                bases = bases.filtered(lambda product: stock.get(product.id, 0) > 0)
-            elif stock and wizard.stock_filter == 'unavailable':
-                bases = bases.filtered(lambda product: stock.get(product.id, 0) <= 0)
+            if stock and wizard.stock_filter != 'all':
+                in_stock = wizard.stock_filter == 'available'
+                bases = bases.filtered(lambda product: (stock.get(product.id, 0) > 0) == in_stock)
             wizard.available_base_ids = bases
             wizard.base_choices_html = False
             if not bases:
                 continue
-            def money(amount):
-                return formatLang(wizard.env, amount, currency_obj=wizard.currency_id)
             rows = []
             for base in bases:
                 details = wizard.order_id._tint_price_details(wizard.formula_id, base)
-                rows.append(Markup('<tr><th scope="row">%s</th><td>%s</td><td>%s</td><td class="text-end">%s</td>'
-                                   '<td class="text-end">%s</td><td class="text-end">%s</td>'
-                                   '<td class="text-end">%s</td></tr>') % (
+                rows.append((
                     base.display_name, base.scheme_id.display_name or '—', base.lines_product_id.display_name or '—',
                     formatLang(wizard.env, stock[base.id], digits=2) if base.id in stock else '—',
-                    money(details['minimum']) if details['minimum'] else '—',
-                    money(details['maximum']) if details['maximum'] else '—',
-                    money(details['price']),
+                    wizard._money(details['minimum']) if details['minimum'] else '—',
+                    wizard._money(details['maximum']) if details['maximum'] else '—',
+                    wizard._money(details['price']),
                 ))
             headings = (_('Base'), _('Esquema'), _('Línea'), _('Disponible'), _('Mínimo'), _('Máximo'),
                         _('Precio por envase'))
-            wizard.base_choices_html = Markup(
-                '<div class="table-responsive"><table class="table table-sm align-middle mb-0">'
-                '<thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>'
-            ) % (Markup('').join(Markup('<th>%s</th>') % label for label in headings), Markup('').join(rows))
+            wizard.base_choices_html = self._html_table(headings, rows, numeric_from=3)
 
     @api.onchange('stock_filter', 'warehouse_id')
     def _onchange_stock_filter(self):
@@ -85,12 +76,34 @@ class SaleTintWizard(models.TransientModel):
         )
         return {product.id: product.free_qty for product in products}
 
+    def _money(self, amount):
+        return formatLang(self.env, amount, currency_obj=self.currency_id)
+
+    def _sale_taxes(self, product):
+        order = self.order_id
+        return order.fiscal_position_id.map_tax(product.taxes_id._filter_taxes_by_company(order.company_id))
+
+    @api.model
+    def _html_table(self, headings, rows, numeric_from):
+        """Render a compact table whose first cell is the row header; columns from
+        ``numeric_from`` on are right-aligned."""
+        def render(values, first, cell, numeric):
+            return Markup('<tr>%s</tr>') % Markup('').join(
+                (first if index == 0 else numeric if index >= numeric_from else cell) % value
+                for index, value in enumerate(values))
+        head = render(headings, Markup('<th>%s</th>'), Markup('<th>%s</th>'), Markup('<th class="text-end">%s</th>'))
+        body = Markup('').join(
+            render(values, Markup('<th scope="row">%s</th>'), Markup('<td>%s</td>'), Markup('<td class="text-end">%s</td>'))
+            for values in rows)
+        return Markup('<div class="table-responsive"><table class="table table-sm align-middle mb-0">'
+                      '<thead>%s</thead><tbody>%s</tbody></table></div>') % (head, body)
+
     @api.depends('formula_id', 'base_id', 'quantity', 'warehouse_id', 'order_id.partner_id',
                  'order_id.fiscal_position_id', 'order_id.currency_id')
     def _compute_price(self):
         point = self.env.ref('entintados_pdv.uom_tint_point')
         for wizard in self:
-            wizard.unit_price = wizard.total_price = 0
+            wizard.unit_price = 0
             wizard.amount_untaxed = wizard.amount_tax = wizard.amount_total = 0
             wizard.preview_html = False
             wizard.price_notice = False
@@ -103,48 +116,39 @@ class SaleTintWizard(models.TransientModel):
             quantity = max(wizard.quantity, 0)
             order = wizard.order_id
             details = order._tint_price_details(wizard.formula_id, wizard.base_id)
-            money = lambda value: formatLang(wizard.env, value, currency_obj=wizard.currency_id)
+            base_taxes = wizard._sale_taxes(wizard.base_id)
             for product, uom, per_container in items:
-                price = (details['base_price'] if product == wizard.base_id
-                         else order._tint_component_price(product, uom))
-                taxes = order.fiscal_position_id.map_tax(product.taxes_id._filter_taxes_by_company(order.company_id))
-                amounts = taxes.compute_all(price, wizard.currency_id, per_container * quantity,
+                is_base = product == wizard.base_id
+                price = details['base_price'] if is_base else order._tint_component_price(product, uom)
+                taxes = base_taxes if is_base else wizard._sale_taxes(product)
+                total_qty = per_container * quantity
+                amounts = taxes.compute_all(price, wizard.currency_id, total_qty,
                                             product=product, partner=order.partner_id)
-                available = (product.uom_id._compute_quantity(stock[product.id], uom, round=False)
-                             if product.id in stock else None)
-                rows.append(Markup('<tr><th scope="row">%s</th><td class="text-end">%s %s</td>'
-                                   '<td class="text-end">%s</td><td class="text-end">%s</td>'
-                                   '<td class="text-end">%s</td></tr>') % (
-                    product.display_name, formatLang(wizard.env, per_container * quantity, digits=4),
-                    uom.display_name, (formatLang(wizard.env, available, digits=4)
-                                       if available is not None else '—'),
-                    money(price), money(amounts['total_excluded'])))
-            unit = details['price']
-            base_taxes = order.fiscal_position_id.map_tax(wizard.base_id.taxes_id._filter_taxes_by_company(order.company_id))
-            charged = base_taxes.compute_all(unit, wizard.currency_id, quantity,
-                                            product=wizard.base_id, partner=order.partner_id)
-            wizard.unit_price = unit
-            wizard.total_price = unit * quantity
+                available = (formatLang(wizard.env, product.uom_id._compute_quantity(
+                    stock[product.id], uom, round=False), digits=4) if product.id in stock else '—')
+                rows.append((
+                    product.display_name, '%s %s' % (formatLang(wizard.env, total_qty, digits=4), uom.display_name),
+                    available, wizard._money(price), wizard._money(amounts['total_excluded']),
+                ))
+            charged = base_taxes.compute_all(details['price'], wizard.currency_id, quantity,
+                                             product=wizard.base_id, partner=order.partner_id)
+            wizard.unit_price = details['price']
             wizard.amount_untaxed = charged['total_excluded']
             wizard.amount_total = charged['total_included']
             wizard.amount_tax = charged['total_included'] - charged['total_excluded']
-            wizard.preview_html = Markup('<div class="table-responsive"><table class="table table-sm align-middle mb-0">'
-                '<thead><tr><th>Producto</th><th class="text-end">Cantidad total</th>'
-                '<th class="text-end">Disponible</th><th class="text-end">Precio unitario</th>'
-                '<th class="text-end">Subtotal de referencia</th></tr></thead>'
-                '<tbody>%s</tbody></table></div>') % Markup('').join(rows)
-            limits = []
-            if details['minimum']:
-                limits.append(_('Mínimo %(price)s', price=money(details['minimum'])))
-            if details['maximum']:
-                limits.append(_('Máximo %(price)s', price=money(details['maximum'])))
+            headings = (_('Producto'), _('Cantidad total'), _('Disponible'), _('Precio unitario'),
+                        _('Subtotal de referencia'))
+            wizard.preview_html = self._html_table(headings, rows, numeric_from=1)
             status = {
                 'min': _('Ajustado al mínimo'),
                 'max': _('Ajustado al máximo'),
                 'fixed': _('Precio fijo acordado para la base'),
             }.get(details['status'])
-            if status:
-                limits.insert(0, status)
+            limits = [status] if status else []
+            if details['minimum']:
+                limits.append(_('Mínimo %(price)s', price=wizard._money(details['minimum'])))
+            if details['maximum']:
+                limits.append(_('Máximo %(price)s', price=wizard._money(details['maximum'])))
             wizard.price_notice = ' · '.join(limits)
 
     @api.depends('formula_id')
