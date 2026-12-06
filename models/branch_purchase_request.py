@@ -91,16 +91,6 @@ class BranchPurchaseRequest(models.Model):
     _check_company_auto = True
     _order = 'id desc'
 
-    def init(self):
-        super().init()
-        self.env.cr.execute("""
-            UPDATE branch_purchase_request r
-               SET source_company_id = w.company_id
-              FROM stock_warehouse w
-             WHERE r.source_warehouse_id = w.id
-               AND r.source_company_id IS DISTINCT FROM w.company_id
-        """)
-
     name = fields.Char(string='Folio', required=True, readonly=True, copy=False, default='/')
     company_id = fields.Many2one('res.company', string='Sucursal solicitante', required=True,
                                 default=lambda self: self.env.company, tracking=True)

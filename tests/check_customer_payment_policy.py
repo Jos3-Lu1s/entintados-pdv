@@ -39,19 +39,12 @@ class CustomerPaymentPolicy(common.TransactionCase):
         customer.is_credit = False
         with self.assertRaises(ValidationError), self.cr.savepoint():
             order.action_confirm()
-        order.l10n_mx_edi_payment_policy = 'PUE'
-        self.cr.execute('UPDATE sale_order SET l10n_mx_edi_payment_policy = NULL, l10n_mx_edi_payment_method_id = NULL WHERE id = %s', [order.id])
-        order.invalidate_recordset()
-        self.env['sale.order']._setup_sale_payment_defaults()
-        self.assertTrue(order.l10n_mx_edi_payment_method_id)
-        self.assertEqual(order.l10n_mx_edi_payment_policy, 'PUE')
         from odoo.tools.convert import convert_file
         convert_file(self.env, 'entintados_pdv', 'views/sale_order_views.xml', {}, mode='update')
         self.assertIn('sale_customer_payment_policy',
                       self.env.ref('entintados_pdv.sale_order_payment_policy_required').arch_db)
 
-    def test_snapshot_is_private_and_existing_message_is_redacted(self):
-        from markupsafe import Markup
+    def test_snapshot_is_private(self):
         from odoo.addons.entintados_pdv.models.pos_sale_quotation import _QUOTATION_OPERATION
         customer = self.env['res.partner'].create({'name': 'Privacidad QA',
             'phone': '5551234567', 'is_customer': True})
@@ -63,16 +56,6 @@ class CustomerPaymentPolicy(common.TransactionCase):
         self.assertNotIn('PRIVATE-TEST-SNAPSHOT', bodies)
         self.assertNotIn('private-test-uuid', bodies)
         self.assertNotIn('pos_quotation_uuid', order._track_get_fields())
-        old = order._message_log(body=Markup('<p class="o_business_audit">Origen: Ventas</p>'
-            '<ul><li>Pos Quotation Snapshot: false → PRIVATE-OLD-SNAPSHOT</li><li>Estado: Cotización</li></ul>'))
-        tracking = self.env['mail.tracking.value'].create({
-            'mail_message_id': old.id,
-            'field_id': self.env['ir.model.fields']._get('sale.order', 'pos_quotation_uuid').id,
-            'new_value_char': 'PRIVATE-TRACKING'})
-        order._redact_private_chatter_details()
-        self.assertFalse(tracking.exists())
-        self.assertNotIn('PRIVATE-OLD-SNAPSHOT', old.body)
-        self.assertIn('Estado: Cotización', old.body)
 
     def test_defaults_required_and_credit(self):
         Partner = self.env['res.partner']

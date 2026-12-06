@@ -106,16 +106,3 @@ class SaleOrder(models.Model):
         self._check_sale_payment_policy()
         return super().action_confirm()
 
-    @api.model
-    def _setup_sale_payment_defaults(self):
-        cash = self.env.ref('l10n_mx_edi.payment_method_efectivo')
-        for order in self.search([('state', 'in', ['draft', 'sent'])]).filtered(
-                lambda record: record.country_code == 'MX'):
-            values = {}
-            if not order.l10n_mx_edi_payment_method_id:
-                values['l10n_mx_edi_payment_method_id'] = cash.id
-            if not order.l10n_mx_edi_payment_policy or (
-                    order.l10n_mx_edi_payment_policy == 'PPD' and not order.payment_credit_authorized):
-                values['l10n_mx_edi_payment_policy'] = 'PUE'
-            if values:
-                order.write(values)

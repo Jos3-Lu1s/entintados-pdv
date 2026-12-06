@@ -181,30 +181,6 @@ class VendorCreditGroup(models.Model):
         if self.reason_id:
             self.reason = self.reason_id.name
 
-    @api.model
-    def _migrate_reason_catalog(self):
-        """Preserve the free-text reasons of existing groups during upgrades."""
-        highest_number = 0
-        for group in self.search([]):
-            if group.name.startswith('NCD-') and group.name[4:].isdigit():
-                highest_number = max(highest_number, int(group.name[4:]))
-            if not group.reason_id and group.reason != _('Nota de crédito distribuida') and not group.line_ids.selected_reason_id:
-                name = group.reason or _('Otro')
-                reasons = self.env['vendor.credit.reason'].with_context(active_test=False)
-                reason = reasons.search([('name', '=', name), ('company_id', '=', group.company_id.id)], limit=1)
-                if not reason:
-                    reason = reasons.create({'name': name, 'company_id': group.company_id.id})
-                super(VendorCreditGroup, group).write({'reason_id': reason.id})
-            for line in group.line_ids.filtered(lambda item: not item.credit_id):
-                credit = group.credit_ids.filtered(lambda move: line.invoice_id in move.vendor_credit_source_ids)
-                if len(credit) == 1:
-                    super(VendorCreditGroupLine, line).write({'credit_id': credit.id})
-        # Older versions reset this sequence to 1 on each module update.
-        sequence = self.env.ref('entintados_pdv.seq_vendor_credit_group')
-        if (sequence.prefix == 'NCD-' and not sequence.suffix and not sequence.use_date_range
-                and sequence.number_next_actual <= highest_number):
-            sequence.number_next_actual = highest_number + sequence.number_increment
-
     @api.onchange('partner_id', 'company_id', 'currency_id')
     def _onchange_scope(self):
         self.line_ids = [Command.clear()]

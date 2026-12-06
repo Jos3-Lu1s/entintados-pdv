@@ -1,11 +1,10 @@
-from odoo.exceptions import ValidationError
 from odoo.tests.common import TransactionCase, tagged
 from odoo.tools.convert import convert_file
 from odoo.tools.safe_eval import safe_eval
 
 
 @tagged('post_install', '-at_install')
-class TestPosLegacyViewCleanup(TransactionCase):
+class TestPosOrderViews(TransactionCase):
     def test_single_split_invoice_opens_without_main_invoice(self):
         partner = self.env['res.partner'].create({'name': 'Factura dividida QA'})
         invoice = self.env['account.move'].create({'move_type': 'out_invoice', 'partner_id': partner.id})
@@ -49,20 +48,3 @@ class TestPosLegacyViewCleanup(TransactionCase):
         action = self.env.ref('entintados_pdv.pos_accounting_ticket_action_form')
         self.assertEqual(action.view_id, self.env.ref('entintados_pdv.pos_accounting_ticket_form'))
 
-    def test_upgrade_retires_stale_reference_view(self):
-        convert_file(self.env, 'entintados_pdv', 'views/pos_order_legacy_cleanup.xml', {}, mode='update')
-        view = self.env.ref('entintados_pdv.view_pos_order_form_previous_reference')
-        old_arch = '<xpath expr="//field[@name=\'pos_reference\']" position="after"><field name="previous_order_reference"/></xpath>'
-        # Reproduce a view persisted by an older version, whose field is now absent.
-        self.env.cr.execute("UPDATE ir_ui_view SET active = true, arch_db = jsonb_build_object('en_US', %s) WHERE id = %s",
-                            [old_arch, view.id])
-        view.invalidate_recordset()
-        self.env.registry.clear_cache()
-        with self.assertRaises(ValidationError), self.cr.savepoint():
-            view._check_xml()
-        convert_file(self.env, 'entintados_pdv', 'views/pos_order_legacy_cleanup.xml', {}, mode='update')
-        self.assertFalse(view.active)
-        self.assertNotIn('previous_order_reference', view.arch_db)
-        self.env.ref('point_of_sale.view_pos_pos_form')._check_xml()
-        convert_file(self.env, 'entintados_pdv', 'views/pos_order_legacy_cleanup.xml', {}, mode='update')
-        self.assertFalse(view.active)

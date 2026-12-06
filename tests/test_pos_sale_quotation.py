@@ -1,7 +1,6 @@
 import json
 from urllib.parse import parse_qs, urlsplit
 
-from markupsafe import Markup
 
 from odoo import Command
 from odoo.exceptions import AccessError, UserError
@@ -104,13 +103,6 @@ class TestPosSaleQuotation(TransactionCase):
         self.assertEqual(quote.order_line._tint_recipe()['doses'][0]['points'], 12)
         self.assertIn('Rojo caja QA', quote.order_line.name)
         self.assertFalse(any('"doses"' in str(message.body) for message in quote.message_ids))
-        old_message = quote._message_log(body=Markup(
-            '<p class="o_business_audit">Origen: Ventas</p><ul>'
-            '<li>Fórmula cotizada: — → {"base_id": 1, "doses": [{"points": 12}]}</li>'
-            '<li>Cantidad: — → 2</li></ul>'))
-        quote._redact_private_chatter_details()
-        self.assertNotIn('"doses"', old_message.body)
-        self.assertIn('Cantidad: — → 2', old_message.body)
         quote._recompute_pricing_rules()
         self.assertAlmostEqual(quote.amount_total, 403.2)
         self.assertFalse(ticket.picking_ids | quote.picking_ids)

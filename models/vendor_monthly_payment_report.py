@@ -26,13 +26,6 @@ class AccountPayment(models.Model):
             raise UserError(_('Este pago no es un anticipo a proveedor.'))
         return self.env['ir.actions.actions']._for_xml_id('entintados_pdv.action_supplier_prepayments')
 
-    # Compatibility with payment forms loaded before the module upgrade.
-    def action_enter_supplier_prepayment_transfer(self):
-        return self._action_open_supplier_prepayment()
-
-    def action_open_supplier_prepayment_bank(self):
-        return self._action_open_supplier_prepayment()
-
     def action_apply_supplier_prepayment_to_bill(self):
         self.ensure_one()
         self.check_access('write')

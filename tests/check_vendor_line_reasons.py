@@ -28,9 +28,6 @@ class LineReasons(TestVendorCreditSummary):
             self.assertEqual(line.credit_id.ref, reason.name)
             self.assertEqual(line.credit_id.invoice_line_ids.account_id, reason.account_id)
             self.assertEqual(line.invoice_id.amount_residual, 75)
-        snapshot = [(c.id, c.ref, c.amount_total, c.invoice_line_ids.account_id.id) for c in group.credit_ids]
-        group._migrate_reason_catalog()
-        self.assertEqual(snapshot, [(c.id, c.ref, c.amount_total, c.invoice_line_ids.account_id.id) for c in group.credit_ids])
 
     def test_legacy_fallback_and_editable_reason(self):
         group = self._group(self._invoice(payment_amount=None), amount=25)
