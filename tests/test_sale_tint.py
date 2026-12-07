@@ -280,6 +280,71 @@ class TestSaleTint(TransactionCase):
         self.assertEqual(line.price_origin, 'tint')
         self.assertEqual(line.price_unit, 224)
 
+    def _tint_pricelist(self, **rule_values):
+        pricelist = self.env['product.pricelist'].create({'name': 'Sucursal entintados ventas'})
+        rule_values.setdefault('compute_price', 'percentage')
+        rule = self.env['product.pricelist.item'].create({
+            'pricelist_id': pricelist.id, 'display_applied_on': '4_entintado', **rule_values,
+        })
+        return pricelist, rule
+
+    def _pricelist_order(self, pricelist):
+        return self.env['sale.order'].create({'partner_id': self.partner.id, 'pricelist_id': pricelist.id})
+
+    def test_tint_snapshot_keeps_pricelist_rule(self):
+        pricelist, rule = self._tint_pricelist(percent_price=10)
+        line = self._pricelist_order(pricelist)._apply_tint(self.formula, self.base, 2)
+
+        snapshot = line.tint_snapshot
+        self.assertAlmostEqual(line.price_unit, 201.6)
+        self.assertAlmostEqual(snapshot['unit_price'], 201.6)
+        self.assertEqual(snapshot['list_price'], 224)
+        self.assertEqual(snapshot['gallery_id'], self.formula.gallery_id.id)
+        self.assertEqual(snapshot['color_id'], self.color.id)
+        self.assertEqual(snapshot['pricelist_id'], pricelist.id)
+        self.assertEqual(snapshot['pricelist_rule_id'], rule.id)
+        self.assertFalse(snapshot['pricelist_fixed'])
+        self.assertEqual(snapshot['doses'][0]['unit_price'], 2)
+        self.assertEqual(line.price_origin, 'tint')
+        self.assertEqual(line.price_origin_label, 'Precio del entintado con tarifa «%s» — regla «%s»' % (
+            pricelist.name, rule.name))
+
+    def test_tint_rule_min_quantity_uses_containers(self):
+        pricelist, _rule = self._tint_pricelist(percent_price=10, min_quantity=2)
+        order = self._pricelist_order(pricelist)
+
+        self.assertEqual(order._apply_tint(self.formula, self.base, 1).price_unit, 224)
+        self.assertAlmostEqual(order._apply_tint(self.formula, self.base, 2).price_unit, 201.6)
+
+    def test_tint_price_frozen_when_pricelist_changes(self):
+        pricelist, rule = self._tint_pricelist(percent_price=10)
+        order = self._pricelist_order(pricelist)
+        line = order._apply_tint(self.formula, self.base, 1)
+
+        rule.percent_price = 50
+        order.pricelist_id = self._tint_pricelist(percent_price=30)[0]
+        order.action_update_prices()
+
+        self.assertAlmostEqual(line.price_unit, 201.6)
+        self.assertEqual(line.tint_snapshot['pricelist_id'], pricelist.id)
+
+    def test_range_adjustment_respects_fixed_pricelist_rule(self):
+        scheme = self.env['tint.schema'].create({'name': 'Esquema rango tarifa fija'})
+        line = self.env['lines.product'].create({'name': 'Línea rango tarifa fija', 'scheme': scheme.id})
+        self.base.product_tmpl_id.lines_product_id = line
+        self.env['lines.product.presentation'].create({
+            'line_id': line.id, 'presentation_id': self.size.id, 'price_min': 100, 'price_max': 150,
+        })
+        pricelist, _rule = self._tint_pricelist(compute_price='fixed', fixed_price=280)
+        order = self._pricelist_order(pricelist)
+        tinted = order._apply_tint(self.formula, self.base, 1)
+
+        self.assertEqual(tinted.price_unit, 280)
+        self.assertTrue(tinted.tint_snapshot['pricelist_fixed'])
+        self.assertFalse(order.has_tints_outside_range)
+        order.action_apply_tint_price_ranges()
+        self.assertEqual(tinted.price_unit, 280)
+
     def test_loose_colorants_and_forged_recipe_blocked(self):
         order = self._order()
         for values in ({'product_id': self.colorant.id},
@@ -329,6 +394,22 @@ class TestSaleTint(TransactionCase):
         wizard.record.action_apply()
         self.assertEqual(len(order.order_line), 1)
         self.assertEqual(order.amount_untaxed, 448)
+
+    def test_wizard_shows_pricelist_breakdown(self):
+        pricelist, rule = self._tint_pricelist(percent_price=10, min_quantity=2)
+        order = self._pricelist_order(pricelist)
+        with Form(self.env['sale.tint.wizard'].with_context(default_order_id=order.id)) as wizard:
+            wizard.color_id = self.color
+            self.assertEqual(wizard.unit_price, 224)
+            self.assertNotIn(rule.name, wizard.preview_html)
+            wizard.quantity = 2
+            self.assertAlmostEqual(wizard.unit_price, 201.6)
+            label = 'Tarifa «%s»: %s' % (pricelist.name, rule.name)
+            self.assertIn(label, wizard.price_notice)
+            self.assertIn(label, wizard.preview_html)
+            self.assertIn('Precio de lista (base más colorantes)', wizard.preview_html)
+        wizard.record.action_apply()
+        self.assertAlmostEqual(order.order_line.price_unit, 201.6)
 
     def test_button_tint_in_order_line_controls(self):
         from lxml import etree

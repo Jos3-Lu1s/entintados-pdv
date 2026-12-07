@@ -7,6 +7,7 @@ import { makeAwaitable } from "@point_of_sale/app/utils/make_awaitable_dialog";
 import { formatPoints } from "@entintados_pdv/app/utils/tint_points";
 import {
     computeTintedPriceDetails,
+    orderPricelist,
     formulaDoses,
 } from "@entintados_pdv/app/utils/tint_order";
 import { addTintedFromCard } from "@entintados_pdv/app/utils/tint_flow";
@@ -536,8 +537,10 @@ export class TintPanel extends Component {
 
     buildCard(formula, baseProduct) {
         const doses = formulaDoses(this.pos, formula);
-        const partner = this.pos.getOrder()?.getPartner();
-        const priceDetails = computeTintedPriceDetails(this.pos, baseProduct, formula, partner, doses);
+        const order = this.pos.getOrder();
+        const priceDetails = computeTintedPriceDetails(this.pos, baseProduct, formula, order?.getPartner(), doses, {
+            pricelist: orderPricelist(order),
+        });
         const template = baseProduct.product_tmpl_id || baseProduct;
         const defaultCode = baseProduct.default_code || template.default_code || "";
         return {
@@ -555,6 +558,7 @@ export class TintPanel extends Component {
             price: priceDetails.finalPrice,
             theoreticalPrice: priceDetails.theoreticalPrice,
             priceStatus: priceDetails.status,
+            pricelistLabel: priceDetails.pricelistLabel,
             range: priceDetails.range,
         };
     }

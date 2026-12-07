@@ -6,7 +6,7 @@ import { patch } from "@web/core/utils/patch";
 import { _t } from "@web/core/l10n/translation";
 import { resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
 import { findPricelistRule, pricelistOriginLabel } from "@entintados_pdv/app/utils/pricelist_rules";
-import { isTintColorant, isTintedBase } from "@entintados_pdv/app/utils/tint_order";
+import { isTintColorant, isTintedBase, TINT_PRICE_LABEL } from "@entintados_pdv/app/utils/tint_order";
 import {
     comboItemAgreementValues,
     comboItemPriceLabel,
@@ -17,7 +17,6 @@ import {
 } from "@entintados_pdv/app/utils/combo_rules";
 
 const MANUAL_PRICE_LABEL = "Modificado de forma manual";
-const TINT_PRICE_LABEL = "Precio del entintado: base más colorantes";
 
 function isAdvanceLine(order, line) {
     const nativeAdvanceProduct = order.config?.down_payment_product_id;
@@ -130,9 +129,11 @@ patch(PosOrder.prototype, {
         });
 
         if (isTintedBase(line)) {
-            // El precio lo calcula el flujo de entintado.
-            line.price_origin = "tint";
-            line.price_origin_label = TINT_PRICE_LABEL;
+            // El precio y su leyenda (con la tarifa, si la hubo) los fija el flujo de entintado.
+            if (line.price_origin !== "tint" || !line.price_origin_label) {
+                line.price_origin = "tint";
+                line.price_origin_label = TINT_PRICE_LABEL;
+            }
             this._refreshTintedBaseAgreement(line, agreement);
             return;
         }

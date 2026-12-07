@@ -213,10 +213,20 @@
                                             </div>
                                         </div>
                                     </div>
-                                    <div class="d-flex align-items-center justify-content-between px-1 py-1 border-top border-bottom small text-secondary-emphasis">
-                                        <span>Precio Teórico (Base + Tinte):</span>
+                                    <div t-if="isFixedAgreement" class="d-flex align-items-center justify-content-between px-1 py-1 border-top border-bottom small text-secondary-emphasis">
+                                        <span>Precio fijo acordado para la base más colorantes:</span>
                                         <strong class="text-dark"><t t-esc="formatCurrency(theoreticalPrice)"/></strong>
                                     </div>
+                                    <t t-else="">
+                                        <div class="d-flex align-items-center justify-content-between px-1 py-1 border-top border-bottom small text-secondary-emphasis">
+                                            <span>Precio de lista (base más colorantes):</span>
+                                            <strong class="text-dark"><t t-esc="formatCurrency(listPrice)"/></strong>
+                                        </div>
+                                        <div t-if="pricelistRow" class="d-flex align-items-center justify-content-between px-1 py-1 border-bottom small text-secondary-emphasis">
+                                            <span t-esc="pricelistRow.label"/>
+                                            <strong class="text-dark"><t t-esc="formatCurrency(pricelistRow.difference)"/></strong>
+                                        </div>
+                                    </t>
                                     <div t-if="baseCommercialClassification" class="px-1 pt-1 small text-secondary-emphasis">
                                         <t t-esc="baseCommercialClassification"/>
                                     </div>
@@ -236,6 +246,9 @@
                                             </span>
                                             <span t-elif="isAdjustedMax" class="badge bg-info-subtle text-info border text-xxs px-2 py-1">
                                                 <i class="fa fa-arrow-down me-1"/>Ajustado a máx
+                                            </span>
+                                            <span t-elif="isPricelistFixed" class="badge bg-secondary-subtle text-secondary-emphasis border text-xxs px-2 py-1">
+                                                <i class="fa fa-lock me-1"/>Precio fijo de la tarifa
                                             </span>
                                             <span t-elif="presentationRange and presentationRange.price_min" class="badge bg-success-subtle text-success border text-xxs px-2 py-1">
                                                 <i class="fa fa-check me-1"/>En rango

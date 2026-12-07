@@ -1,7 +1,12 @@
 /** @odoo-module **/
 
+import { roundPrecision } from "@web/core/utils/numbers";
+
 /** Regla «por Esquema»: se guarda como `3_global`, sin producto ni categoría. */
 export const SCHEME_APPLIED_ON = "3_esquema";
+
+/** Regla «Entintado»: solo fija el precio de entintados, nunca el de un producto. */
+export const TINT_APPLIED_ON = "4_entintado";
 
 /** Leyenda del precio cuando ninguna regla de la tarifa aplica. */
 export const LIST_PRICE_LABEL = "Precio de venta del producto";
@@ -16,6 +21,10 @@ function belongsTo(item, pricelist) {
 
 function isSchemeRule(item) {
     return item.display_applied_on === SCHEME_APPLIED_ON;
+}
+
+function isTintRule(item) {
+    return item.display_applied_on === TINT_APPLIED_ON;
 }
 
 /** `applied_on` de Ventas; la caja no lo carga, se deduce de la regla. */
@@ -139,7 +148,7 @@ export function findPricelistRule(pricelist, product, quantity = 1) {
     };
 
     const rules = [...new Set(candidateItems(pricelist, product, template, categoryIds))]
-        .filter((item) => belongsTo(item, pricelist))
+        .filter((item) => belongsTo(item, pricelist) && !isTintRule(item))
         .filter((item) => !item.min_quantity || item.min_quantity <= quantity)
         .filter(isCandidate)
         .sort(compareRules);
@@ -155,4 +164,166 @@ export function pricelistOriginLabel(pricelist, item) {
         return LIST_PRICE_LABEL;
     }
     return `Tarifa: ${pricelist?.name || ""} — ${item.name || ""}: ${item.price || ""}`;
+}
+
+/** Filtros de una regla «Entintado» y el dato del entintado con el que se comparan. */
+const TINT_FILTERS = [
+    ["esquema_id", ({ template }) => template.scheme_id],
+    ["linea_id", ({ template }) => template.lines_product_id],
+    ["tint_size_id", ({ template }) => template.tint_size_id],
+    ["tint_base_type_id", ({ template }) => template.tint_base_type_id],
+    ["tint_gallery_id", ({ galleryId }) => galleryId],
+];
+
+/** Filtros que apuntan a un entintado concreto: la variante base y el color de la fórmula. */
+const TINT_TARGETS = [
+    ["tint_base_product_id", ({ productId }) => productId],
+    ["tint_color_id", ({ colorId }) => colorId],
+];
+
+/**
+ * Prioridad de una regla, igual que `product.pricelist.item._tint_specificity`: base y color,
+ * solo base, solo color y, después, el número de filtros llenos de esquema a galería.
+ */
+function tintSpecificity(item) {
+    const hasBase = Boolean(recordId(item.tint_base_product_id));
+    const hasColor = Boolean(recordId(item.tint_color_id));
+    const target = hasBase && hasColor ? 3 : hasBase ? 2 : hasColor ? 1 : 0;
+    return [target, TINT_FILTERS.filter(([field]) => recordId(item[field])).length];
+}
+
+function compareTintSpecificity(a, b) {
+    const [targetA, countA] = tintSpecificity(a);
+    const [targetB, countB] = tintSpecificity(b);
+    return targetB - targetA || countB - countA;
+}
+
+/** Milisegundos de una fecha del PDV: luxon, `Date` o el texto UTC del servidor. */
+function toMillis(value) {
+    if (!value) {
+        return null;
+    }
+    if (typeof value.toMillis === "function") {
+        return value.toMillis();
+    }
+    if (value instanceof Date) {
+        return value.getTime();
+    }
+    return Date.parse(`${String(value).replace(" ", "T")}Z`);
+}
+
+function isActiveOn(item, date) {
+    const now = toMillis(date);
+    const start = toMillis(item.date_start);
+    const end = toMillis(item.date_end);
+    return (start === null || start <= now) && (end === null || end >= now);
+}
+
+/**
+ * Regla «Entintado» de la tarifa que aplica, igual que `product.pricelist._get_tint_rule`:
+ * vigente en `date`, con `min_quantity` contra los envases y los siete filtros (esquema,
+ * línea, presentación, tipo de base y variante de la base; galería y color de la fórmula).
+ * Con varias, gana la de mayor prioridad (`tintSpecificity`), después la de mayor
+ * `min_quantity` y después la más reciente.
+ *
+ * @param {Object} pricelist - `product.pricelist`
+ * @param {Object} params
+ * @param {Object} params.base - Producto base (`product.product` o `product.template`)
+ * @param {number|false} params.galleryId - Galería de la fórmula
+ * @param {number|false} params.colorId - Color de la fórmula
+ * @param {number} params.containers - Número de envases
+ * @param {*} params.date - Fecha de la venta
+ * @returns {Object|null}
+ */
+export function findTintPricelistRule(
+    pricelist,
+    { base, galleryId = false, colorId = false, containers = 1, date = new Date() } = {}
+) {
+    if (!pricelist || !base) {
+        return null;
+    }
+    // Un `product.template` no identifica la variante: el filtro de producto base no coincide.
+    const values = {
+        template: base.product_tmpl_id || base,
+        productId: base.product_tmpl_id ? base.id : false,
+        galleryId,
+        colorId,
+    };
+    const matches = (item) =>
+        [...TINT_FILTERS, ...TINT_TARGETS].every(([field, current]) => {
+            const wanted = recordId(item[field]);
+            return !wanted || wanted === recordId(current(values));
+        });
+    const rules = (pricelist.item_ids || [])
+        .filter((item) => belongsTo(item, pricelist) && isTintRule(item))
+        .filter((item) => !item.min_quantity || item.min_quantity <= containers)
+        .filter((item) => isActiveOn(item, date))
+        .filter(matches)
+        .sort(
+            (a, b) =>
+                compareTintSpecificity(a, b) ||
+                (b.min_quantity || 0) - (a.min_quantity || 0) ||
+                (b.id || 0) - (a.id || 0)
+        );
+    return rules[0] || null;
+}
+
+/**
+ * Precio de un entintado con una regla «Entintado», con la aritmética de
+ * `product.pricelist.item._compute_price`. La base de la regla es el precio de lista del
+ * entintado; con base «Otra tarifa», el precio del entintado en esa tarifa.
+ *
+ * @param {Object} rule - `product.pricelist.item` de tipo «Entintado»
+ * @param {number} listPrice - Base más colorantes a precio de lista
+ * @param {Object} params - Los mismos de `findTintPricelistRule`
+ * @returns {number}
+ */
+export function computeTintPricelistPrice(rule, listPrice, params = {}) {
+    if (rule.compute_price === "fixed") {
+        return rule.fixed_price;
+    }
+    let price = listPrice;
+    if (rule.base === "pricelist" && rule.base_pricelist_id) {
+        price = tintPricelistPrice(rule.base_pricelist_id, listPrice, params).price;
+    }
+    if (rule.compute_price === "percentage") {
+        return price - price * ((rule.percent_price || 0) / 100);
+    }
+    const priceLimit = price;
+    price -= price * ((rule.price_discount || 0) / 100);
+    if (rule.price_round) {
+        price = roundPrecision(price, rule.price_round);
+    }
+    if (rule.price_surcharge) {
+        price += rule.price_surcharge;
+    }
+    if (rule.price_min_margin) {
+        price = Math.max(price, priceLimit + rule.price_min_margin);
+    }
+    if (rule.price_max_margin) {
+        price = Math.min(price, priceLimit + rule.price_max_margin);
+    }
+    return price;
+}
+
+/**
+ * Precio de un entintado en la tarifa y la regla usada. Sin regla que aplique, o si la
+ * tarifa no está cargada en la caja, el entintado vale su precio de lista.
+ *
+ * @returns {{price: number, rule: Object|null}}
+ */
+export function tintPricelistPrice(pricelist, listPrice, params = {}) {
+    const rule = typeof pricelist === "object" ? findTintPricelistRule(pricelist, params) : null;
+    if (!rule) {
+        return { price: listPrice, rule: null };
+    }
+    return { price: computeTintPricelistPrice(rule, listPrice, params), rule };
+}
+
+/** Leyenda del origen del precio de un entintado con tarifa, igual que en Ventas. */
+export function tintPricelistLabel(pricelist, rule) {
+    if (!rule) {
+        return false;
+    }
+    return `Precio del entintado con tarifa «${pricelist?.name || ""}» — regla «${rule.name || ""}»`;
 }

@@ -48,6 +48,7 @@ export async function runTintFlow(
         baseTypeId: tmpl.tint_base_type_id.id,
         sizeId: tmpl.tint_size_id.id,
         initialColorId,
+        containers: qty,
     });
     if (!payload) {
         return undefined;

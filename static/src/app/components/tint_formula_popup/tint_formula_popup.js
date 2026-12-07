@@ -8,6 +8,7 @@ import {
     formulaDoses,
     resolvePresentationRange,
     computeTintedPriceDetails,
+    orderPricelist,
 } from "@entintados_pdv/app/utils/tint_order";
 import { TintCreateColorPopup } from "@entintados_pdv/app/components/tint_create_color_popup/tint_create_color_popup";
 
@@ -23,6 +24,7 @@ export class TintFormulaPopup extends Component {
         baseTypeId: { optional: true },
         sizeId: { optional: true },
         initialColorId: { optional: true },
+        containers: { type: Number, optional: true },
         getPayload: { type: Function, optional: true },
         close: Function,
     };
@@ -32,6 +34,7 @@ export class TintFormulaPopup extends Component {
         baseTypeId: false,
         sizeId: false,
         initialColorId: false,
+        containers: 1,
     };
 
     setup() {
@@ -268,9 +271,42 @@ export class TintFormulaPopup extends Component {
         if (!this.selectedFormula || !this.props.baseProduct) {
             return null;
         }
+        const order = this.pos.getOrder();
         return computeTintedPriceDetails(
-            this.pos, this.props.baseProduct, this.selectedFormula, this.pos.getOrder()?.getPartner()
+            this.pos,
+            this.props.baseProduct,
+            this.selectedFormula,
+            order?.getPartner(),
+            undefined,
+            { pricelist: orderPricelist(order), containers: this.props.containers }
         );
+    }
+
+    get listPrice() {
+        return this.tintedPriceDetails?.listPrice ?? this.basePrice + this.colorantsPrice;
+    }
+
+    get isFixedAgreement() {
+        return Boolean(this.tintedPriceDetails?.isFixedPrice);
+    }
+
+    /** Renglón de la regla de tarifa: «Tarifa «X»: <regla>» y su efecto sobre el precio de lista. */
+    get pricelistRow() {
+        const rule = this.tintedPriceDetails?.pricelistRule;
+        if (!rule) {
+            return null;
+        }
+        return {
+            label: _t("Tarifa «%(pricelist)s»: %(rule)s", {
+                pricelist: orderPricelist(this.pos.getOrder())?.name || "",
+                rule: rule.name || "",
+            }),
+            difference: this.tintedPriceDetails.theoreticalPrice - this.listPrice,
+        };
+    }
+
+    get isPricelistFixed() {
+        return this.priceStatus === "pricelist_fixed";
     }
 
     get basePrice() {

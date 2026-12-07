@@ -1,6 +1,7 @@
 
 import { _t } from "@web/core/l10n/translation";
 import { recordId, resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import { tintPricelistLabel, tintPricelistPrice } from "@entintados_pdv/app/utils/pricelist_rules";
 
 /**
  * Utilidades para transformar fórmulas y bases en líneas de orden enlazadas (padre e hijas de colorante).
@@ -8,6 +9,9 @@ import { recordId, resolveAgreement } from "@entintados_pdv/app/utils/agreement_
 
 // Colorantes ya advertidos por falta de precio en la sesión actual.
 const _warnedColorantsWithoutPrice = new Set();
+
+/** Leyenda del origen del precio de un entintado sin regla de tarifa. */
+export const TINT_PRICE_LABEL = "Precio del entintado: base más colorantes";
 
 const NO_RANGE = Object.freeze({ priceMin: 0, priceMax: 0, priceOsel: 0, hasRange: false });
 
@@ -79,20 +83,37 @@ export function resolvePresentationRange(pos, baseProduct) {
 
 
 /**
- * Calcula los detalles completos del precio entintado (teórico, acotado y estado de rango).
- * Si el cliente tiene un precio fijo acordado para la base, este sustituye el precio base
- * y se le suman los colorantes dispensados sin acotamiento forzado de rango.
+ * Calcula los detalles completos del precio entintado, igual que `sale.order._tint_price_details`.
+ *
+ * Un precio fijo acordado para la base gana: ese precio más los colorantes, sin tarifa ni rango.
+ * Si no, la regla «Entintado» de la tarifa se aplica al precio de lista (base más colorantes) y
+ * el resultado se ajusta al rango de la presentación, salvo que la regla sea de precio fijo.
  * `doses` permite reutilizar las dosis que el llamador ya calculó.
+ *
+ * @param {Object} options
+ * @param {Object|false} options.pricelist - Tarifa del pedido
+ * @param {number} options.containers - Envases, para la cantidad mínima de la regla
+ * @param {number|false} options.galleryId - Galería de la fórmula
+ * @param {number|false} options.colorId - Color de la fórmula
+ * @param {*} options.date - Fecha de la venta
  */
 export function computeTintedPriceDetails(
     pos,
     baseProduct,
     formula,
     partner = null,
-    doses = formulaDoses(pos, formula)
+    doses = formulaDoses(pos, formula),
+    {
+        pricelist = false,
+        containers = 1,
+        galleryId = recordId(formula?.gallery_id),
+        colorId = recordId(formula?.color_id),
+        date = new Date(),
+    } = {}
 ) {
-    let basePrice =
+    const listBasePrice =
         baseProduct?.lst_price ?? baseProduct?.product_tmpl_id?.list_price ?? 0;
+    let basePrice = listBasePrice;
 
     let isFixedPrice = false;
     if (partner) {
@@ -107,13 +128,27 @@ export function computeTintedPriceDetails(
         (acc, dose) => acc + dose.points * colorantPointPrice(dose.colorant),
         0
     );
-    const theoreticalPrice = basePrice + colorantsPrice;
+    const listPrice = listBasePrice + colorantsPrice;
     const range = resolvePresentationRange(pos, baseProduct);
 
-    let finalPrice = theoreticalPrice;
+    let theoreticalPrice = basePrice + colorantsPrice;
+    let pricelistRule = null;
     let status = "normal";
 
     if (!isFixedPrice) {
+        ({ price: theoreticalPrice, rule: pricelistRule } = tintPricelistPrice(pricelist, listPrice, {
+            base: baseProduct,
+            galleryId: galleryId || false,
+            colorId: colorId || false,
+            containers,
+            date,
+        }));
+    }
+    let finalPrice = theoreticalPrice;
+
+    if (pricelistRule?.compute_price === "fixed") {
+        status = "pricelist_fixed";
+    } else if (!isFixedPrice) {
         if (range.priceMin > 0 && theoreticalPrice < range.priceMin) {
             finalPrice = range.priceMin;
             status = "adjusted_min";
@@ -126,12 +161,20 @@ export function computeTintedPriceDetails(
     return {
         basePrice,
         colorantsPrice,
+        listPrice,
         theoreticalPrice,
         finalPrice,
         status,
         range,
         isFixedPrice,
+        pricelistRule,
+        pricelistLabel: tintPricelistLabel(pricelist, pricelistRule),
     };
+}
+
+/** Tarifa del pedido con la que se valúan los entintados. */
+export function orderPricelist(order) {
+    return order?.pricelist_id || false;
 }
 
 /** Calcula los litros a extraer según el porcentaje de extracción de la base. */
@@ -183,12 +226,13 @@ export async function addTintedBaseToOrder(
         false;
 
     const doses = formulaDoses(pos, formula);
-    const { finalPrice: finalUnitPrice } = computeTintedPriceDetails(
+    const { finalPrice: finalUnitPrice, pricelistLabel } = computeTintedPriceDetails(
         pos,
         baseProduct,
         formula,
         order.getPartner(),
-        doses
+        doses,
+        { pricelist: orderPricelist(order), containers: qty }
     );
 
     // Las líneas hijas representan el consumo físico de colorante para inventario a $0.00 comercial.
@@ -237,6 +281,8 @@ export async function addTintedBaseToOrder(
         parent.price_type = "manual";
         parent.manual_price = true;
         parent.setCustomerNote(buildCustomerNote({ color }));
+        parent.price_origin = "tint";
+        parent.price_origin_label = pricelistLabel || TINT_PRICE_LABEL;
         // Con la línea ya marcada como entintado, el acuerdo y el origen del precio los
         // aplica `_refreshTintedBaseAgreement`, igual que en cualquier otro cambio del pedido.
         order.refreshOrderPricing();

@@ -484,7 +484,7 @@ class SaleOrderLinePosQuotation(models.Model):
     @api.model
     def _load_pos_data_fields(self, config):
         return list(dict.fromkeys(super()._load_pos_data_fields(config) + [
-            'tint_snapshot', 'tint_display_name', 'promo_reward_id',
+            'tint_snapshot', 'tint_container_qty', 'tint_display_name', 'promo_reward_id',
             'linked_line_id', 'combo_item_id', 'product_no_variant_attribute_value_ids',
         ]))
 

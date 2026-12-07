@@ -81,45 +81,77 @@ class SaleOrder(models.Model):
             'context': {'default_order_id': self.id},
         }
 
-    def _tint_sale_price(self, product, price, uom=None):
-        """Company-currency price converted to the sale UoM/currency, with the fiscal-position mapping."""
+    def _tint_sale_price(self, product, price, uom=None, currency=None):
+        """Price in ``currency`` (company currency by default) converted to the sale UoM/currency,
+        with the fiscal-position mapping."""
         self.ensure_one()
         return product._get_tax_included_unit_price(
             self.company_id, self.currency_id, self.date_order.date(), 'sale',
             product_uom=uom or product.uom_id, product_price_unit=price,
-            product_currency=self.company_id.currency_id, fiscal_position=self.fiscal_position_id)
+            product_currency=currency or self.company_id.currency_id, fiscal_position=self.fiscal_position_id)
 
     def _tint_component_price(self, product, uom=None):
         product = product.with_company(self.company_id)
         return self._tint_sale_price(product, product.lst_price, uom)
 
-    def _tint_price_details(self, formula, base):
+    def _tint_price_details(self, formula, base, containers=1):
+        """Precio por envase de un entintado.
+
+        Un precio fijo de acuerdo para la base gana: ese precio más los colorantes, sin tarifa
+        ni rango. Si no, la regla «Entintado» de la tarifa se aplica al precio de lista (base
+        más colorantes) y el resultado se ajusta al rango de la presentación, salvo que la
+        regla sea de precio fijo.
+        """
         self.ensure_one()
         point = self.env.ref('entintados_pdv.uom_tint_point')
-        base = base.with_company(self.company_id)
-        agreement = self.partner_id.with_company(self.company_id)._get_partner_pricing_rule(base)
+        company = self.company_id
+        company_currency = company.currency_id
+        base = base.with_company(company)
+        agreement = self.partner_id.with_company(company)._get_partner_pricing_rule(base)
         fixed = agreement['type'] == 'fixed_price'
         base_price = agreement['price'] if fixed else base.lst_price
-        theoretical = base_price + sum(
+        colorants = sum(
             dose.colorant_id.uom_id._compute_price(
-                dose.colorant_id.with_company(self.company_id).lst_price, point) * dose.points
+                dose.colorant_id.with_company(company).lst_price, point) * dose.points
             for dose in formula.line_ids)
+        list_price = base.lst_price + colorants
         presentation = base.product_tmpl_id._get_line_presentation_range()
         minimum = presentation.price_min
         maximum = presentation.price_max
-        price = theoretical
-        status = 'fixed' if fixed else 'normal'
-        if not fixed:
-            if minimum and price < minimum:
-                price, status = minimum, 'min'
-            elif maximum and price > maximum:
-                price, status = maximum, 'max'
+        rule = self.env['product.pricelist.item']
+        currency = company_currency
+        if fixed:
+            price, status = base_price + colorants, 'fixed'
+        else:
+            price = list_price
+            if self.pricelist_id:
+                currency = self.pricelist_id.currency_id
+                price, rule = self.pricelist_id.with_company(company)._get_tint_price(
+                    base, formula, containers, list_price, self.date_order)
+            pricelist_price = price
+            status = 'normal'
+            if rule.compute_price == 'fixed':
+                status = 'pricelist_fixed'
+            else:
+                def to_currency(amount):
+                    return company_currency._convert(amount, currency, company, self.date_order, round=False)
+                if minimum and price < to_currency(minimum):
+                    price, status = to_currency(minimum), 'min'
+                elif maximum and price > to_currency(maximum):
+                    price, status = to_currency(maximum), 'max'
         return {
-            'price': self._tint_sale_price(base, price),
+            'price': self._tint_sale_price(base, price, currency=currency),
             'base_price': self._tint_sale_price(base, base_price),
+            'list_price': self._tint_sale_price(base, list_price),
+            'pricelist_price': (self._tint_sale_price(base, pricelist_price, currency=currency)
+                                if not fixed else 0),
             'minimum': self._tint_sale_price(base, minimum) if minimum else 0,
             'maximum': self._tint_sale_price(base, maximum) if maximum else 0,
             'status': status,
+            'pricelist_rule_id': rule.id,
+            'pricelist_label': _(
+                'Precio del entintado con tarifa «%(pricelist)s» — regla «%(rule)s»',
+                pricelist=self.pricelist_id.name, rule=rule.name) if rule else False,
         }
 
     def _tint_base_description(self, snapshot):
@@ -172,10 +204,15 @@ class SaleOrder(models.Model):
                 or (base.company_id and base.company_id != self.company_id)):
             raise ValidationError(_('Selecciona una fórmula vigente y una base compatible con su tipo y presentación.'))
         point = self.env.ref('entintados_pdv.uom_tint_point')
+        details = self._tint_price_details(formula, base, quantity)
         snapshot = {
             'name': '%s — %s — %s' % (formula.color_id.display_name, base.display_name, formula.size_id.display_name),
             'formula_id': formula.id, 'currency_id': self.currency_id.id,
-            'base_id': base.id, 'unit_price': self._tint_price_details(formula, base)['price'],
+            'base_id': base.id, 'unit_price': details['price'], 'list_price': details['list_price'],
+            'gallery_id': formula.gallery_id.id, 'color_id': formula.color_id.id,
+            'pricelist_id': self.pricelist_id.id,
+            'pricelist_rule_id': details['pricelist_rule_id'], 'pricelist_label': details['pricelist_label'],
+            'pricelist_fixed': details['status'] == 'pricelist_fixed',
             'line_id': base.lines_product_id.id, 'scheme_id': base.scheme_id.id,
             'base_only': True, 'color_name': formula.color_id.name, 'color_code': formula.color_id.code,
             'size_name': formula.size_id.display_name,
@@ -235,7 +272,7 @@ class SaleOrderLine(models.Model):
         self.ensure_one()
         minimum, maximum = self.presentation_price_min, self.presentation_price_max
         partner = self.order_id.partner_id.with_company(self.company_id)
-        if (not minimum and not maximum
+        if (not minimum and not maximum or self._tint_recipe().get('pricelist_fixed')
                 or partner._get_partner_pricing_rule(self.product_id)['type'] == 'fixed_price'):
             return self.price_unit
         price = max(self.price_unit, minimum) if minimum else self.price_unit
@@ -293,7 +330,8 @@ class SaleOrderLine(models.Model):
             line.price_unit = line._tint_recipe()['unit_price']
             line.technical_price_unit = line.price_unit
             line.price_origin = 'tint'
-            line.price_origin_label = _('Precio del entintado: base más colorantes')
+            line.price_origin_label = (line._tint_recipe().get('pricelist_label')
+                                       or _('Precio del entintado: base más colorantes'))
             line.combo_price_snapshot = False
             line.combo_package_price = 0
 

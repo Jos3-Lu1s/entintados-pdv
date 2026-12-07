@@ -19,7 +19,12 @@ import {
     snapshotDoses,
     tintColorantChildValues,
 } from "@entintados_pdv/app/utils/sale_order_import";
-import { computeTintedPriceDetails, isTintedBase } from "@entintados_pdv/app/utils/tint_order";
+import {
+    computeTintedPriceDetails,
+    isTintedBase,
+    orderPricelist,
+    TINT_PRICE_LABEL,
+} from "@entintados_pdv/app/utils/tint_order";
 import { printableQuotations, quotationDraftSignature } from "@entintados_pdv/app/utils/quotation_print";
 
 patch(ProductScreen.prototype, {
@@ -248,10 +253,18 @@ patch(PosStore.prototype, {
             Object.assign(line, { price_type: "manual" });
             return false;
         }
-        const { finalPrice } = computeTintedPriceDetails(this, line.product_id, null, order.getPartner(), doses);
+        const saleLine = line.sale_order_line_id;
+        const { finalPrice, pricelistLabel } = computeTintedPriceDetails(
+            this, line.product_id, null, order.getPartner(), doses, {
+                pricelist: orderPricelist(order),
+                containers: saleLine?.tint_container_qty || line.getQuantity?.() || line.qty || 1,
+                galleryId: saleLine?.tint_snapshot?.gallery_id || false,
+                colorId: saleLine?.tint_snapshot?.color_id || false,
+            });
         Object.assign(line, currentRulesResetValues(), { price_type: "manual" });
         order._writeLinePrice(line, finalPrice);
         line.price_origin = "tint";
+        line.price_origin_label = pricelistLabel || TINT_PRICE_LABEL;
         return true;
     },
 
