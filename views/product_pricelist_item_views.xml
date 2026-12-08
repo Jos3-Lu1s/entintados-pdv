@@ -7,62 +7,27 @@
         <field name="arch" type="xml">
             <xpath expr="//field[@name='categ_id']" position="after">
                 <field name="esquema_id"
-                    invisible="display_applied_on not in ('3_esquema', '4_entintado')"
+                    invisible="display_applied_on != '3_esquema'"
                     required="display_applied_on == '3_esquema'"
-                    options="{'no_create': True}"
-                    placeholder="Todos"/>
+                    options="{'no_create': True}"/>
                 <field name="linea_id"
-                    domain="[('scheme', '=', esquema_id)] if esquema_id else []"
-                    context="{'lines_product_short_name': bool(esquema_id)}"
+                    domain="[('scheme', '=', esquema_id)]"
+                    context="{'lines_product_short_name': True}"
                     options="{'no_create': True}"
-                    invisible="not esquema_id and display_applied_on != '4_entintado'"
+                    invisible="display_applied_on != '3_esquema' or not esquema_id"
                     placeholder="Todas"/>
-                <field name="tint_size_id"
-                    invisible="display_applied_on != '4_entintado'"
-                    options="{'no_create': True}"
-                    placeholder="Todas"/>
-                <field name="tint_base_type_id"
-                    invisible="display_applied_on != '4_entintado'"
-                    options="{'no_create': True}"
-                    placeholder="Todos"/>
-                <field name="tint_gallery_id"
-                    invisible="display_applied_on != '4_entintado'"
-                    options="{'no_create': True}"
-                    placeholder="Todas"/>
+                <field name="tint_base_product_type_id" invisible="1"/>
                 <field name="tint_base_product_id"
                     invisible="display_applied_on != '4_entintado'"
-                    domain="[('tint_role', '=', 'base')]
-                        + ([('scheme_id', '=', esquema_id)] if esquema_id else [])
-                        + ([('lines_product_id', '=', linea_id)] if linea_id else [])
-                        + ([('tint_size_id', '=', tint_size_id)] if tint_size_id else [])
-                        + ([('tint_base_type_id', '=', tint_base_type_id)] if tint_base_type_id else [])"
+                    domain="[('tint_role', '=', 'base')]"
                     options="{'no_create': True}"
                     placeholder="Todos"/>
                 <field name="tint_color_id"
                     invisible="display_applied_on != '4_entintado'"
                     domain="[('has_formula', '=', True)]
-                        + ([('gallery_id', '=', tint_gallery_id)] if tint_gallery_id else [])
-                        + ([('base_type_ids', '=', tint_base_type_id)] if tint_base_type_id else [])"
+                        + ([('base_type_ids', 'in', tint_base_product_type_id)] if tint_base_product_type_id else [])"
                     options="{'no_create': True}"
                     placeholder="Todos"/>
-            </xpath>
-        </field>
-    </record>
-
-    <record id="view_pricelist_form_inherit_tint_rules" model="ir.ui.view">
-        <field name="name">product.pricelist.form.inherit.tint.rules</field>
-        <field name="model">product.pricelist</field>
-        <field name="inherit_id" ref="product.product_pricelist_view"/>
-        <field name="arch" type="xml">
-            <xpath expr="//field[@name='item_ids']/list/field[@name='name']" position="after">
-                <field name="display_applied_on" column_invisible="True"/>
-                <field name="esquema_id" optional="hide"/>
-                <field name="linea_id" optional="hide"/>
-                <field name="tint_size_id" optional="hide"/>
-                <field name="tint_base_type_id" optional="hide"/>
-                <field name="tint_gallery_id" optional="hide"/>
-                <field name="tint_base_product_id" optional="hide"/>
-                <field name="tint_color_id" optional="hide"/>
             </xpath>
         </field>
     </record>

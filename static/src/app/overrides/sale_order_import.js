@@ -261,7 +261,6 @@ patch(PosStore.prototype, {
             this, line.product_id, null, order.getPartner(), doses, {
                 pricelist: orderPricelist(order),
                 containers: saleLine?.tint_container_qty || line.getQuantity?.() || line.qty || 1,
-                galleryId: saleLine?.tint_snapshot?.gallery_id || false,
                 colorId: saleLine?.tint_snapshot?.color_id || false,
             });
         Object.assign(line, currentRulesResetValues(), { price_type: "manual" });

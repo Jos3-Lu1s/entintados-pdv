@@ -166,38 +166,6 @@ export function pricelistOriginLabel(pricelist, item) {
     return `Tarifa: ${pricelist?.name || ""} — ${item.name || ""}: ${item.price || ""}`;
 }
 
-/** Filtros de una regla «Entintado» y el dato del entintado con el que se comparan. */
-const TINT_FILTERS = [
-    ["esquema_id", ({ template }) => template.scheme_id],
-    ["linea_id", ({ template }) => template.lines_product_id],
-    ["tint_size_id", ({ template }) => template.tint_size_id],
-    ["tint_base_type_id", ({ template }) => template.tint_base_type_id],
-    ["tint_gallery_id", ({ galleryId }) => galleryId],
-];
-
-/** Filtros que apuntan a un entintado concreto: la variante base y el color de la fórmula. */
-const TINT_TARGETS = [
-    ["tint_base_product_id", ({ productId }) => productId],
-    ["tint_color_id", ({ colorId }) => colorId],
-];
-
-/**
- * Prioridad de una regla, igual que `product.pricelist.item._tint_specificity`: base y color,
- * solo base, solo color y, después, el número de filtros llenos de esquema a galería.
- */
-function tintSpecificity(item) {
-    const hasBase = Boolean(recordId(item.tint_base_product_id));
-    const hasColor = Boolean(recordId(item.tint_color_id));
-    const target = hasBase && hasColor ? 3 : hasBase ? 2 : hasColor ? 1 : 0;
-    return [target, TINT_FILTERS.filter(([field]) => recordId(item[field])).length];
-}
-
-function compareTintSpecificity(a, b) {
-    const [targetA, countA] = tintSpecificity(a);
-    const [targetB, countB] = tintSpecificity(b);
-    return targetB - targetA || countB - countA;
-}
-
 /** Milisegundos de una fecha del PDV: luxon, `Date` o el texto UTC del servidor. */
 function toMillis(value) {
     if (!value) {
@@ -220,16 +188,24 @@ function isActiveOn(item, date) {
 }
 
 /**
+ * Prioridad de una regla, igual que `product.pricelist.item._tint_specificity`: base y color,
+ * solo base, solo color y, al final, la regla para todo entintado.
+ */
+function tintSpecificity(item) {
+    const hasBase = Boolean(recordId(item.tint_base_product_id));
+    const hasColor = Boolean(recordId(item.tint_color_id));
+    return hasBase && hasColor ? 3 : hasBase ? 2 : hasColor ? 1 : 0;
+}
+
+/**
  * Regla «Entintado» de la tarifa que aplica, igual que `product.pricelist._get_tint_rule`:
- * vigente en `date`, con `min_quantity` contra los envases y los siete filtros (esquema,
- * línea, presentación, tipo de base y variante de la base; galería y color de la fórmula).
- * Con varias, gana la de mayor prioridad (`tintSpecificity`), después la de mayor
- * `min_quantity` y después la más reciente.
+ * vigente en `date`, con `min_quantity` contra los envases y cuyo producto base y color, si
+ * los tiene, son la variante `base` y el color de la fórmula. Con varias, gana la más
+ * específica (`tintSpecificity`), después la de mayor `min_quantity` y después la más reciente.
  *
  * @param {Object} pricelist - `product.pricelist`
  * @param {Object} params
- * @param {Object} params.base - Producto base (`product.product` o `product.template`)
- * @param {number|false} params.galleryId - Galería de la fórmula
+ * @param {Object} params.base - Producto base (`product.product`)
  * @param {number|false} params.colorId - Color de la fórmula
  * @param {number} params.containers - Número de envases
  * @param {*} params.date - Fecha de la venta
@@ -237,23 +213,19 @@ function isActiveOn(item, date) {
  */
 export function findTintPricelistRule(
     pricelist,
-    { base, galleryId = false, colorId = false, containers = 1, date = new Date() } = {}
+    { base, colorId = false, containers = 1, date = new Date() } = {}
 ) {
     if (!pricelist || !base) {
         return null;
     }
-    // Un `product.template` no identifica la variante: el filtro de producto base no coincide.
-    const values = {
-        template: base.product_tmpl_id || base,
-        productId: base.product_tmpl_id ? base.id : false,
-        galleryId,
-        colorId,
+    // Un `product.template` no identifica la variante de la base: una regla con base no coincide.
+    const baseId = base.product_tmpl_id ? base.id : false;
+    const color = recordId(colorId);
+    const matches = (item) => {
+        const ruleBase = recordId(item.tint_base_product_id);
+        const ruleColor = recordId(item.tint_color_id);
+        return (!ruleBase || ruleBase === baseId) && (!ruleColor || ruleColor === color);
     };
-    const matches = (item) =>
-        [...TINT_FILTERS, ...TINT_TARGETS].every(([field, current]) => {
-            const wanted = recordId(item[field]);
-            return !wanted || wanted === recordId(current(values));
-        });
     const rules = (pricelist.item_ids || [])
         .filter((item) => belongsTo(item, pricelist) && isTintRule(item))
         .filter((item) => !item.min_quantity || item.min_quantity <= containers)
@@ -261,7 +233,7 @@ export function findTintPricelistRule(
         .filter(matches)
         .sort(
             (a, b) =>
-                compareTintSpecificity(a, b) ||
+                tintSpecificity(b) - tintSpecificity(a) ||
                 (b.min_quantity || 0) - (a.min_quantity || 0) ||
                 (b.id || 0) - (a.id || 0)
         );

@@ -329,6 +329,8 @@ class TestSaleTint(TransactionCase):
     def _tint_pricelist(self, **rule_values):
         pricelist = self.env['product.pricelist'].create({'name': 'Sucursal entintados ventas'})
         rule_values.setdefault('compute_price', 'percentage')
+        rule_values.setdefault('tint_base_product_id', self.base.id)
+        rule_values.setdefault('tint_color_id', self.color.id)
         rule = self.env['product.pricelist.item'].create({
             'pricelist_id': pricelist.id, 'display_applied_on': '4_entintado', **rule_values,
         })
@@ -367,8 +369,7 @@ class TestSaleTint(TransactionCase):
     # --- Recálculo con la tarifa y el cliente del pedido ------------------
 
     def _half_price_pricelist(self):
-        return self._tint_pricelist(
-            percent_price=50, tint_base_product_id=self.base.id, tint_color_id=self.color.id)
+        return self._tint_pricelist(percent_price=50)
 
     def test_pricelist_change_follows_new_pricelist(self):
         order = self._order()
@@ -457,7 +458,7 @@ class TestSaleTint(TransactionCase):
             self._rule_chain(line, half, half_rule, 112), self._money(line, 150)))
 
         fixed, fixed_rule = self._tint_pricelist(
-            compute_price='fixed', fixed_price=100, tint_base_product_id=self.base.id)
+            compute_price='fixed', fixed_price=100)
         order.pricelist_id = fixed
         self.assertEqual(line.price_unit, 100)
         self.assertTrue(line.tint_snapshot['pricelist_fixed'])
@@ -529,6 +530,7 @@ class TestSaleTint(TransactionCase):
 
         self.env['product.pricelist.item'].create({
             'pricelist_id': order.pricelist_id.id, 'display_applied_on': '4_entintado',
+            'tint_base_product_id': self.base.id, 'tint_color_id': self.color.id,
             'compute_price': 'percentage', 'percent_price': 50,
         })
         order._recompute_prices()

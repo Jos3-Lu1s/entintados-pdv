@@ -10,8 +10,8 @@ import {
 } from "@entintados_pdv/app/utils/tint_order";
 
 // Mismos datos que `TestTintPricelistPrice.test_same_price_as_pos` en Python: base 200,
-// colorantes 25 puntos a 2 y 20 puntos a 1.5 (lista 280), regla -10 % por línea y
-// presentación, rango 150-260. Ventas y caja cobran 252.
+// colorantes 25 puntos a 2 y 20 puntos a 1.5 (lista 280), regla -10 % de la base y el
+// color, rango 150-260. Ventas y caja cobran 252.
 
 const line = { id: 1, name: "Vinílica" };
 const gallon = { id: 2, name: "Galón" };
@@ -47,17 +47,22 @@ function tintedLine(extra = {}) {
 
 function pricelist(items) {
     const record = { id: 7, name: "Sucursal" };
-    record.item_ids = items.map((item) => ({ pricelist_id: record, display_applied_on: "4_entintado", ...item }));
+    record.item_ids = items.map((item) => ({
+        pricelist_id: record,
+        display_applied_on: "4_entintado",
+        tint_base_product_id: base,
+        tint_color_id: { id: 60 },
+        ...item,
+    }));
     return record;
 }
 
 describe("entintados_pdv: precio del entintado en la caja", () => {
     test("mismo precio que Ventas con la regla de la tarifa", () => {
         const list = pricelist([
-            { id: 1, name: "Entintado: Vinílica · Galón", compute_price: "percentage", percent_price: 10,
-              linea_id: line, tint_size_id: gallon },
+            { id: 1, name: "Entintado: base + Azul", compute_price: "percentage", percent_price: 10 },
         ]);
-        const details = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: list });
+        const details = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: list, colorId: 60 });
         expect(details.listPrice).toBe(280);
         expect(details.finalPrice).toBe(252);
         expect(details.status).toBe("normal");
@@ -65,10 +70,9 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
 
     test("la regla de base y color toma el color de la fórmula", () => {
         const list = pricelist([
-            { id: 1, name: "Entintado: Vinílica · Galón", compute_price: "percentage", percent_price: 10,
-              linea_id: line, tint_size_id: gallon },
-            { id: 2, name: "Entintado: base + Azul", compute_price: "percentage", percent_price: 20,
-              tint_base_product_id: base, tint_color_id: { id: 60 } },
+            { id: 1, name: "Entintado: base + Rojo", compute_price: "percentage", percent_price: 10,
+              tint_color_id: { id: 61 } },
+            { id: 2, name: "Entintado: base + Azul", compute_price: "percentage", percent_price: 20 },
         ]);
         const formula = { id: 70, gallery_id: { id: 30 }, color_id: { id: 60 } };
         const blue = computeTintedPriceDetails(pos, base, formula, null, doses, { pricelist: list });
@@ -79,6 +83,31 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
             pricelist: list,
         });
         expect(red.pricelistRule.id).toBe(1);
+
+        const green = computeTintedPriceDetails(pos, base, { ...formula, color_id: { id: 62 } }, null, doses, {
+            pricelist: list,
+        });
+        expect(green.pricelistRule).toBe(null);
+        expect(green.finalPrice).toBe(260);
+
+        // Una regla para todo entintado cubre el color sin regla propia.
+        const withGeneral = pricelist([
+            ...list.item_ids,
+            { id: 3, name: "Entintado: Todos", compute_price: "percentage", percent_price: 5,
+              tint_base_product_id: false, tint_color_id: false },
+        ]);
+        const greenGeneral = computeTintedPriceDetails(pos, base, { ...formula, color_id: { id: 62 } }, null, doses, {
+            pricelist: withGeneral,
+        });
+        expect(greenGeneral.pricelistRule.id).toBe(3);
+        expect(greenGeneral.finalPrice).toBe(260);
+        expect(computeTintedPriceDetails(pos, base, formula, null, doses, { pricelist: withGeneral }).pricelistRule.id)
+            .toBe(2);
+
+        // La regla es de la variante base: otra base con el mismo color no la toma.
+        const otherBase = { ...base, id: 6 };
+        expect(computeTintedPriceDetails(pos, otherBase, formula, null, doses, { pricelist: list }).pricelistRule)
+            .toBe(null);
 
         // «Liquidar» en caja no tiene la fórmula: el color llega del snapshot.
         const settled = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: list, colorId: 60 });
@@ -97,12 +126,10 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
             ],
         };
         const half = pricelist([
-            { id: 1, name: "Entintado: base + Azul", compute_price: "percentage", percent_price: 50,
-              tint_base_product_id: base, tint_color_id: blue },
+            { id: 1, name: "Entintado: base + Azul", compute_price: "percentage", percent_price: 50 },
         ]);
         const tenOff = pricelist([
-            { id: 2, name: "Entintado: Vinílica · Galón", compute_price: "percentage", percent_price: 10,
-              linea_id: line, tint_size_id: gallon },
+            { id: 2, name: "Entintado: base + Azul", compute_price: "percentage", percent_price: 10 },
         ]);
 
         expect(repriceTintedBase(pos, { pricelist_id: half }, tinted).finalPrice).toBe(150);
@@ -162,17 +189,16 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
 
     test("origen con regla de la tarifa: el doble cálculo", () => {
         const list = pricelist([
-            { id: 1, name: "Entintado: Vinílica · Galón", compute_price: "percentage", percent_price: 10,
-              linea_id: line, tint_size_id: gallon },
+            { id: 1, name: "Entintado: base + Azul", compute_price: "percentage", percent_price: 10 },
         ]);
-        const details = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: list });
+        const details = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: list, colorId: 60 });
         expect(tintPriceOrigin(details, { formatMoney: money, pricelist: list })).toEqual({
             key: "tint_pricelist",
-            label: `${LIST_CHAIN} → Tarifa «Sucursal», regla «Entintado: Vinílica · Galón»: $ 252.00`,
+            label: `${LIST_CHAIN} → Tarifa «Sucursal», regla «Entintado: base + Azul»: $ 252.00`,
         });
 
         const half = pricelist([{ id: 2, name: "Mitad", compute_price: "percentage", percent_price: 50 }]);
-        const adjusted = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: half });
+        const adjusted = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: half, colorId: 60 });
         expect(tintPriceOrigin(adjusted, { formatMoney: money, pricelist: half }).label).toBe(
             `${LIST_CHAIN} → Tarifa «Sucursal», regla «Mitad»: $ 140.00 → Ajustado al mínimo de la presentación: $ 150.00`
         );
@@ -180,7 +206,7 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
 
     test("origen con regla de precio fijo: sin ajuste al rango", () => {
         const list = pricelist([{ id: 1, name: "Fijo", compute_price: "fixed", fixed_price: 300 }]);
-        const details = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: list });
+        const details = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: list, colorId: 60 });
         expect(tintPriceOrigin(details, { formatMoney: money, pricelist: list })).toEqual({
             key: "tint_pricelist",
             label: `${LIST_CHAIN} → Tarifa «Sucursal», regla «Fijo» (precio fijo): $ 300.00`,
@@ -200,8 +226,7 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
 
     test("los colorantes copian el origen de su base", () => {
         const list = pricelist([
-            { id: 1, name: "Entintado: Vinílica · Galón", compute_price: "percentage", percent_price: 10,
-              linea_id: line, tint_size_id: gallon },
+            { id: 1, name: "Entintado: base + Azul", compute_price: "percentage", percent_price: 10 },
         ]);
         const tinted = tintedLine();
         const order = { pricelist_id: list };
@@ -241,16 +266,18 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
         // sin espacios.
         const list = { id: 7, name: "Sucursal tarifa entintado" };
         list.item_ids = [{
-            id: 1, pricelist_id: list, display_applied_on: "4_entintado", name: "Entintado: Vinílica tarifa · Galón",
-            compute_price: "percentage", percent_price: 10, linea_id: line, tint_size_id: gallon,
+            id: 1, pricelist_id: list, display_applied_on: "4_entintado",
+            name: "Entintado: [TINT-PL-BASE] Base Deep Galón tarifa + [AZ-PL] Azul tarifa",
+            tint_base_product_id: base, tint_color_id: { id: 60 },
+            compute_price: "percentage", percent_price: 10,
         }];
-        const details = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: list });
+        const details = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: list, colorId: 60 });
         const origin = tintPriceOrigin(details, { formatMoney: (amount) => `$\u00a0${amount.toFixed(2)}`, pricelist: list });
         expect(details.finalPrice).toBe(252);
         expect(origin.key).toBe("tint_pricelist");
         expect(withoutSpaces(origin.label)).toBe(withoutSpaces(
             "Base $ 200.00 + colorantes $ 80.00 = $ 280.00 → Tarifa «Sucursal tarifa entintado», " +
-            "regla «Entintado: Vinílica tarifa · Galón»: $ 252.00"
+            "regla «Entintado: [TINT-PL-BASE] Base Deep Galón tarifa + [AZ-PL] Azul tarifa»: $ 252.00"
         ));
     });
 
@@ -259,8 +286,7 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
         const color = { id: 60, gallery_id: { id: 30 } };
         const otherColor = { id: 61, gallery_id: { id: 30 } };
         const tenPercent = () => pricelist([
-            { id: 1, name: "Entintado: Vinílica · Galón", compute_price: "percentage", percent_price: 10,
-              linea_id: line, tint_size_id: gallon },
+            { id: 1, name: "Entintado: base + Azul", compute_price: "percentage", percent_price: 10 },
         ]);
 
         function posWith(rules, range = { price_min: 150, price_max: 260 }) {

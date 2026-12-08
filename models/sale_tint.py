@@ -106,7 +106,6 @@ class SaleOrder(models.Model):
             details = order._tint_price_from_list(
                 line.product_id, line.tint_container_qty or line.product_uom_qty,
                 snapshot['base_list_price'], snapshot['colorants_list_price'],
-                self.env['tint.gallery'].browse(snapshot.get('gallery_id') or []),
                 self.env['tint.color'].browse(snapshot.get('color_id') or []))
             origin, origin_label, chain = order._tint_price_origin(details)
             values = {
@@ -174,7 +173,7 @@ class SaleOrder(models.Model):
         self.ensure_one()
         base_list_price, colorants_list_price = self._tint_list_prices(formula, base)
         return self._tint_price_from_list(
-            base, containers, base_list_price, colorants_list_price, formula.gallery_id, formula.color_id)
+            base, containers, base_list_price, colorants_list_price, formula.color_id)
 
     def _tint_list_prices(self, formula, base):
         """Precio de lista de la base y de los colorantes de la fórmula, en moneda de la
@@ -188,7 +187,7 @@ class SaleOrder(models.Model):
             for dose in formula.line_ids)
         return base.with_company(company).lst_price, colorants
 
-    def _tint_price_from_list(self, base, containers, base_list_price, colorants_list_price, gallery, color):
+    def _tint_price_from_list(self, base, containers, base_list_price, colorants_list_price, color):
         """Precio por envase de un entintado a partir de sus precios de lista.
 
         Un acuerdo de precio fijo del cliente para la base y el color gana: es el precio del
@@ -217,7 +216,7 @@ class SaleOrder(models.Model):
             if self.pricelist_id:
                 currency = self.pricelist_id.currency_id
                 price, rule = self.pricelist_id.with_company(company)._get_tint_price(
-                    base, containers, list_price, self.date_order, gallery, color)
+                    base, containers, list_price, self.date_order, color)
             pricelist_price = price
             status = 'normal'
             if rule.compute_price == 'fixed':
@@ -340,7 +339,7 @@ class SaleOrder(models.Model):
         point = self.env.ref('entintados_pdv.uom_tint_point')
         base_list_price, colorants_list_price = self._tint_list_prices(formula, base)
         details = self._tint_price_from_list(
-            base, quantity, base_list_price, colorants_list_price, formula.gallery_id, formula.color_id)
+            base, quantity, base_list_price, colorants_list_price, formula.color_id)
         origin, origin_label, chain = self._tint_price_origin(details)
         snapshot = {
             'name': '%s — %s — %s' % (formula.color_id.display_name, base.display_name, formula.size_id.display_name),

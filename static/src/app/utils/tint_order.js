@@ -96,7 +96,6 @@ export function resolvePresentationRange(pos, baseProduct) {
  * @param {Object} options
  * @param {Object|false} options.pricelist - Tarifa del pedido
  * @param {number} options.containers - Envases, para la cantidad mínima de la regla
- * @param {number|false} options.galleryId - Galería de la fórmula
  * @param {number|false} options.colorId - Color de la fórmula
  * @param {*} options.date - Fecha de la venta
  */
@@ -109,7 +108,6 @@ export function computeTintedPriceDetails(
     {
         pricelist = false,
         containers = 1,
-        galleryId = recordId(formula?.gallery_id),
         colorId = recordId(formula?.color_id),
         date = new Date(),
     } = {}
@@ -137,7 +135,6 @@ export function computeTintedPriceDetails(
     if (!isFixedPrice) {
         ({ price: theoreticalPrice, rule: pricelistRule } = tintPricelistPrice(pricelist, listPrice, {
             base: baseProduct,
-            galleryId: galleryId || false,
             colorId: colorId || false,
             containers,
             date,
@@ -261,9 +258,9 @@ export function refreshTintedBaseOrigin(line) {
 
 /**
  * Precio de una base entintada del ticket con la tarifa y el cliente vigentes del pedido.
- * Parte de los puntos de sus colorantes y de los precios cargados en la caja; la galería y
- * el color salen de `tint_color_id`. Devuelve `false` si el cajero tecleó el precio o si la
- * línea no conoce su color: en ambos casos conserva su precio.
+ * Parte de los puntos de sus colorantes y de los precios cargados en la caja; el color sale
+ * de `tint_color_id`. Devuelve `false` si el cajero tecleó el precio o si la línea no conoce
+ * su color: en ambos casos conserva su precio.
  *
  * @param {Object} pos - Servicio POS (o un objeto con `models` y `currency`)
  * @param {Object} order - Pedido de la caja
@@ -275,14 +272,12 @@ export function repriceTintedBase(pos, order, line) {
     if (!colorId || hasTypedPrice(line)) {
         return false;
     }
-    const color = pos.models?.["tint.color"]?.get?.(colorId) || line.tint_color_id;
     const doses = (line.combo_line_ids || [])
         .filter(isTintColorant)
         .map((child) => ({ colorant: child.product_id, points: tintDose(child, line) }));
     return computeTintedPriceDetails(pos, line.product_id, null, order.getPartner?.() || null, doses, {
         pricelist: orderPricelist(order),
         containers: line.getQuantity?.() || line.qty || 1,
-        galleryId: recordId(color?.gallery_id) || false,
         colorId,
     });
 }

@@ -84,28 +84,30 @@ describe("entintados_pdv: pricelist_rules", () => {
     });
 });
 
-// Entintado: base Deep Galón de la línea A con fórmula de la galería 30. Precio de lista 300.
+// Entintado: variante base 50 con el color 60. Precio de lista 300.
 
-const gallon = { id: 20, name: "Galón" };
-const liter = { id: 21, name: "Litro" };
-const deep = { id: 40, name: "Deep" };
-const white = { id: 41, name: "White" };
 const tintBase = {
     id: 50,
     product_tmpl_id: {
         id: 500,
         lines_product_id: lineA,
         scheme_id: schemeS,
-        tint_size_id: gallon,
-        tint_base_type_id: deep,
         categ_id: category,
         parentCategories: [category.id],
     },
 };
-const tint = { base: tintBase, galleryId: 30, colorId: 60, containers: 1, date: new Date("2026-06-15T12:00:00Z") };
+const tint = { base: tintBase, colorId: 60, containers: 1, date: new Date("2026-06-15T12:00:00Z") };
 
 function tintItem(id, values = {}) {
-    return { id, display_applied_on: "4_entintado", compute_price: "percentage", percent_price: 10, ...values };
+    return {
+        id,
+        display_applied_on: "4_entintado",
+        tint_base_product_id: 50,
+        tint_color_id: 60,
+        compute_price: "percentage",
+        percent_price: 10,
+        ...values,
+    };
 }
 
 describe("entintados_pdv: reglas de tarifa de entintados", () => {
@@ -121,56 +123,50 @@ describe("entintados_pdv: reglas de tarifa de entintados", () => {
         expect(tintPricelistPrice(list, 300, tint)).toEqual({ price: 300, rule: null });
     });
 
-    test("cada filtro debe coincidir", () => {
-        const all = tintItem(1, {
-            esquema_id: schemeS, linea_id: lineA, tint_size_id: gallon, tint_base_type_id: deep, tint_gallery_id: 30,
-        });
-        expect(findTintPricelistRule(pricelist([all]), tint)?.id).toBe(1);
-        for (const values of [
-            { linea_id: lineB }, { tint_size_id: liter }, { tint_base_type_id: white }, { tint_gallery_id: 31 },
-        ]) {
-            expect(findTintPricelistRule(pricelist([tintItem(2, values)]), tint)).toBe(null);
-        }
-        expect(findTintPricelistRule(pricelist([tintItem(3, { tint_gallery_id: 30 })]), { ...tint, galleryId: false })).toBe(null);
-    });
-
     test("el producto base y el color deben coincidir", () => {
-        const both = tintItem(1, { tint_base_product_id: 50, tint_color_id: 60 });
-        expect(findTintPricelistRule(pricelist([both]), tint)?.id).toBe(1);
-        for (const values of [
-            { tint_base_product_id: 51 }, { tint_color_id: 61 }, { tint_base_product_id: 51, tint_color_id: 60 },
-        ]) {
+        expect(findTintPricelistRule(pricelist([tintItem(1)]), tint)?.id).toBe(1);
+        for (const values of [{ tint_base_product_id: 51 }, { tint_color_id: 61 }]) {
             expect(findTintPricelistRule(pricelist([tintItem(2, values)]), tint)).toBe(null);
         }
-        expect(findTintPricelistRule(pricelist([both]), { ...tint, colorId: false })).toBe(null);
-        // Con la plantilla no se conoce la variante: el filtro de producto base no coincide.
-        expect(findTintPricelistRule(pricelist([both]), { ...tint, base: tintBase.product_tmpl_id })).toBe(null);
+        expect(findTintPricelistRule(pricelist([tintItem(1)]), { ...tint, colorId: false })).toBe(null);
+        // Con la plantilla no se conoce la variante de la base.
+        expect(findTintPricelistRule(pricelist([tintItem(1)]), { ...tint, base: tintBase.product_tmpl_id })).toBe(null);
     });
 
-    test("base y color, solo base y solo color ganan a las reglas generales", () => {
-        const general = tintItem(1, {
-            esquema_id: schemeS, linea_id: lineA, tint_size_id: gallon, tint_base_type_id: deep, tint_gallery_id: 30,
-        });
-        const colorOnly = tintItem(2, { tint_color_id: 60 });
-        const baseOnly = tintItem(3, { tint_base_product_id: 50 });
-        const both = tintItem(4, { tint_base_product_id: 50, tint_color_id: 60 });
-        expect(findTintPricelistRule(pricelist([general]), tint)?.id).toBe(1);
-        expect(findTintPricelistRule(pricelist([general, colorOnly]), tint)?.id).toBe(2);
-        expect(findTintPricelistRule(pricelist([general, colorOnly, baseOnly]), tint)?.id).toBe(3);
-        expect(findTintPricelistRule(pricelist([both, general, colorOnly, baseOnly]), tint)?.id).toBe(4);
+    test("un campo vacío acepta cualquier base o cualquier color", () => {
+        const general = tintItem(1, { tint_base_product_id: false, tint_color_id: false });
+        const baseOnly = tintItem(2, { tint_color_id: false });
+        const colorOnly = tintItem(3, { tint_base_product_id: false });
+        const otherBase = { ...tintBase, id: 51 };
+
+        expect(findTintPricelistRule(pricelist([general]), { ...tint, base: otherBase, colorId: 61 })?.id).toBe(1);
+        expect(findTintPricelistRule(pricelist([general]), { ...tint, colorId: false })?.id).toBe(1);
+        expect(findTintPricelistRule(pricelist([baseOnly]), { ...tint, colorId: 61 })?.id).toBe(2);
+        expect(findTintPricelistRule(pricelist([baseOnly]), { ...tint, base: otherBase })).toBe(null);
+        expect(findTintPricelistRule(pricelist([colorOnly]), { ...tint, base: otherBase })?.id).toBe(3);
+        expect(findTintPricelistRule(pricelist([colorOnly]), { ...tint, colorId: false })).toBe(null);
+        // Con la plantilla solo aplican las reglas sin base.
+        expect(findTintPricelistRule(pricelist([colorOnly]), { ...tint, base: tintBase.product_tmpl_id })?.id).toBe(3);
     });
 
-    test("gana la regla más específica, después la de mayor min_quantity", () => {
-        const list = pricelist([
-            tintItem(1),
-            tintItem(2, { linea_id: lineA, tint_size_id: gallon }),
-            tintItem(3, { tint_size_id: gallon }),
-        ]);
-        expect(findTintPricelistRule(list, tint)?.id).toBe(2);
+    test("gana la más específica: base y color, solo base, solo color y general", () => {
+        const both = tintItem(1);
+        const baseOnly = tintItem(2, { tint_color_id: false });
+        const colorOnly = tintItem(3, { tint_base_product_id: false });
+        const general = tintItem(4, { tint_base_product_id: false, tint_color_id: false });
 
-        const byQuantity = pricelist([tintItem(1), tintItem(2, { min_quantity: 4 })]);
-        expect(findTintPricelistRule(byQuantity, { ...tint, containers: 3 })?.id).toBe(1);
-        expect(findTintPricelistRule(byQuantity, { ...tint, containers: 4 })?.id).toBe(2);
+        expect(findTintPricelistRule(pricelist([general]), tint)?.id).toBe(4);
+        expect(findTintPricelistRule(pricelist([general, colorOnly]), tint)?.id).toBe(3);
+        expect(findTintPricelistRule(pricelist([general, colorOnly, baseOnly]), tint)?.id).toBe(2);
+        expect(findTintPricelistRule(pricelist([general, colorOnly, baseOnly, both]), tint)?.id).toBe(1);
+    });
+
+    test("gana la de mayor min_quantity y, si empatan, la más reciente", () => {
+        const byQuantity = pricelist([tintItem(2, { min_quantity: 5 }), tintItem(1, { min_quantity: 1 })]);
+        expect(findTintPricelistRule(byQuantity, { ...tint, containers: 2 })?.id).toBe(1);
+        expect(findTintPricelistRule(byQuantity, { ...tint, containers: 5 })?.id).toBe(2);
+
+        expect(findTintPricelistRule(pricelist([tintItem(1), tintItem(2)]), tint)?.id).toBe(2);
     });
 
     test("vigencia de la regla", () => {

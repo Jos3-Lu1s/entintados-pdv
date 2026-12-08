@@ -241,7 +241,6 @@ class TestTintPricelistPrice(TransactionCase):
             'line_id': cls.line.id, 'presentation_id': cls.gallon.id,
         })
         cls.gallery = cls.env['tint.gallery'].create({'name': 'Galería tarifa', 'code': 'GTF'})
-        cls.other_gallery = cls.env['tint.gallery'].create({'name': 'Galería tarifa 2', 'code': 'GTF2'})
         cls.base = cls.env['product.product'].create({
             'name': 'Base Deep Galón tarifa', 'default_code': 'TINT-PL-BASE',
             'tint_role': 'base', 'tint_base_type_id': cls.deep.id, 'tint_size_id': cls.gallon.id,
@@ -278,6 +277,8 @@ class TestTintPricelistPrice(TransactionCase):
         return self.env['product.pricelist.item'].create({
             'pricelist_id': (pricelist or self.pricelist).id,
             'display_applied_on': '4_entintado',
+            'tint_base_product_id': self.base.id,
+            'tint_color_id': self.color.id,
             **values,
         })
 
@@ -339,19 +340,18 @@ class TestTintPricelistPrice(TransactionCase):
 
     # --- Prioridad, cantidad y vigencia -----------------------------------
 
-    def test_most_specific_rule_wins(self):
+    def test_newest_rule_wins_on_tie(self):
         self._rule(percent_price=10)
-        self._rule(percent_price=20, linea_id=self.line.id, tint_size_id=self.gallon.id)
-        self._rule(percent_price=30, tint_size_id=self.gallon.id)
+        self._rule(percent_price=20)
 
         self.assertEqual(self._price(), 240)
 
     def test_min_quantity_counts_containers(self):
-        self._rule(percent_price=10)
-        self._rule(percent_price=20, min_quantity=4)
+        self._rule(percent_price=20, min_quantity=5)
+        self._rule(percent_price=10, min_quantity=1)
 
-        self.assertEqual(self._price(containers=3), 270)
-        self.assertEqual(self._price(containers=4), 240)
+        self.assertEqual(self._price(containers=2), 270)
+        self.assertEqual(self._price(containers=5), 240)
 
     def test_rule_out_of_dates_ignored(self):
         order = self._order()
@@ -360,41 +360,42 @@ class TestTintPricelistPrice(TransactionCase):
 
         self.assertEqual(self._price(order=order), 300)
 
-    def test_gallery_and_base_type_filters(self):
-        self._rule(percent_price=50, tint_gallery_id=self.other_gallery.id)
-        self._rule(percent_price=40, tint_base_type_id=self.white.id)
-        self.assertEqual(self._price(), 300)
-
-        self._rule(percent_price=10, tint_gallery_id=self.gallery.id, tint_base_type_id=self.deep.id)
-        self.assertEqual(self._price(), 270)
-
-    def test_base_and_color_filters(self):
+    def test_rule_only_for_its_base_and_color(self):
         other_base = self.env['product.product'].create({
             'name': 'Base Deep Galón tarifa 2', 'default_code': 'TINT-PL-BASE2',
             'tint_role': 'base', 'tint_base_type_id': self.deep.id, 'tint_size_id': self.gallon.id,
             'lines_product_id': self.line.id, 'list_price': 200, 'is_storable': True,
         })
+        self.env['tint.color.formula'].create({
+            'color_id': self.other_color.id, 'base_type_id': self.deep.id, 'size_id': self.gallon.id,
+        })
         self._rule(percent_price=50, tint_base_product_id=other_base.id)
         self._rule(percent_price=40, tint_color_id=self.other_color.id)
-        self._rule(percent_price=30, tint_base_product_id=other_base.id, tint_color_id=self.color.id)
         self.assertEqual(self._price(), 300)
 
-        self._rule(percent_price=10, tint_base_product_id=self.base.id, tint_color_id=self.color.id)
+        self._rule(percent_price=10)
+        self.assertEqual(self._price(), 270)
+        self.assertEqual(self.pricelist._get_product_price(self.base, 1.0), 200)
+
+    def test_general_rule_applies_to_every_tint(self):
+        self._rule(percent_price=5, tint_base_product_id=False, tint_color_id=False)
+
+        self.assertEqual(self._price(), 285)
+        self.assertEqual(self.pricelist._get_product_price(self.base, 1.0), 200)
+
+    def test_most_specific_rule_wins(self):
+        self._rule(percent_price=10)
+        self._rule(percent_price=40, tint_base_product_id=False)
+        self._rule(percent_price=20, tint_color_id=False)
+        self._rule(percent_price=5, tint_base_product_id=False, tint_color_id=False)
+
         self.assertEqual(self._price(), 270)
 
-    def test_base_and_color_beat_general_rule(self):
-        self._rule(percent_price=50, esquema_id=self.scheme.id, linea_id=self.line.id,
-                   tint_size_id=self.gallon.id, tint_base_type_id=self.deep.id, tint_gallery_id=self.gallery.id)
-        self.assertEqual(self._price(), 150)
+    def test_base_only_beats_color_only(self):
+        self._rule(percent_price=20, tint_color_id=False)
+        self._rule(percent_price=40, tint_base_product_id=False)
 
-        self._rule(percent_price=30, tint_color_id=self.color.id)
-        self.assertEqual(self._price(), 210)
-
-        self._rule(percent_price=20, tint_base_product_id=self.base.id)
         self.assertEqual(self._price(), 240)
-
-        self._rule(percent_price=10, tint_base_product_id=self.base.id, tint_color_id=self.color.id)
-        self.assertEqual(self._price(), 270)
 
     # --- Rango de la presentación -----------------------------------------
 
@@ -579,7 +580,7 @@ class TestTintPricelistPrice(TransactionCase):
 
     def test_same_price_as_pos(self):
         """Mismos datos que `static/tests/unit/tint_order.test.js`: base 200, colorantes
-        25 puntos a 2 y 20 puntos a 1.5 (lista 280), regla -10 % por línea y presentación,
+        25 puntos a 2 y 20 puntos a 1.5 (lista 280), regla -10 % de la base y el color,
         rango 150-260. Ventas y caja cobran 252."""
         second = self.env['product.product'].create({
             'name': 'Colorante tarifa 2', 'default_code': 'TINT-PL-COL2',
@@ -590,7 +591,7 @@ class TestTintPricelistPrice(TransactionCase):
                                  Command.create({'colorant_id': self.colorant.id, 'points': 25, 'sequence': 1}),
                                  Command.create({'colorant_id': second.id, 'points': 20, 'sequence': 2})]
         self.range.write({'price_min': 150, 'price_max': 260})
-        self._rule(percent_price=10, linea_id=self.line.id, tint_size_id=self.gallon.id)
+        self._rule(percent_price=10)
 
         details = self._details()
         self.assertEqual(details['list_price'], 280)
@@ -625,21 +626,22 @@ class TestTintPricelistPrice(TransactionCase):
                                  Command.create({'colorant_id': self.colorant.id, 'points': 25, 'sequence': 1}),
                                  Command.create({'colorant_id': second.id, 'points': 20, 'sequence': 2})]
         self.range.write({'price_min': 150, 'price_max': 260})
-        rule = self._rule(percent_price=10, linea_id=self.line.id, tint_size_id=self.gallon.id)
+        rule = self._rule(percent_price=10)
 
         line = self._order()._apply_tint(self.formula, self.base, 1)
-        self.assertEqual(rule.name, 'Entintado: Vinílica tarifa · Galón')
+        self.assertEqual(rule.name, 'Entintado: [TINT-PL-BASE] Base Deep Galón tarifa + [AZ-PL] Azul tarifa')
         self.assertEqual((line.price_unit, line.price_origin), (252, 'tint_pricelist'))
         self.assertEqual(
             _without_spaces(line.price_origin_label),
             _without_spaces('Base $ 200.00 + colorantes $ 80.00 = $ 280.00 → Tarifa «Sucursal tarifa entintado», '
-                            'regla «Entintado: Vinílica tarifa · Galón»: $ 252.00'),
+                            'regla «Entintado: [TINT-PL-BASE] Base Deep Galón tarifa + [AZ-PL] Azul tarifa»: '
+                            '$ 252.00'),
         )
 
     def test_same_reprice_as_pos(self):
         """Mismos datos que «la base entintada del ticket sigue a la tarifa del pedido» en
         `static/tests/unit/tint_order.test.js`: el entintado de lista 280 se agrega sin regla
-        (260 por el rango) y, al cambiar a una tarifa con -10 % por línea y presentación,
+        (260 por el rango) y, al cambiar a una tarifa con -10 % de la base y el color,
         Ventas y caja cobran 252."""
         second = self.env['product.product'].create({
             'name': 'Colorante tarifa 3', 'default_code': 'TINT-PL-COL3',
@@ -654,6 +656,6 @@ class TestTintPricelistPrice(TransactionCase):
         line = order._apply_tint(self.formula, self.base, 1)
         self.assertEqual(line.price_unit, 260)
 
-        self._rule(percent_price=10, linea_id=self.line.id, tint_size_id=self.gallon.id)
+        self._rule(percent_price=10)
         order.pricelist_id = self.pricelist
         self.assertEqual(line.price_unit, 252)
