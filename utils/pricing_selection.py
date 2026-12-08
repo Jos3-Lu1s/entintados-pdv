@@ -12,6 +12,7 @@ PRICING_RULE_TYPES = [
     ('line', 'Descuento por Línea'),
     ('scheme', 'Descuento por Esquema'),
     ('global', 'Descuento Global'),
+    ('tint', 'Descuento por Entintado'),
     ('manual', 'Descuento Manual'),
     ('promo', 'Promoción'),
 ]

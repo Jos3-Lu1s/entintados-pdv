@@ -4,7 +4,9 @@ from datetime import timedelta
 
 from odoo import Command
 from odoo.exceptions import ValidationError
+from odoo.tests import Form
 from odoo.tests.common import TransactionCase, tagged
+from odoo.tools import format_amount
 
 
 @tagged('post_install', '-at_install')
@@ -415,19 +417,132 @@ class TestTintPricelistPrice(TransactionCase):
         details = self._details()
         self.assertEqual((details['price'], details['status']), (280, 'pricelist_fixed'))
 
-    # --- Acuerdo de precio fijo -------------------------------------------
+    # --- Acuerdo «Entintado» del cliente ----------------------------------
 
-    def test_fixed_agreement_beats_pricelist(self):
-        self.range.write({'price_min': 250, 'price_max': 260})
-        self._rule(percent_price=10)
-        self.env['res.partner.discount.rule'].create({
-            'partner_id': self.partner.id, 'product_id': self.base.id, 'applied_on': '0_product',
-            'rule_type': 'fixed_price', 'fixed_price': 100,
+    def _tint_agreement(self, partner=None, **values):
+        values.setdefault('rule_type', 'discount')
+        return self.env['res.partner.discount.rule'].create({
+            'partner_id': (partner or self.partner).id, 'applied_on': '3_tint',
+            'product_id': self.base.id, 'tint_color_id': self.color.id,
+            **values,
         })
 
+    def _tint(self, order=None):
+        return (order or self._order())._apply_tint(self.formula, self.base, 1)
+
+    def test_fixed_agreement_beats_pricelist_and_range(self):
+        self.range.write({'price_min': 150, 'price_max': 260})
+        self._rule(percent_price=10)
+        self._tint_agreement(rule_type='fixed_price', fixed_price=500)
+
         details = self._details()
-        self.assertEqual((details['price'], details['status']), (200, 'fixed'))
+        self.assertEqual((details['price'], details['status']), (500, 'fixed'))
         self.assertFalse(details['pricelist_rule_id'])
+        line = self._tint()
+        self.assertEqual((line.price_unit, line.discount), (500, 0))
+        self.assertEqual((line.price_origin, line.pricing_rule_type), ('tint_fixed_price', 'fixed_price'))
+        self.assertEqual(line.price_origin_label, 'Precio fijo de acuerdo del entintado: %s'
+                         % format_amount(self.env, 500, line.currency_id))
+
+    def test_discount_agreement_cascades_after_pricelist(self):
+        self._rule(percent_price=10)
+        agreement = self._tint_agreement(discount=10)
+
+        line = self._tint()
+
+        self.assertEqual((line.price_unit, line.discount), (270, 10))
+        self.assertEqual((line.pricing_rule_type, line.pricing_rule_origin, line.pricing_rule_id),
+                         ('tint', 'Entintado · 10%', agreement))
+        self.assertEqual(line.price_origin, 'tint_pricelist')
+        self.assertEqual(line.price_subtotal, 243)
+
+    def test_discount_agreement_not_limited_by_range(self):
+        self.range.write({'price_min': 280, 'price_max': 400})
+        self._rule(percent_price=10)
+        self._tint_agreement(discount=10)
+
+        line = self._tint()
+        self.assertEqual((line.price_unit, line.discount), (280, 10))
+        line.order_id.action_apply_tint_price_ranges()
+        self.assertEqual((line.price_unit, line.discount), (280, 10))
+
+    def test_base_agreements_do_not_apply_to_tint(self):
+        """Ni el precio fijo de la base ni los descuentos de producto, línea, esquema o global."""
+        self.partner.discount = 0.05
+        rules = self.env['res.partner.discount.rule']
+        rules.create([
+            {'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'fixed_price',
+             'product_id': self.base.id, 'fixed_price': 100},
+            {'partner_id': self.partner.id, 'applied_on': '1_line', 'rule_type': 'discount',
+             'line_id': self.line.id, 'discount': 7},
+            {'partner_id': self.partner.id, 'applied_on': '2_scheme', 'rule_type': 'discount',
+             'scheme_id': self.scheme.id, 'discount': 8},
+        ])
+
+        details = self._details()
+        self.assertEqual((details['price'], details['status']), (300, 'normal'))
+        line = self._tint()
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (300, 0, 'none'))
+        self.assertEqual(line.price_origin, 'tint')
+
+    def test_other_color_has_no_agreement(self):
+        self.env['tint.color.formula'].create({
+            'color_id': self.other_color.id, 'base_type_id': self.deep.id, 'size_id': self.gallon.id,
+        })
+        self._tint_agreement(discount=10, tint_color_id=self.other_color.id)
+
+        line = self._tint()
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (300, 0, 'none'))
+
+    def _stock_tint_components(self, order):
+        location = order.warehouse_id.lot_stock_id
+        for product in (self.base, self.colorant):
+            self.env['stock.quant']._update_available_quantity(product, location, 1000)
+
+    def test_range_adjustment_keeps_fixed_agreement(self):
+        self.range.write({'price_min': 150, 'price_max': 260})
+        self._tint_agreement(rule_type='fixed_price', fixed_price=500)
+        order = self._order()
+        line = self._tint(order)
+
+        self.assertFalse(order.has_tints_outside_range)
+        order.action_apply_tint_price_ranges()
+        self.assertEqual(line.price_unit, 500)
+        self._stock_tint_components(order)
+        order.action_confirm()
+        self.assertEqual(line.price_unit, 500)
+
+    def test_partner_change_reprices_price_and_discount(self):
+        self._rule(percent_price=10)
+        other = self.env['res.partner'].create({
+            'name': 'Cliente acuerdo entintado', 'is_customer': True, 'phone': '5512340001',
+        })
+        self._tint_agreement(partner=other, discount=10)
+        order = self._order()
+        line = self._tint(order)
+        self.assertEqual((line.price_unit, line.discount), (270, 0))
+
+        order.write({'partner_id': other.id, 'pricelist_id': self.pricelist.id})
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (270, 10, 'tint'))
+
+        with Form(order) as order_form:
+            order_form.partner_id = self.partner
+            order_form.pricelist_id = self.pricelist
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (270, 0, 'none'))
+
+    def test_new_agreement_taken_by_update_prices_not_by_confirmed_order(self):
+        order = self._order()
+        line = self._tint(order)
+        confirmed = self._order()
+        confirmed_line = self._tint(confirmed)
+        self._stock_tint_components(confirmed)
+        confirmed.action_confirm()
+        self._tint_agreement(discount=10)
+
+        (order | confirmed)._recompute_prices()
+
+        self.assertEqual((line.discount, line.pricing_rule_type), (10, 'tint'))
+        self.assertEqual((confirmed_line.discount, confirmed_line.pricing_rule_type), (0, 'none'))
 
     # --- Moneda -----------------------------------------------------------
 
@@ -480,6 +595,22 @@ class TestTintPricelistPrice(TransactionCase):
         details = self._details()
         self.assertEqual(details['list_price'], 280)
         self.assertEqual((details['price'], details['status']), (252, 'normal'))
+
+    def test_same_agreement_as_pos(self):
+        """Mismos datos que «paridad con Ventas: acuerdo «Entintado»» en
+        `static/tests/unit/tint_order.test.js`: base 200, colorantes 50 puntos a 2 (lista 300),
+        regla «Entintado» -10 % (270), rango 150-260 y acuerdo «Entintado» del 5 %. Ventas y
+        caja cobran 260 con 5 % de descuento."""
+        self.range.write({'price_min': 150, 'price_max': 260})
+        self._rule(percent_price=10)
+        self._tint_agreement(discount=5)
+
+        line = self._tint()
+
+        self.assertEqual(line.tint_snapshot['list_price'], 300)
+        self.assertEqual((line.price_unit, line.discount), (260, 5))
+        self.assertEqual((line.pricing_rule_type, line.pricing_rule_origin), ('tint', 'Entintado · 5%'))
+        self.assertEqual(line.price_subtotal, 247)
 
     def test_same_price_origin_as_pos(self):
         """Mismos datos y misma leyenda que «paridad con Ventas» en

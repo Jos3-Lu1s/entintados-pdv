@@ -133,8 +133,8 @@ class TestSaleTint(TransactionCase):
         self.assertEqual(self._order()._tint_price_details(self.formula, self.base)['status'], 'max')
         self.assertEqual(self._order()._apply_tint(self.formula, self.base, 1).price_unit, 210)
         self.env['res.partner.discount.rule'].create({
-            'partner_id': self.partner.id, 'product_id': self.base.id, 'applied_on': '0_product',
-            'rule_type': 'fixed_price', 'fixed_price': 100,
+            'partner_id': self.partner.id, 'product_id': self.base.id, 'applied_on': '3_tint',
+            'tint_color_id': self.color.id, 'rule_type': 'fixed_price', 'fixed_price': 124,
         })
         fixed_order = self._order()
         fixed = fixed_order._apply_tint(self.formula, self.base, 1)
@@ -423,8 +423,8 @@ class TestSaleTint(TransactionCase):
             'name': 'Cliente precio fijo entintado', 'is_customer': True, 'phone': '5512349999',
         })
         self.env['res.partner.discount.rule'].create({
-            'partner_id': partner.id, 'product_id': self.base.id, 'applied_on': '0_product',
-            'rule_type': 'fixed_price', 'fixed_price': 150,
+            'partner_id': partner.id, 'product_id': self.base.id, 'applied_on': '3_tint',
+            'tint_color_id': self.color.id, 'rule_type': 'fixed_price', 'fixed_price': 174,
         })
 
         with Form(order) as order_form:
@@ -432,8 +432,9 @@ class TestSaleTint(TransactionCase):
         self.assertEqual(line.price_unit, 174)
         self.assertFalse(line.tint_snapshot['pricelist_rule_id'])
         self.assertEqual(line.price_origin, 'tint_fixed_price')
-        self.assertEqual(line.price_origin_label, 'Precio fijo de acuerdo de la base %s + colorantes %s = %s' % (
-            self._money(line, 150), self._money(line, 24), self._money(line, 174)))
+        self.assertEqual(line.pricing_rule_type, 'fixed_price')
+        self.assertEqual(line.discount, 0)
+        self.assertEqual(line.price_origin_label, 'Precio fijo de acuerdo del entintado: %s' % self._money(line, 174))
 
     def test_reprice_applies_range_after_rule(self):
         limits = self.env['lines.product.presentation'].create({
@@ -639,6 +640,42 @@ class TestSaleTint(TransactionCase):
             self.assertIn('Precio de lista (base más colorantes)', wizard.preview_html)
         wizard.record.action_apply()
         self.assertAlmostEqual(order.order_line.price_unit, 201.6)
+
+    def _tint_agreement(self, **values):
+        values.setdefault('rule_type', 'discount')
+        return self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '3_tint',
+            'product_id': self.base.id, 'tint_color_id': self.color.id,
+            **values,
+        })
+
+    def test_wizard_shows_discount_agreement(self):
+        self._tint_agreement(discount=10)
+        order = self._order()
+        with Form(self.env['sale.tint.wizard'].with_context(default_order_id=order.id)) as wizard:
+            wizard.color_id = self.color
+            wizard.quantity = 2
+            self.assertEqual(wizard.unit_price, 224)
+            self.assertAlmostEqual(wizard.amount_total, 403.2)
+            self.assertIn('Acuerdo Entintado · 10%', wizard.price_notice)
+            self.assertIn('Acuerdo Entintado · 10%', wizard.preview_html)
+            self.assertIn('22.40', wizard.preview_html)
+            self.assertIn('Precio neto por envase', wizard.preview_html)
+        wizard.record.action_apply()
+        line = order.order_line
+        self.assertEqual((line.price_unit, line.discount), (224, 10))
+        self.assertAlmostEqual(order.amount_untaxed, 403.2)
+
+    def test_wizard_shows_fixed_price_agreement(self):
+        self._tint_agreement(rule_type='fixed_price', fixed_price=150)
+        order = self._order()
+        with Form(self.env['sale.tint.wizard'].with_context(default_order_id=order.id)) as wizard:
+            wizard.color_id = self.color
+            self.assertEqual(wizard.unit_price, 150)
+            self.assertEqual(wizard.amount_total, 150)
+            self.assertIn('Precio fijo de acuerdo del entintado', wizard.price_notice)
+            self.assertIn('Precio fijo de acuerdo', wizard.preview_html)
+            self.assertNotIn('Precio de lista (base más colorantes)', wizard.preview_html)
 
     def test_button_tint_in_order_line_controls(self):
         from lxml import etree

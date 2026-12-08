@@ -187,14 +187,14 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
         });
     });
 
-    test("origen con acuerdo de precio fijo en la base", () => {
+    test("origen con acuerdo «Entintado» de precio fijo", () => {
         const details = {
-            isFixedPrice: true, basePrice: 180, colorantsPrice: 80, listPrice: 280,
-            theoreticalPrice: 260, finalPrice: 260, status: "normal", pricelistRule: null,
+            isFixedPrice: true, basePrice: 200, colorantsPrice: 80, listPrice: 280,
+            theoreticalPrice: 500, finalPrice: 500, status: "normal", pricelistRule: null,
         };
         expect(tintPriceOrigin(details, { formatMoney: money })).toEqual({
             key: "tint_fixed_price",
-            label: "Precio fijo de acuerdo de la base $ 180.00 + colorantes $ 80.00 = $ 260.00",
+            label: "Precio fijo de acuerdo del entintado: $ 500.00",
         });
     });
 
@@ -252,5 +252,107 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
             "Base $ 200.00 + colorantes $ 80.00 = $ 280.00 → Tarifa «Sucursal tarifa entintado», " +
             "regla «Entintado: Vinílica tarifa · Galón»: $ 252.00"
         ));
+    });
+
+    describe("acuerdo «Entintado» del cliente", () => {
+        const partner = { id: 1, discount: 0.05 };
+        const color = { id: 60, gallery_id: { id: 30 } };
+        const otherColor = { id: 61, gallery_id: { id: 30 } };
+        const tenPercent = () => pricelist([
+            { id: 1, name: "Entintado: Vinílica · Galón", compute_price: "percentage", percent_price: 10,
+              linea_id: line, tint_size_id: gallon },
+        ]);
+
+        function posWith(rules, range = { price_min: 150, price_max: 260 }) {
+            return {
+                models: {
+                    "lines.product.presentation": {
+                        getAll: () => [{ line_id: line, presentation_id: gallon, ...range }],
+                    },
+                    "res.partner.discount.rule": { getAll: () => rules },
+                },
+            };
+        }
+
+        function agreement(values) {
+            return { id: 90, partner_id: partner, applied_on: "3_tint", product_id: base,
+                     tint_color_id: color, discount: 0, fixed_price: 0, ...values };
+        }
+
+        test("el precio fijo gana sobre la tarifa y el rango", () => {
+            const fixedPos = posWith([agreement({ rule_type: "fixed_price", fixed_price: 500 })]);
+            const details = computeTintedPriceDetails(fixedPos, base, null, partner, doses, {
+                pricelist: tenPercent(), colorId: color.id,
+            });
+            expect(details.finalPrice).toBe(500);
+            expect(details.isFixedPrice).toBe(true);
+            expect(details.pricelistRule).toBe(null);
+            expect(tintPriceOrigin(details, { formatMoney: money }).key).toBe("tint_fixed_price");
+        });
+
+        test("el descuento va aparte: la tarifa y el rango fijan el precio", () => {
+            const discountPos = posWith([agreement({ rule_type: "discount", discount: 10 })], {
+                price_min: 260, price_max: 400,
+            });
+            const details = computeTintedPriceDetails(discountPos, base, null, partner, doses, {
+                pricelist: tenPercent(), colorId: color.id,
+            });
+            // Lista 280, tarifa -10 % = 252, ajustado al mínimo 260; el 10 % no se recorta.
+            expect(details.finalPrice).toBe(260);
+            expect(details.status).toBe("adjusted_min");
+            expect(details.agreement.type).toBe("discount");
+            expect(details.agreement.discount).toBe(10);
+            expect(details.agreement.originLabel).toBe("Entintado · 10%");
+        });
+
+        test("los acuerdos de la base no aplican al entintado", () => {
+            const baseRules = [
+                { id: 91, partner_id: partner, applied_on: "0_product", rule_type: "fixed_price",
+                  product_id: base, fixed_price: 100, discount: 0 },
+                { id: 92, partner_id: partner, applied_on: "1_line", rule_type: "discount",
+                  line_id: line, fixed_price: 0, discount: 7 },
+            ];
+            const details = computeTintedPriceDetails(posWith(baseRules), base, null, partner, doses, {
+                colorId: color.id,
+            });
+            expect(details.finalPrice).toBe(260);
+            expect(details.isFixedPrice).toBe(false);
+            expect(details.agreement.type).toBe("none");
+        });
+
+        test("otro color no tiene acuerdo", () => {
+            const otherPos = posWith([agreement({ rule_type: "fixed_price", fixed_price: 500 })]);
+            const details = computeTintedPriceDetails(otherPos, base, null, partner, doses, {
+                colorId: otherColor.id,
+            });
+            expect(details.finalPrice).toBe(260);
+            expect(details.agreement.type).toBe("none");
+        });
+
+        test("paridad con Ventas: acuerdo «Entintado»", () => {
+            // `TestTintPricelistPrice.test_same_agreement_as_pos` en Python: base 200, colorantes
+            // 50 puntos a 2 (lista 300), regla -10 % (270), rango 150-260 y acuerdo del 5 %.
+            // Ventas y caja cobran 260 con 5 % de descuento.
+            const parityPos = posWith([agreement({ rule_type: "discount", discount: 5 })]);
+            const list = pricelist([{ id: 1, name: "Entintado", compute_price: "percentage", percent_price: 10 }]);
+            const details = computeTintedPriceDetails(
+                parityPos, base, null, partner, [{ points: 50, colorant: { id: 8, lst_price: 2 } }],
+                { pricelist: list, colorId: color.id }
+            );
+            expect(details.listPrice).toBe(300);
+            expect(details.finalPrice).toBe(260);
+            expect(details.status).toBe("adjusted_max");
+            expect(details.agreement.discount).toBe(5);
+            expect(details.agreement.originType).toBe("tint");
+            expect(details.agreement.originLabel).toBe("Entintado · 5%");
+        });
+
+        test("«Liquidar» toma el acuerdo del cliente del pedido de caja", () => {
+            const fixedPos = posWith([agreement({ rule_type: "fixed_price", fixed_price: 500 })]);
+            const order = { pricelist_id: tenPercent(), getPartner: () => partner };
+            expect(repriceTintedBase(fixedPos, order, tintedLine()).finalPrice).toBe(500);
+            expect(repriceTintedBase(fixedPos, { ...order, getPartner: () => null }, tintedLine()).finalPrice)
+                .toBe(252);
+        });
     });
 });

@@ -4,7 +4,7 @@ import { PosOrder } from "@point_of_sale/app/models/pos_order";
 import { OrderSummary } from "@point_of_sale/app/screens/product_screen/order_summary/order_summary";
 import { patch } from "@web/core/utils/patch";
 import { _t } from "@web/core/l10n/translation";
-import { resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import { resolveAgreement, resolveTintAgreement } from "@entintados_pdv/app/utils/agreement_rules";
 import { findPricelistRule, pricelistOriginLabel } from "@entintados_pdv/app/utils/pricelist_rules";
 import {
     applyTintPriceOrigin,
@@ -145,10 +145,6 @@ patch(PosOrder.prototype, {
             return;
         }
 
-        const agreement = resolveAgreement(this.models, partner, line.product_id, {
-            currency: this.currency,
-        });
-
         if (isTintedBase(line)) {
             const details = repriceTints && repriceTintedBase(this, this, line);
             if (details) {
@@ -160,9 +156,17 @@ patch(PosOrder.prototype, {
                 });
             }
             refreshTintedBaseOrigin(line);
-            this._refreshTintedBaseAgreement(line, agreement);
+            // Solo el acuerdo «Entintado» de su base y su color, como en Ventas.
+            const tintAgreement = resolveTintAgreement(this.models, partner, line.product_id, line.tint_color_id, {
+                currency: this.currency,
+            });
+            this._refreshTintedBaseAgreement(line, tintAgreement);
             return;
         }
+
+        const agreement = resolveAgreement(this.models, partner, line.product_id, {
+            currency: this.currency,
+        });
 
         if (agreement.type === "fixed_price" && (partnerChanged || !hasManualPricing(line))) {
             this._writeLinePrice(line, agreement.price);
@@ -244,15 +248,20 @@ patch(PosOrder.prototype, {
         }
     },
 
+    /**
+     * Acuerdo «Entintado» de la base entintada: el precio fijo no admite promoción ni descuento;
+     * el descuento cede ante la promoción de la línea; sin acuerdo, la línea queda sin descuento
+     * de acuerdo.
+     */
     _refreshTintedBaseAgreement(line, agreement) {
-        if (line.promo_reward_id) {
-            return;
-        }
         if (agreement.type === "fixed_price") {
             writeFixedPriceAgreement(line, agreement);
             return;
         }
         line.fixed_price_locked = false;
+        if (line.promo_reward_id) {
+            return;
+        }
         writeDiscountAgreement(line, agreement);
     },
 

@@ -73,3 +73,4 @@ from . import test_pos_pricing_persistence
 from . import test_loyalty_program_unlink
 from . import test_pos_line_promotion_tour
 from . import test_osel_operation_controls
+from . import test_partner_tint_agreements

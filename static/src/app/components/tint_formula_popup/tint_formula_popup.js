@@ -306,6 +306,24 @@ export class TintFormulaPopup extends Component {
         };
     }
 
+    /**
+     * Renglón del acuerdo «Entintado» de descuento del cliente: «Acuerdo Entintado · 10%», lo que
+     * descuenta por envase y el precio neto. Va aparte del precio a cobrar, como el descuento
+     * de la línea.
+     */
+    get agreementDiscountRow() {
+        const agreement = this.tintedPriceDetails?.agreement;
+        if (agreement?.type !== "discount") {
+            return null;
+        }
+        const amount = (this.finalPrice * Number(agreement.discount || 0)) / 100;
+        return {
+            label: _t("Acuerdo %(agreement)s", { agreement: agreement.originLabel }),
+            amount,
+            netPrice: this.finalPrice - amount,
+        };
+    }
+
     get isPricelistFixed() {
         return this.priceStatus === "pricelist_fixed";
     }

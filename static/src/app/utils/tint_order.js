@@ -1,7 +1,7 @@
 
 import { formatCurrency } from "@web/core/currency";
 import { _t } from "@web/core/l10n/translation";
-import { recordId, resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import { recordId, resolveTintAgreement } from "@entintados_pdv/app/utils/agreement_rules";
 import { tintPricelistLabel, tintPricelistPrice } from "@entintados_pdv/app/utils/pricelist_rules";
 import { isTintOrigin, tintOriginKey } from "@entintados_pdv/common/price_origin_display";
 
@@ -87,9 +87,10 @@ export function resolvePresentationRange(pos, baseProduct) {
 /**
  * Calcula los detalles completos del precio entintado, igual que `sale.order._tint_price_details`.
  *
- * Un precio fijo acordado para la base gana: ese precio más los colorantes, sin tarifa ni rango.
- * Si no, la regla «Entintado» de la tarifa se aplica al precio de lista (base más colorantes) y
- * el resultado se ajusta al rango de la presentación, salvo que la regla sea de precio fijo.
+ * Un acuerdo «Entintado» de precio fijo del cliente gana: es el precio del entintado, sin tarifa
+ * ni rango. Si no, la regla «Entintado» de la tarifa se aplica al precio de lista (base más
+ * colorantes) y el resultado se ajusta al rango de la presentación, salvo que la regla sea de
+ * precio fijo. El descuento del acuerdo va aparte, en el descuento de la línea (`agreement`).
  * `doses` permite reutilizar las dosis que el llamador ya calculó.
  *
  * @param {Object} options
@@ -115,16 +116,12 @@ export function computeTintedPriceDetails(
 ) {
     const listBasePrice =
         baseProduct?.lst_price ?? baseProduct?.product_tmpl_id?.list_price ?? 0;
-    let basePrice = listBasePrice;
-
-    let isFixedPrice = false;
-    if (partner) {
-        const rule = resolveAgreement(pos?.models, partner, baseProduct, { currency: pos?.currency });
-        if (rule.type === "fixed_price") {
-            basePrice = rule.price;
-            isFixedPrice = true;
-        }
-    }
+    const basePrice = listBasePrice;
+    // Solo el acuerdo «Entintado» de la base y el color: su precio fijo es el del entintado.
+    const agreement = resolveTintAgreement(pos?.models, partner, baseProduct, colorId, {
+        currency: pos?.currency,
+    });
+    const isFixedPrice = agreement.type === "fixed_price";
 
     const colorantsPrice = doses.reduce(
         (acc, dose) => acc + dose.points * colorantPointPrice(dose.colorant),
@@ -133,7 +130,7 @@ export function computeTintedPriceDetails(
     const listPrice = listBasePrice + colorantsPrice;
     const range = resolvePresentationRange(pos, baseProduct);
 
-    let theoreticalPrice = basePrice + colorantsPrice;
+    let theoreticalPrice = isFixedPrice ? agreement.price : listPrice;
     let pricelistRule = null;
     let status = "normal";
 
@@ -169,6 +166,7 @@ export function computeTintedPriceDetails(
         status,
         range,
         isFixedPrice,
+        agreement,
         pricelistRule,
         pricelistLabel: tintPricelistLabel(pricelist, pricelistRule),
     };
@@ -197,10 +195,8 @@ export function tintPriceOrigin(details, { formatMoney, pricelist = false }) {
     if (details.isFixedPrice) {
         return {
             key,
-            label: _t("Precio fijo de acuerdo de la base %(base)s + colorantes %(colorants)s = %(total)s", {
-                base: money(details.basePrice),
-                colorants: money(details.colorantsPrice),
-                total: money(details.finalPrice),
+            label: _t("Precio fijo de acuerdo del entintado: %(price)s", {
+                price: money(details.finalPrice),
             }),
         };
     }

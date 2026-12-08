@@ -24,7 +24,7 @@ class BasePartnerMergeAutomaticWizard(models.TransientModel):
     def _check_source_rule_conflicts(self, src_rules):
         rules_by_target = defaultdict(lambda: self.env['res.partner.discount.rule'])
         for rule in src_rules:
-            rules_by_target[rule._get_target()] |= rule
+            rules_by_target[rule._target_key()] |= rule
         conflicts = [(target, rules) for target, rules in rules_by_target.items() if len(rules) > 1]
         if conflicts:
             raise UserError(self.env._(
@@ -32,10 +32,10 @@ class BasePartnerMergeAutomaticWizard(models.TransientModel):
                 'y el destino no tiene ninguno. Resuélvelo antes de fusionar:\n%(conflicts)s',
                 conflicts='\n'.join(
                     '- %s: %s' % (
-                        target.display_name,
+                        rules[0]._target_display_name(),
                         ', '.join(rules.partner_id.mapped('display_name')),
                     )
-                    for target, rules in conflicts
+                    for _key, rules in conflicts
                 ),
             ))
 
@@ -52,9 +52,9 @@ class BasePartnerMergeAutomaticWizard(models.TransientModel):
 
         # El core reasigna las reglas por SQL sin pasar por la unicidad de Python:
         # en cada objetivo repetido se descarta antes la regla del origen.
-        dst_targets = {rule._get_target() for rule in dst_partner.discount_rule_ids}
+        dst_targets = {rule._target_key() for rule in dst_partner.discount_rule_ids}
         src_rules = src_partners.discount_rule_ids
-        discarded_rules = src_rules.filtered(lambda rule: rule._get_target() in dst_targets)
+        discarded_rules = src_rules.filtered(lambda rule: rule._target_key() in dst_targets)
         self._check_source_rule_conflicts(src_rules - discarded_rules)
         discarded = [(rule.name, rule.partner_id.display_name) for rule in discarded_rules]
         discarded_rules.unlink()

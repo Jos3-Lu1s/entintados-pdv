@@ -1,5 +1,5 @@
 import { describe, expect, test } from "@odoo/hoot";
-import { resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import { resolveAgreement, resolveTintAgreement } from "@entintados_pdv/app/utils/agreement_rules";
 
 // Datos planos con la forma de los modelos del PDV: sin `setupPosEnv`, los modelos propios
 // (acuerdos, líneas, esquemas) no tienen datos simulados.
@@ -72,5 +72,45 @@ describe("entintados_pdv: agreement_rules", () => {
         }));
         expect(resolveAgreement(models(foreign), partner, product).originType).toBe("global");
         expect(resolveAgreement(models(foreign), { id: 3, discount: 0 }, product).type).toBe("none");
+    });
+
+    describe("acuerdo «Entintado»", () => {
+        const color = { id: 60 };
+        const otherColor = { id: 61 };
+        const tintRule = (id, values) =>
+            rule(id, { applied_on: "3_tint", product_id: product, tint_color_id: color, ...values });
+
+        test("precio fijo, descuento y sin acuerdo, como `_get_partner_tint_rule`", () => {
+            const fixed = tintRule(10, { rule_type: "fixed_price", fixed_price: 500 });
+            const result = resolveTintAgreement(models([fixed]), partner, product, color);
+            expect([result.type, result.originType, result.originLabel, result.price, result.rule])
+                .toEqual(["fixed_price", "fixed_price", "Precio fijo", 500, fixed]);
+
+            const discount = tintRule(11, { rule_type: "discount", discount: 10 });
+            const discounted = resolveTintAgreement(models([discount]), partner, product, color.id);
+            expect([discounted.type, discounted.originType, discounted.originLabel, discounted.discount])
+                .toEqual(["discount", "tint", "Entintado · 10%", 10]);
+
+            expect(resolveTintAgreement(models([]), partner, product, color).type).toBe("none");
+        });
+
+        test("solo la base y el color exactos, y solo del cliente", () => {
+            const discount = tintRule(12, { rule_type: "discount", discount: 10 });
+            expect(resolveTintAgreement(models([discount]), partner, product, otherColor).type).toBe("none");
+            expect(resolveTintAgreement(models([discount]), partner, { id: 12 }, color).type).toBe("none");
+            expect(resolveTintAgreement(models([discount]), otherPartner, product, color).type).toBe("none");
+            expect(resolveTintAgreement(models([discount]), partner, product, false).type).toBe("none");
+        });
+
+        test("los acuerdos de la base, de línea, de esquema y el global no son de entintado", () => {
+            const all = [schemeRule, lineRule, productRule];
+            expect(resolveTintAgreement(models(all), partner, product, color).type).toBe("none");
+        });
+
+        test("el acuerdo «Entintado» no aplica al producto vendido solo", () => {
+            const fixed = tintRule(13, { rule_type: "fixed_price", fixed_price: 500 });
+            expect(resolveAgreement(models([fixed]), otherPartner, product).type).toBe("none");
+            expect(resolveAgreement(models([fixed]), partner, product).originType).toBe("global");
+        });
     });
 });

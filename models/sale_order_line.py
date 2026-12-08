@@ -7,7 +7,7 @@ from odoo.tools import float_compare, format_amount
 from ..utils.origin_badge import COMBO_ORIGIN_PREFIX, FIXED_PRICE_LABEL, format_origin_badge
 from ..utils.pricing_selection import PRICE_ORIGINS, PRICING_RULE_TYPES
 
-AGREEMENT_DISCOUNT_TYPES = ('product', 'line', 'scheme', 'global')
+AGREEMENT_DISCOUNT_TYPES = ('product', 'line', 'scheme', 'global', 'tint')
 # Escritura de lo cobrado en la caja: la cantidad que `pos_sale` cuenta como facturada por el
 # propio ticket no impide la promoción que ese ticket cobró.
 POS_CHARGED_PRICES = object()

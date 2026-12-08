@@ -125,7 +125,7 @@
             </xpath>
             <xpath expr="//field[@name='order_line']/form//div[@name='discount']/parent::t" position="after">
                 <field name="discount_amount" readonly="1" groups="sale.group_discount_per_so_line"/>
-                <field name="pricing_rule_origin" string="Origen Acuerdo" readonly="1" force_save="1" invisible="not pricing_rule_origin" widget="badge" decoration-success="pricing_rule_type == 'fixed_price'" decoration-info="pricing_rule_type in ('product', 'line', 'scheme', 'global')" decoration-warning="pricing_rule_type == 'manual'" decoration-primary="pricing_rule_type == 'promo'"/>
+                <field name="pricing_rule_origin" string="Origen Acuerdo" readonly="1" force_save="1" invisible="not pricing_rule_origin" widget="badge" decoration-success="pricing_rule_type == 'fixed_price'" decoration-info="pricing_rule_type in ('product', 'line', 'scheme', 'global', 'tint')" decoration-warning="pricing_rule_type == 'manual'" decoration-primary="pricing_rule_type == 'promo'"/>
                 <field name="promo_available_info" string="Promoción" widget="promo_hint" options="{'selectable': false}" readonly="1" invisible="not promo_available_info"/>
             </xpath>
             <xpath expr="//field[@name='order_line']/kanban/field[@name='currency_id']" position="after">
@@ -148,7 +148,7 @@
             </xpath>
             <xpath expr="//field[@name='order_line']/kanban//field[@name='discount']/ancestor::t[1]" position="after">
                 <div invisible="not pricing_rule_origin and not promo_available_info">
-                    <field name="pricing_rule_origin" widget="badge" decoration-success="pricing_rule_type == 'fixed_price'" decoration-info="pricing_rule_type in ('product', 'line', 'scheme', 'global')" decoration-warning="pricing_rule_type == 'manual'" decoration-primary="pricing_rule_type == 'promo'"/>
+                    <field name="pricing_rule_origin" widget="badge" decoration-success="pricing_rule_type == 'fixed_price'" decoration-info="pricing_rule_type in ('product', 'line', 'scheme', 'global', 'tint')" decoration-warning="pricing_rule_type == 'manual'" decoration-primary="pricing_rule_type == 'promo'"/>
                     <field name="promo_available_info" widget="promo_hint" invisible="not promo_available_info"/>
                 </div>
             </xpath>
@@ -260,7 +260,7 @@
                 <field name="discount_amount" string="Desc. importe" readonly="1" groups="sale.group_discount_per_so_line"/>
                 <field name="pricing_rule_type" column_invisible="True"/>
                 <field name="pricing_rule_id" column_invisible="True"/>
-                <field name="pricing_rule_origin" string="Origen Acuerdo" readonly="1" force_save="1" optional="hide" widget="badge" decoration-success="pricing_rule_type == 'fixed_price'" decoration-info="pricing_rule_type in ('product', 'line', 'scheme', 'global')" decoration-warning="pricing_rule_type == 'manual'" decoration-primary="pricing_rule_type == 'promo'"/>
+                <field name="pricing_rule_origin" string="Origen Acuerdo" readonly="1" force_save="1" optional="hide" widget="badge" decoration-success="pricing_rule_type == 'fixed_price'" decoration-info="pricing_rule_type in ('product', 'line', 'scheme', 'global', 'tint')" decoration-warning="pricing_rule_type == 'manual'" decoration-primary="pricing_rule_type == 'promo'"/>
                 <field name="promo_available_info" string="Promoción disponible" optional="hide" widget="promo_hint" readonly="1" nolabel="1" width="32px"/>
             </xpath>
             <xpath expr="//field[@name='order_line']/list/field[@name='product_template_id']" position="attributes">

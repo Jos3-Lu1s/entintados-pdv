@@ -888,6 +888,42 @@ class TestSaleLinePromotion(TransactionCase):
         return order._apply_tint(formula, base, 1)
 
 
+    def _tint_agreement(self, line, **values):
+        """Acuerdo «Entintado» del cliente para la base y el color de `line`, ya aplicado."""
+        values.setdefault('rule_type', 'discount')
+        rule = self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '3_tint',
+            'product_id': line.product_id.id, 'tint_color_id': line.tint_snapshot['color_id'],
+            **values,
+        })
+        line.order_id._recompute_prices()
+        return rule
+
+    def test_promotion_replaces_tint_discount_agreement(self):
+        reward = self._create_program([{'discount': 20.0}]).reward_ids
+        line = self._tint_line(self._create_order())
+        agreement = self._tint_agreement(line, discount=5.0)
+        self.assertEqual((line.discount, line.pricing_rule_type, line.pricing_rule_id), (5.0, 'tint', agreement))
+
+        line.action_set_line_promotion(reward.id)
+        self.assertEqual((line.promo_reward_id, line.discount, line.pricing_rule_type), (reward, 20.0, 'promo'))
+
+        line.action_set_line_promotion(False)
+        self.assertFalse(line.promo_reward_id)
+        self.assertEqual((line.discount, line.pricing_rule_type, line.pricing_rule_origin),
+                         (5.0, 'tint', 'Entintado · 5%'))
+
+    def test_tint_fixed_price_agreement_blocks_promotion(self):
+        reward = self._create_program([{'discount': 20.0}]).reward_ids
+        line = self._tint_line(self._create_order())
+        self._tint_agreement(line, rule_type='fixed_price', fixed_price=150.0)
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (150.0, 0.0, 'fixed_price'))
+        self.assertEqual(line._get_line_promotion_block_reason(), 'Precio fijo de acuerdo')
+
+        line.action_set_line_promotion(reward.id)
+        self.assertFalse(line.promo_reward_id)
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (150.0, 0.0, 'fixed_price'))
+
     def test_bulk_button_with_tint_applies_to_all(self):
         reward = self._create_program([{'discount': 10.0}]).reward_ids
         order = self._create_order()
