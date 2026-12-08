@@ -193,6 +193,11 @@ class TestPricelistItemTint(TransactionCase):
 
     # --- Filtros que se llenan y se delimitan -----------------------------
 
+    def _applies(self, rule, base=None, formula=None, containers=1):
+        formula = self.formula if formula is None else formula
+        return rule._is_applicable_for_tint(
+            base or self.base, containers, formula.gallery_id, formula.color_id)
+
     def _new_tint_rule(self, **values):
         return self.items.new({
             'pricelist_id': self.pricelist.id,
@@ -272,47 +277,48 @@ class TestPricelistItemTint(TransactionCase):
     # --- Aplicabilidad a un entintado -------------------------------------
 
     def test_rule_without_filters_applies(self):
-        self.assertTrue(self._tint_rule()._is_applicable_for_tint(self.base, self.formula, 1))
+        self.assertTrue(self._applies(self._tint_rule()))
 
     def test_each_filter_must_match(self):
         matching = self._tint_rule(
             esquema_id=self.scheme.id, linea_id=self.line.id, tint_size_id=self.gallon.id,
             tint_base_type_id=self.deep.id, tint_gallery_id=self.gallery.id,
         )
-        self.assertTrue(matching._is_applicable_for_tint(self.base, self.formula, 1))
+        self.assertTrue(self._applies(matching))
 
         for field_name, value in (
             ('linea_id', self.other_line), ('tint_size_id', self.liter),
             ('tint_base_type_id', self.white), ('tint_gallery_id', self.other_gallery),
         ):
             rule = self._tint_rule(**{field_name: value.id})
-            self.assertFalse(rule._is_applicable_for_tint(self.base, self.formula, 1), field_name)
+            self.assertFalse(self._applies(rule), field_name)
 
     def test_base_and_color_must_match(self):
         rule = self._tint_rule(tint_base_product_id=self.base.id, tint_color_id=self.color.id)
 
-        self.assertTrue(rule._is_applicable_for_tint(self.base, self.formula, 1))
-        self.assertFalse(rule._is_applicable_for_tint(self.other_base, self.formula, 1))
-        self.assertFalse(rule._is_applicable_for_tint(self.base, self.other_formula, 1))
+        self.assertTrue(self._applies(rule))
+        self.assertFalse(self._applies(rule, base=self.other_base))
+        self.assertFalse(self._applies(rule, formula=self.other_formula))
 
-    def test_color_without_formula_comes_from_argument(self):
+    def test_unknown_color_or_gallery_never_matches(self):
+        no_gallery = self.env['tint.gallery']
+        no_color = self.env['tint.color']
         rule = self._tint_rule(tint_color_id=self.color.id)
-        no_formula = self.env['tint.color.formula']
 
-        self.assertTrue(rule._is_applicable_for_tint(self.base, no_formula, 1, color=self.color))
-        self.assertFalse(rule._is_applicable_for_tint(self.base, no_formula, 1, color=self.other_color))
-        self.assertFalse(rule._is_applicable_for_tint(self.base, no_formula, 1))
+        self.assertTrue(rule._is_applicable_for_tint(self.base, 1, no_gallery, self.color))
+        self.assertFalse(rule._is_applicable_for_tint(self.base, 1, no_gallery, self.other_color))
+        self.assertFalse(rule._is_applicable_for_tint(self.base, 1, no_gallery, no_color))
 
     def test_gallery_filter_needs_formula_gallery(self):
         rule = self._tint_rule(tint_gallery_id=self.gallery.id)
 
-        self.assertFalse(rule._is_applicable_for_tint(self.base, self.env['tint.color.formula'], 1))
+        self.assertFalse(rule._is_applicable_for_tint(self.base, 1, self.env['tint.gallery'], self.color))
 
     def test_min_quantity_counts_containers(self):
         rule = self._tint_rule(min_quantity=4)
 
-        self.assertFalse(rule._is_applicable_for_tint(self.base, self.formula, 3))
-        self.assertTrue(rule._is_applicable_for_tint(self.base, self.formula, 4))
+        self.assertFalse(self._applies(rule, containers=3))
+        self.assertTrue(self._applies(rule, containers=4))
 
     def test_product_rules_never_apply_to_tint(self):
         rule = self.items.create({
@@ -320,7 +326,7 @@ class TestPricelistItemTint(TransactionCase):
             'compute_price': 'percentage',
             'percent_price': 10.0,
         })
-        self.assertFalse(rule._is_applicable_for_tint(self.base, self.formula, 1))
+        self.assertFalse(self._applies(rule))
 
     def test_specificity_counts_filters(self):
         self.assertEqual(self._tint_rule()._tint_specificity(), (0, 0))
@@ -349,3 +355,4 @@ class TestPricelistItemTint(TransactionCase):
                            'base_pricelist_id', 'date_start', 'date_end', 'min_quantity'):
             self.assertIn(field_name, fields_loaded)
         self.assertIn('tint_container_qty', self.env['sale.order.line']._load_pos_data_fields(False))
+        self.assertIn('tint_color_id', self.env['pos.order.line']._load_pos_data_fields(False))

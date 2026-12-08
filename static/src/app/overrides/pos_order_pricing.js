@@ -6,7 +6,14 @@ import { patch } from "@web/core/utils/patch";
 import { _t } from "@web/core/l10n/translation";
 import { resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
 import { findPricelistRule, pricelistOriginLabel } from "@entintados_pdv/app/utils/pricelist_rules";
-import { isTintColorant, isTintedBase, TINT_PRICE_LABEL } from "@entintados_pdv/app/utils/tint_order";
+import {
+    hasTypedPrice,
+    isTintColorant,
+    isTintedBase,
+    refreshTintedBaseOrigin,
+    repriceTintedBase,
+    TINT_PRICE_LABEL,
+} from "@entintados_pdv/app/utils/tint_order";
 import {
     comboItemAgreementValues,
     comboItemPriceLabel,
@@ -25,11 +32,6 @@ function isAdvanceLine(order, line) {
             line.advance_source_ref ||
             (line.sale_order_origin_id && nativeAdvanceProduct && line.product_id?.id === nativeAdvanceProduct.id)
     );
-}
-
-/** Precio tecleado por el cajero: lo conservan la cantidad, la tarifa y el cliente. */
-function hasTypedPrice(line) {
-    return line.price_type === "manual" && line.price_origin === "manual";
 }
 
 function hasManualPricing(line) {
@@ -74,31 +76,33 @@ function writeDiscountAgreement(line, agreement) {
 patch(PosOrder.prototype, {
     setPartner(partner) {
         const result = super.setPartner(...arguments);
-        this.refreshOrderPricing({ partnerChanged: true });
+        this.refreshOrderPricing({ partnerChanged: true, repriceTints: true });
         return result;
     },
 
     setPricelist(pricelist) {
         const result = super.setPricelist(...arguments);
-        this.refreshOrderPricing();
+        this.refreshOrderPricing({ repriceTints: true });
         return result;
     },
 
     /**
-     * @param {{ partnerChanged?: boolean }} options - Con `partnerChanged`, el precio fijo
-     *     del cliente nuevo gana también sobre el precio y el descuento manuales.
+     * @param {{ partnerChanged?: boolean, repriceTints?: boolean }} options - Con
+     *     `partnerChanged`, el precio fijo del cliente nuevo gana también sobre el precio y el
+     *     descuento manuales. Con `repriceTints`, las bases entintadas toman la tarifa y el
+     *     cliente vigentes.
      */
-    refreshOrderPricing({ partnerChanged = false } = {}) {
+    refreshOrderPricing({ partnerChanged = false, repriceTints = false } = {}) {
         if (this.finalized) {
             return;
         }
         const partner = this.getPartner();
         for (const line of this.lines || []) {
-            this._refreshLinePricing(line, partner, partnerChanged);
+            this._refreshLinePricing(line, partner, partnerChanged, repriceTints);
         }
     },
 
-    _refreshLinePricing(line, partner, partnerChanged) {
+    _refreshLinePricing(line, partner, partnerChanged, repriceTints = false) {
         // Un reembolso conserva lo que se cobró; una recompensa nativa la maneja el core.
         if (line.refunded_orderline_id || line.is_reward_line || line.reward_id) {
             return;
@@ -129,11 +133,14 @@ patch(PosOrder.prototype, {
         });
 
         if (isTintedBase(line)) {
-            // El precio y su leyenda (con la tarifa, si la hubo) los fija el flujo de entintado.
-            if (line.price_origin !== "tint" || !line.price_origin_label) {
+            const details = repriceTints && repriceTintedBase(this, this, line);
+            if (details) {
+                this._writeLinePrice(line, details.finalPrice);
+                line.price_type = "manual";
                 line.price_origin = "tint";
-                line.price_origin_label = TINT_PRICE_LABEL;
+                line.price_origin_label = details.pricelistLabel || TINT_PRICE_LABEL;
             }
+            refreshTintedBaseOrigin(line);
             this._refreshTintedBaseAgreement(line, agreement);
             return;
         }

@@ -1,5 +1,10 @@
 import { describe, expect, test } from "@odoo/hoot";
-import { computeTintedPriceDetails } from "@entintados_pdv/app/utils/tint_order";
+import {
+    computeTintedPriceDetails,
+    refreshTintedBaseOrigin,
+    repriceTintedBase,
+    TINT_PRICE_LABEL,
+} from "@entintados_pdv/app/utils/tint_order";
 
 // Mismos datos que `TestTintPricelistPrice.test_same_price_as_pos` en Python: base 200,
 // colorantes 25 puntos a 2 y 20 puntos a 1.5 (lista 280), regla -10 % por línea y
@@ -58,6 +63,67 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
         // «Liquidar» en caja no tiene la fórmula: el color llega del snapshot.
         const settled = computeTintedPriceDetails(pos, base, null, null, doses, { pricelist: list, colorId: 60 });
         expect(settled.pricelistRule.id).toBe(2);
+    });
+
+    test("la base entintada del ticket sigue a la tarifa del pedido", () => {
+        const blue = { id: 60, gallery_id: { id: 30 } };
+        const tinted = {
+            product_id: base,
+            qty: 1,
+            tint_color_id: blue,
+            combo_line_ids: [
+                { is_tint_colorant: true, product_id: doses[0].colorant, unit_points: 25 },
+                { is_tint_colorant: true, product_id: doses[1].colorant, unit_points: 20 },
+            ],
+        };
+        const half = pricelist([
+            { id: 1, name: "Entintado: base + Azul", compute_price: "percentage", percent_price: 50,
+              tint_base_product_id: base, tint_color_id: blue },
+        ]);
+        const tenOff = pricelist([
+            { id: 2, name: "Entintado: Vinílica · Galón", compute_price: "percentage", percent_price: 10,
+              linea_id: line, tint_size_id: gallon },
+        ]);
+
+        expect(repriceTintedBase(pos, { pricelist_id: half }, tinted).finalPrice).toBe(150);
+        expect(repriceTintedBase(pos, { pricelist_id: tenOff }, tinted).finalPrice).toBe(252);
+        expect(repriceTintedBase(pos, { pricelist_id: false }, tinted).finalPrice).toBe(260);
+    });
+
+    test("la base con precio tecleado o sin color conserva su precio", () => {
+        const list = pricelist([{ id: 1, compute_price: "percentage", percent_price: 50 }]);
+        const tinted = {
+            product_id: base,
+            qty: 1,
+            tint_color_id: { id: 60, gallery_id: { id: 30 } },
+            combo_line_ids: [{ is_tint_colorant: true, product_id: doses[0].colorant, unit_points: 25 }],
+        };
+        expect(repriceTintedBase(pos, { pricelist_id: list }, tinted).finalPrice).toBe(150);
+        expect(repriceTintedBase(pos, { pricelist_id: list }, { ...tinted, price_type: "manual", price_origin: "manual" }))
+            .toBe(false);
+        expect(repriceTintedBase(pos, { pricelist_id: list }, { ...tinted, tint_color_id: false })).toBe(false);
+    });
+
+    test("un refresco del ticket no borra el precio tecleado del entintado", () => {
+        const typed = {
+            product_id: base,
+            qty: 1,
+            price_type: "manual",
+            price_origin: "manual",
+            price_origin_label: "Precio manual",
+            tint_color_id: { id: 60, gallery_id: { id: 30 } },
+            combo_line_ids: [{ is_tint_colorant: true, product_id: doses[0].colorant, unit_points: 25 }],
+        };
+        refreshTintedBaseOrigin(typed);
+        expect(typed.price_origin).toBe("manual");
+        expect(typed.price_origin_label).toBe("Precio manual");
+        const list = pricelist([{ id: 1, compute_price: "percentage", percent_price: 50 }]);
+        expect(repriceTintedBase(pos, { pricelist_id: list }, typed)).toBe(false);
+
+        const unlabeled = { price_type: "manual", price_origin: "fixed_price" };
+        refreshTintedBaseOrigin(unlabeled);
+        expect(unlabeled.price_origin).toBe("tint");
+        expect(unlabeled.price_origin_label).toBe(TINT_PRICE_LABEL);
     });
 
     test("sin tarifa vale el precio de lista ajustado al rango", () => {

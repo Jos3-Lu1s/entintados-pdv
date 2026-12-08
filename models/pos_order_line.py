@@ -11,6 +11,7 @@ class PosOrderLine(models.Model):
     _inherit = 'pos.order.line'
 
     tint_color_code = fields.Char(string='Código del color entintado', readonly=True, copy=False)
+    tint_color_id = fields.Many2one('tint.color', string='Color del entintado', readonly=True, copy=False)
     tint_group_key = fields.Char(compute='_compute_tint_order_group')
     tint_group_name = fields.Char(string='Entintado', compute='_compute_tint_order_group')
     tint_line_role = fields.Selection([
@@ -131,6 +132,7 @@ class PosOrderLine(models.Model):
             'pricing_rule_origin',
             'pricing_rule_id',
             'tint_color_code',
+            'tint_color_id',
             'price_origin',
             'price_origin_label',
             'promo_reward_id',

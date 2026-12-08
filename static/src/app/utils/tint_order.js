@@ -172,6 +172,53 @@ export function computeTintedPriceDetails(
     };
 }
 
+/** Precio tecleado por el cajero: lo conservan la cantidad, la tarifa y el cliente. */
+export function hasTypedPrice(line) {
+    return line.price_type === "manual" && line.price_origin === "manual";
+}
+
+/**
+ * Origen del precio de una base entintada: lo fija el flujo de entintado, con la leyenda de
+ * su tarifa si la hubo. Un precio tecleado por el cajero conserva su origen manual.
+ */
+export function refreshTintedBaseOrigin(line) {
+    if (hasTypedPrice(line)) {
+        return;
+    }
+    if (line.price_origin !== "tint" || !line.price_origin_label) {
+        line.price_origin = "tint";
+        line.price_origin_label = TINT_PRICE_LABEL;
+    }
+}
+
+/**
+ * Precio de una base entintada del ticket con la tarifa y el cliente vigentes del pedido.
+ * Parte de los puntos de sus colorantes y de los precios cargados en la caja; la galería y
+ * el color salen de `tint_color_id`. Devuelve `false` si el cajero tecleó el precio o si la
+ * línea no conoce su color: en ambos casos conserva su precio.
+ *
+ * @param {Object} pos - Servicio POS (o un objeto con `models` y `currency`)
+ * @param {Object} order - Pedido de la caja
+ * @param {Object} line - Base entintada
+ * @returns {Object|false} El resultado de `computeTintedPriceDetails`
+ */
+export function repriceTintedBase(pos, order, line) {
+    const colorId = recordId(line.tint_color_id);
+    if (!colorId || hasTypedPrice(line)) {
+        return false;
+    }
+    const color = pos.models?.["tint.color"]?.get?.(colorId) || line.tint_color_id;
+    const doses = (line.combo_line_ids || [])
+        .filter(isTintColorant)
+        .map((child) => ({ colorant: child.product_id, points: tintDose(child, line) }));
+    return computeTintedPriceDetails(pos, line.product_id, null, order.getPartner?.() || null, doses, {
+        pricelist: orderPricelist(order),
+        containers: line.getQuantity?.() || line.qty || 1,
+        galleryId: recordId(color?.gallery_id) || false,
+        colorId,
+    });
+}
+
 /** Tarifa del pedido con la que se valúan los entintados. */
 export function orderPricelist(order) {
     return order?.pricelist_id || false;
@@ -263,6 +310,7 @@ export async function addTintedBaseToOrder(
             combo_line_ids: comboLines,
             is_tinted_base: true,
             tint_color_code: color?.code || false,
+            tint_color_id: pos.models["tint.color"]?.get(recordId(formula?.color_id) || color?.id) || false,
         },
         {
             price_unit: finalUnitPrice,

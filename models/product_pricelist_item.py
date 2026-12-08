@@ -203,16 +203,10 @@ class ProductPricelistItem(models.Model):
             target = 0
         return target, sum(1 for name in TINT_FILTERS if self[name])
 
-    def _is_applicable_for_tint(self, base, formula, containers, color=None):
-        """La regla aplica a un entintado de `containers` envases de `base` con la fórmula `formula`.
-
-        Sin fórmula, el color del entintado llega en `color`.
-        """
+    def _is_applicable_for_tint(self, base, containers, gallery, color):
+        """La regla aplica a un entintado de `containers` envases de `base` con la galería
+        `gallery` y el color `color` de su fórmula (registros vacíos si no se conocen)."""
         self.ensure_one()
-        if formula:
-            color = formula.color_id
-        elif color is None:
-            color = self.env['tint.color']
         if self.display_applied_on != TINT_APPLIED_ON:
             return False
         if self.min_quantity and containers < self.min_quantity:
@@ -222,7 +216,7 @@ class ProductPricelistItem(models.Model):
             (self.linea_id, base.lines_product_id),
             (self.tint_size_id, base.tint_size_id),
             (self.tint_base_type_id, base.tint_base_type_id),
-            (self.tint_gallery_id, formula.gallery_id if formula else self.env['tint.gallery']),
+            (self.tint_gallery_id, gallery),
             (self.tint_base_product_id, base),
             (self.tint_color_id, color),
         )
@@ -236,7 +230,7 @@ class ProductPricelistItem(models.Model):
         company = self.env.company
         if self.base == 'pricelist' and self.base_pricelist_id:
             price, _rule = self.base_pricelist_id._get_tint_price(
-                tint['base'], tint['formula'], tint['containers'], tint['list_price'], date)
+                tint['base'], tint['containers'], tint['list_price'], date, tint['gallery'], tint['color'])
             src_currency = self.base_pricelist_id.currency_id
         else:
             price, src_currency = tint['list_price'], company.currency_id

@@ -448,6 +448,12 @@ class TestTintPricelistPrice(TransactionCase):
         self.range.write({'price_max': 260})
         self.assertEqual(self._price(order=order), 130)
 
+        # El snapshot guarda los precios de lista crudos en moneda de la compañía.
+        snapshot = order._apply_tint(self.formula, self.base, 1).tint_snapshot
+        self.assertEqual(snapshot['list_price'], 150)
+        self.assertEqual(snapshot['base_list_price'], 200)
+        self.assertEqual(snapshot['colorants_list_price'], 100)
+
     # --- Paridad con la caja ----------------------------------------------
 
     def test_same_price_as_pos(self):
@@ -468,3 +474,25 @@ class TestTintPricelistPrice(TransactionCase):
         details = self._details()
         self.assertEqual(details['list_price'], 280)
         self.assertEqual((details['price'], details['status']), (252, 'normal'))
+
+    def test_same_reprice_as_pos(self):
+        """Mismos datos que «la base entintada del ticket sigue a la tarifa del pedido» en
+        `static/tests/unit/tint_order.test.js`: el entintado de lista 280 se agrega sin regla
+        (260 por el rango) y, al cambiar a una tarifa con -10 % por línea y presentación,
+        Ventas y caja cobran 252."""
+        second = self.env['product.product'].create({
+            'name': 'Colorante tarifa 3', 'default_code': 'TINT-PL-COL3',
+            'tint_role': 'colorant', 'uom_id': self.point.id, 'list_price': 1.5,
+            'taxes_id': [Command.clear()], 'is_storable': True,
+        })
+        self.formula.line_ids = [Command.clear(),
+                                 Command.create({'colorant_id': self.colorant.id, 'points': 25, 'sequence': 1}),
+                                 Command.create({'colorant_id': second.id, 'points': 20, 'sequence': 2})]
+        self.range.write({'price_min': 150, 'price_max': 260})
+        order = self._order(self.env['product.pricelist'].create({'name': 'Tarifa sin regla'}))
+        line = order._apply_tint(self.formula, self.base, 1)
+        self.assertEqual(line.price_unit, 260)
+
+        self._rule(percent_price=10, linea_id=self.line.id, tint_size_id=self.gallon.id)
+        order.pricelist_id = self.pricelist
+        self.assertEqual(line.price_unit, 252)

@@ -48,31 +48,33 @@ class ProductPricelist(models.Model):
             },
         }
 
-    def _get_tint_rule(self, base, formula, containers, date):
+    def _get_tint_rule(self, base, containers, date, gallery, color):
         """Regla «Entintado» vigente que aplica; con varias, la de mayor `_tint_specificity`."""
         self.ensure_one()
         rules = self.item_ids.filtered(lambda rule: (
             rule.display_applied_on == TINT_APPLIED_ON
             and (not rule.date_start or rule.date_start <= date)
             and (not rule.date_end or rule.date_end >= date)
-            and rule._is_applicable_for_tint(base, formula, containers)
+            and rule._is_applicable_for_tint(base, containers, gallery, color)
         ))
         return rules.sorted(lambda rule: (rule._tint_specificity(), rule.min_quantity, rule.id), reverse=True)[:1]
 
-    def _get_tint_price(self, base, formula, containers, list_price, date):
+    def _get_tint_price(self, base, containers, list_price, date, gallery, color):
         """Precio de un entintado según esta tarifa, en su moneda, y la regla usada.
 
         `list_price` es el precio de lista del entintado (base más colorantes) en la moneda
-        de la compañía. Sin regla que aplique, el entintado vale su precio de lista.
+        de la compañía; `gallery` y `color` son los de su fórmula. Sin regla que aplique, el
+        entintado vale su precio de lista.
         """
         self.ensure_one()
-        rule = self._get_tint_rule(base, formula, containers, date)
+        rule = self._get_tint_rule(base, containers, date, gallery, color)
         if not rule:
             company = self.env.company
             return company.currency_id._convert(list_price, self.currency_id, company, date, round=False), rule
         price = rule._compute_price(
             base, containers, base.uom_id, date, currency=self.currency_id,
-            tint={'base': base, 'formula': formula, 'containers': containers, 'list_price': list_price},
+            tint={'base': base, 'containers': containers, 'list_price': list_price,
+                  'gallery': gallery, 'color': color},
         )
         return price, rule
 
