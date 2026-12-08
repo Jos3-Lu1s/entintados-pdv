@@ -80,15 +80,15 @@ class TestProductStockLookup(TransactionCase):
         return self.env['sale.order'].create({'partner_id': partner.id, 'warehouse_id': self.warehouse.id,
             'order_line': [(0, 0, {'product_id': self.product.id, 'product_uom_qty': quantity})]})
 
-    def test_sale_lookup_defaults_to_current_users_warehouse(self):
+    def test_sale_lookup_does_not_default_to_current_users_warehouse(self):
         self.env.user.with_company(self.env.company).property_warehouse_id = self.second
         order = self._order()
         action = order.action_check_branch_stock()
         wizard = self.env['product.stock.lookup'].with_context(**action['context'])
-        self.assertEqual(wizard.default_get(['warehouse_id'])['warehouse_id'], self.second.id)
+        self.assertFalse(wizard.browse(action['res_id']).warehouse_id)
         self.assertEqual(order.warehouse_id, self.warehouse)
 
-    def test_sale_lookup_shows_other_branches_with_preferred_warehouse_selected(self):
+    def test_sale_lookup_shows_other_branches_on_every_product_page(self):
         company = self.env.company
         branch = self.env['res.company'].create({'name': 'Sucursal consulta QA', 'parent_id': company.id})
         remote = self.env['stock.warehouse'].with_company(branch).create({
@@ -97,13 +97,24 @@ class TestProductStockLookup(TransactionCase):
         self.env['stock.quant'].with_company(branch)._update_available_quantity(
             self.product, remote.lot_stock_id, 5,
         )
+        self.env['stock.quant'].with_company(branch)._update_available_quantity(
+            self.other, remote.lot_stock_id, 8,
+        )
         order = self._order()
-        wizard = self.env['product.stock.lookup'].with_context(allowed_company_ids=(company | branch).ids).create({
-            'sale_order_id': order.id, 'sale_line_id': order.order_line.id, 'warehouse_id': self.warehouse.id,
+        self.env['sale.order.line'].create({
+            'order_id': order.id, 'product_id': self.other.id, 'product_uom_qty': 1,
         })
-        self.assertEqual(wizard.line_ids[0].warehouse_id, self.warehouse)
+        action = order.with_context(allowed_company_ids=(company | branch).ids).action_check_branch_stock()
+        wizard = self.env['product.stock.lookup'].with_context(**action['context']).browse(action['res_id'])
+        self.assertIn(self.warehouse, wizard.line_ids.warehouse_id)
         self.assertIn(self.second, wizard.line_ids.warehouse_id)
         self.assertEqual(wizard.line_ids.filtered(lambda row: row.warehouse_id == remote).available, 5)
+        next_page = wizard.action_next_product()
+        self.assertEqual(next_page['res_id'], wizard.id)
+        self.assertFalse(wizard.warehouse_id)
+        self.assertIn(self.warehouse, wizard.line_ids.warehouse_id)
+        self.assertIn(self.second, wizard.line_ids.warehouse_id)
+        self.assertEqual(wizard.line_ids.filtered(lambda row: row.warehouse_id == remote).available, 8)
 
     def test_order_button_replaces_inventory_menu_and_line_icons(self):
         convert_file(self.env, 'entintados_pdv', 'wizards/product_stock_lookup_views.xml', {}, mode='update')
@@ -114,7 +125,7 @@ class TestProductStockLookup(TransactionCase):
         order = self._order()
         action = order.action_check_branch_stock()
         self.assertEqual(action['context']['default_sale_order_id'], order.id)
-        with Form(self.env['product.stock.lookup'].with_context(**action['context'])) as form:
+        with Form(self.env['product.stock.lookup'].with_context(**action['context']).browse(action['res_id'])) as form:
             self.assertEqual(form.product_id, self.product)
         wizard = form.record
         self.assertEqual(wizard.order_product_ids, self.product)

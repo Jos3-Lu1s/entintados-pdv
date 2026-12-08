@@ -151,6 +151,9 @@ Catálogo de entintado
             "entintados_pdv/static/src/app/overrides/add_info_popup.xml",
         ],
         "web.assets_backend": [
+            "entintados_pdv/static/src/fields/branch_supply_method.js",
+            "entintados_pdv/static/src/fields/branch_warehouse_route.js",
+            "entintados_pdv/static/src/views/branch_availability.scss",
             "entintados_pdv/static/src/views/sale_order_controls.scss",
             "entintados_pdv/static/src/views/branch_cash_cut_groups.js",
             "entintados_pdv/static/src/fields/pos_tint_grouped_lines.js",

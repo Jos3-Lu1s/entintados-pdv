@@ -18,19 +18,13 @@
                                 string="Sucursales de resurtido" class="btn-link" icon="oi-arrow-right"/>
                     </setting>
                     <setting string="Departamento de control de almacén" company_dependent="1"
-                             help="Los empleados vinculados a usuarios de este departamento autorizan traslados y revisan físicamente las recepciones.">
+                             help="Los empleados vinculados a usuarios de este departamento autorizan traslados.">
                         <field name="stock_control_department_id" options="{'no_create': True}"
                                domain="['|', ('company_id', '=', False), ('company_id', '=', company_id)]"/>
                     </setting>
                     <setting string="Plazo de aclaraciones" company_dependent="1"
                              help="Días naturales desde la apertura. Cada movimiento puede tener su propio plazo. Cero indica vencimiento el mismo día.">
                         <field name="stock_clarification_days"/>
-                    </setting>
-                    <setting string="Firma de autorización de traslado" company_dependent="1">
-                        <field name="stock_require_signature"/>
-                    </setting>
-                    <setting string="Evidencias de revisión física" company_dependent="1">
-                        <field name="stock_require_receipt_evidence"/>
                     </setting>
                     <setting string="Comparación de compras, recepciones y facturas" company_dependent="1"
                              help="Las diferencias se muestran en los documentos. Puedes bloquear facturas que excedan las cantidades recibidas, según la unidad de medida del producto.">
@@ -88,10 +82,6 @@
         <field name="arch" type="xml">
             <xpath expr="//header" position="inside">
                 <field name="branch_direction" invisible="1"/>
-                <field name="transfer_authorization_state" widget="badge"
-                       invisible="picking_type_code != 'internal' and branch_direction != 'outbound'"
-                       decoration-success="transfer_authorization_state == 'approved'"
-                       decoration-warning="transfer_authorization_state == 'pending'"/>
             </xpath>
             <xpath expr="//notebook" position="inside">
                 <page name="osel_stock_control" string="Control de almacén"
@@ -100,7 +90,6 @@
                     <field name="can_control_stock" invisible="1"/>
                     <group invisible="picking_type_code != 'internal' and branch_direction != 'outbound'">
                         <group string="Autorización de traslado">
-                            <field name="control_signature" widget="signature" readonly="state in ('done', 'cancel')"/>
                             <field name="evidence_attachment_ids" widget="many2many_binary" readonly="state in ('done', 'cancel')"/>
                             <button name="action_approve_internal_transfer" type="object" string="Autorizar traslado"
                                     class="btn-primary" invisible="not can_control_stock or state in ('done', 'cancel')"/>
@@ -110,17 +99,9 @@
                             <field name="transfer_approved_at"/>
                         </group>
                     </group>
-                    <group string="Revisión física" invisible="not purchase_receipt">
-                        <group>
-                            <field name="physical_review_notes" readonly="state in ('done', 'cancel')"/>
-                            <field name="evidence_attachment_ids" widget="many2many_binary" readonly="state in ('done', 'cancel')"/>
-                            <button name="action_review_purchase_receipt" type="object" string="Registrar revisión física"
-                                    class="btn-primary" invisible="not can_control_stock or state in ('done', 'cancel')"/>
-                        </group>
-                        <group>
-                            <field name="physical_review_by"/>
-                            <field name="physical_review_at"/>
-                        </group>
+                    <group string="Evidencias y comentarios" invisible="not purchase_receipt">
+                        <field name="evidence_attachment_ids" widget="many2many_binary" readonly="state in ('done', 'cancel')"/>
+                        <field name="physical_review_notes" readonly="state in ('done', 'cancel')"/>
                     </group>
                     <group string="Recolección" invisible="picking_type_code != 'internal' and branch_direction != 'outbound'">
                         <field name="collected_by"/>
@@ -128,7 +109,6 @@
                         <button name="action_record_collection" type="object" string="Registrar recolección"
                                 invisible="state in ('done', 'cancel') or collected_at"/>
                     </group>
-                    <field name="receipt_comparison" nolabel="1" invisible="not purchase_receipt"/>
                 </page>
                 <page name="osel_stock_clarification" string="Aclaraciones">
                     <group>
@@ -156,6 +136,12 @@
                 <field name="branch_source_picking_id" invisible="1"/>
                 <button name="action_view_branch_source" type="object" string="Salida de origen"
                         icon="fa-exchange" class="oe_stat_button" invisible="not branch_source_picking_id"/>
+                <field name="branch_receipt_transfer_ids" invisible="1"/>
+                <button name="action_view_branch_receipt_transfers" type="object" string="Traslados internos"
+                        icon="fa-exchange" class="oe_stat_button" invisible="not branch_receipt_transfer_ids"/>
+                <field name="branch_purchase_receipt_id" invisible="1"/>
+                <button name="action_view_branch_purchase_receipt" type="object" string="Recepción de compra"
+                        icon="fa-truck" class="oe_stat_button" invisible="not branch_purchase_receipt_id"/>
             </xpath>
         </field>
     </record>
@@ -200,10 +186,6 @@
         <field name="arch" type="xml">
             <xpath expr="//search" position="inside">
                 <field name="branch_request_id" string="Solicitud SRO"/>
-                <filter name="osel_waiting_approval" string="Esperando aprobación de traslado"
-                        domain="[('state', 'not in', ['done', 'cancel']), ('transfer_authorization_state', '=', 'pending')]"/>
-                <filter name="osel_physical_review_pending" string="Revisión física pendiente"
-                        domain="[('picking_type_code', '=', 'incoming'), ('purchase_id', '!=', False), ('state', 'not in', ['done', 'cancel']), ('physical_review_by', '=', False)]"/>
                 <filter name="osel_clarifications" string="Aclaraciones abiertas"
                         domain="[('clarification_state', '=', 'open')]"/>
                 <filter name="osel_overdue_clarifications" string="Aclaraciones vencidas"
@@ -247,7 +229,7 @@
                            options="{'no_quick_create': True}"/>
                     <field name="branch_requisition_allowed" string="Solicita resurtido" readonly="1"/>
                     <field name="stock_clarification_days" optional="hide"/>
-                    <field name="partner_id" readonly="1" optional="hide"/>
+                    <field name="partner_id" readonly="1" required="0" optional="hide"/>
                     <field name="child_ids" widget="many2many_tags" optional="hide"/>
                 </list>
             </xpath>
