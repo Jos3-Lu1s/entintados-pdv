@@ -417,12 +417,12 @@ class TestTintPricelistPrice(TransactionCase):
         details = self._details()
         self.assertEqual((details['price'], details['status']), (280, 'pricelist_fixed'))
 
-    # --- Acuerdo «Entintado» del cliente ----------------------------------
+    # --- Acuerdo de entintado (base y color) del cliente ----------------------------------
 
     def _tint_agreement(self, partner=None, **values):
         values.setdefault('rule_type', 'discount')
         return self.env['res.partner.discount.rule'].create({
-            'partner_id': (partner or self.partner).id, 'applied_on': '3_tint',
+            'partner_id': (partner or self.partner).id, 'applied_on': '0_product',
             'product_id': self.base.id, 'tint_color_id': self.color.id,
             **values,
         })
@@ -597,9 +597,9 @@ class TestTintPricelistPrice(TransactionCase):
         self.assertEqual((details['price'], details['status']), (252, 'normal'))
 
     def test_same_agreement_as_pos(self):
-        """Mismos datos que «paridad con Ventas: acuerdo «Entintado»» en
+        """Mismos datos que «paridad con Ventas: acuerdo de entintado» en
         `static/tests/unit/tint_order.test.js`: base 200, colorantes 50 puntos a 2 (lista 300),
-        regla «Entintado» -10 % (270), rango 150-260 y acuerdo «Entintado» del 5 %. Ventas y
+        regla «Entintado» -10 % (270), rango 150-260 y acuerdo de entintado del 5 %. Ventas y
         caja cobran 260 con 5 % de descuento."""
         self.range.write({'price_min': 150, 'price_max': 260})
         self._rule(percent_price=10)

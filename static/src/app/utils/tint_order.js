@@ -87,9 +87,9 @@ export function resolvePresentationRange(pos, baseProduct) {
 /**
  * Calcula los detalles completos del precio entintado, igual que `sale.order._tint_price_details`.
  *
- * Un acuerdo «Entintado» de precio fijo del cliente gana: es el precio del entintado, sin tarifa
- * ni rango. Si no, la regla «Entintado» de la tarifa se aplica al precio de lista (base más
- * colorantes) y el resultado se ajusta al rango de la presentación, salvo que la regla sea de
+ * Un acuerdo de precio fijo del cliente para la base y el color gana: es el precio del
+ * entintado, sin tarifa ni rango. Si no, la regla «Entintado» de la tarifa se aplica al precio
+ * de lista (base más colorantes) y el resultado se ajusta al rango de la presentación, salvo que la regla sea de
  * precio fijo. El descuento del acuerdo va aparte, en el descuento de la línea (`agreement`).
  * `doses` permite reutilizar las dosis que el llamador ya calculó.
  *
@@ -117,7 +117,7 @@ export function computeTintedPriceDetails(
     const listBasePrice =
         baseProduct?.lst_price ?? baseProduct?.product_tmpl_id?.list_price ?? 0;
     const basePrice = listBasePrice;
-    // Solo el acuerdo «Entintado» de la base y el color: su precio fijo es el del entintado.
+    // Solo el acuerdo de producto de la base con el color: su precio fijo es el del entintado.
     const agreement = resolveTintAgreement(pos?.models, partner, baseProduct, colorId, {
         currency: pos?.currency,
     });

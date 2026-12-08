@@ -58,7 +58,7 @@ const schemeRule = {
     discount: 15, fixed_price: 0,
 };
 const tintRule = (values) => ({
-    id: 9, partner_id: partner, applied_on: '3_tint', product_id: base, tint_color_id: color,
+    id: 9, partner_id: partner, applied_on: '0_product', product_id: base, tint_color_id: color,
     discount: 0, fixed_price: 0, ...values,
 });
 
@@ -96,13 +96,13 @@ function order(rules, lines, { orderPartner = partner } = {}) {
     return record;
 }
 
-test('sin acuerdo «Entintado», la base entintada no toma el descuento de esquema del cliente', () => {
+test('sin acuerdo de entintado, la base entintada no toma el descuento de esquema del cliente', () => {
     const line = tintedBase();
     order([schemeRule], [line]).refreshOrderPricing();
     assert.deepEqual([line.discount, line.pricing_rule_type, line.pricing_rule_id], [0, 'none', false]);
 });
 
-test('con acuerdo «Entintado» de descuento, la base lo toma con su badge', () => {
+test('con acuerdo de entintado de descuento, la base lo toma con su badge', () => {
     const rule = tintRule({ rule_type: 'discount', discount: 10 });
     const line = tintedBase();
     order([schemeRule, rule], [line]).refreshOrderPricing();
@@ -132,7 +132,7 @@ test('el acuerdo de un producto vendido solo no cambia', () => {
     assert.equal(agreementForLine(order([schemeRule], [plain]), plain).originType, 'scheme');
 });
 
-test('las promociones vuelven al acuerdo «Entintado» de la base entintada', () => {
+test('las promociones vuelven al acuerdo de entintado de la base entintada', () => {
     const rule = tintRule({ rule_type: 'discount', discount: 10 });
     const line = tintedBase();
     const result = agreementForLine(order([schemeRule, rule], [line]), line);

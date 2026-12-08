@@ -191,8 +191,8 @@ class SaleOrder(models.Model):
     def _tint_price_from_list(self, base, containers, base_list_price, colorants_list_price, gallery, color):
         """Precio por envase de un entintado a partir de sus precios de lista.
 
-        Un acuerdo «Entintado» de precio fijo del cliente gana: es el precio del entintado, sin
-        tarifa ni rango. Si no, la regla «Entintado» de la tarifa se aplica al precio de lista
+        Un acuerdo de precio fijo del cliente para la base y el color gana: es el precio del
+        entintado, sin tarifa ni rango. Si no, la regla «Entintado» de la tarifa se aplica al precio de lista
         (base más colorantes) y el resultado se ajusta al rango de la presentación, salvo que la
         regla sea de precio fijo. El descuento del acuerdo va aparte, en el descuento de la línea.
         """
@@ -409,7 +409,7 @@ class SaleOrderLine(models.Model):
         return self.tint_snapshot or {}
 
     def _get_agreement_rule(self, product=None):
-        # Un entintado solo toma el acuerdo «Entintado» de su base y su color.
+        # Un entintado solo toma el acuerdo de producto de su base con su color.
         recipe = self._tint_recipe()
         if not recipe:
             return super()._get_agreement_rule(product)
@@ -448,7 +448,7 @@ class SaleOrderLine(models.Model):
         return self._tint_recipe().get('pos_discount', 0)
 
     def _promotion_fallback_values(self):
-        # La base entintada vuelve a su acuerdo «Entintado» o, sin él, a su descuento propio.
+        # La base entintada vuelve al acuerdo de su base y su color o, sin él, a su descuento propio.
         if not self._tint_recipe():
             return super()._promotion_fallback_values()
         rule = self._get_agreement_rule()

@@ -307,8 +307,8 @@ export class TintFormulaPopup extends Component {
     }
 
     /**
-     * Renglón del acuerdo «Entintado» de descuento del cliente: «Acuerdo Entintado · 10%», lo que
-     * descuenta por envase y el precio neto. Va aparte del precio a cobrar, como el descuento
+     * Renglón del acuerdo de descuento del cliente para la base y el color: «Acuerdo Entintado
+     * · 10%», lo que descuenta por envase y el precio neto. Va aparte del precio a cobrar, como el descuento
      * de la línea.
      */
     get agreementDiscountRow() {

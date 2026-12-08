@@ -74,11 +74,11 @@ describe("entintados_pdv: agreement_rules", () => {
         expect(resolveAgreement(models(foreign), { id: 3, discount: 0 }, product).type).toBe("none");
     });
 
-    describe("acuerdo «Entintado»", () => {
+    describe("acuerdo de entintado (producto base con color)", () => {
         const color = { id: 60 };
         const otherColor = { id: 61 };
         const tintRule = (id, values) =>
-            rule(id, { applied_on: "3_tint", product_id: product, tint_color_id: color, ...values });
+            rule(id, { applied_on: "0_product", product_id: product, tint_color_id: color, ...values });
 
         test("precio fijo, descuento y sin acuerdo, como `_get_partner_tint_rule`", () => {
             const fixed = tintRule(10, { rule_type: "fixed_price", fixed_price: 500 });
@@ -107,10 +107,19 @@ describe("entintados_pdv: agreement_rules", () => {
             expect(resolveTintAgreement(models(all), partner, product, color).type).toBe("none");
         });
 
-        test("el acuerdo «Entintado» no aplica al producto vendido solo", () => {
+        test("el acuerdo con color no aplica al producto vendido solo", () => {
             const fixed = tintRule(13, { rule_type: "fixed_price", fixed_price: 500 });
             expect(resolveAgreement(models([fixed]), otherPartner, product).type).toBe("none");
             expect(resolveAgreement(models([fixed]), partner, product).originType).toBe("global");
+        });
+
+        test("la base sola toma su acuerdo sin color y el entintado, el de su color", () => {
+            const tint = tintRule(14, { rule_type: "discount", discount: 10 });
+            const all = [tint, productRule];
+            const alone = resolveAgreement(models(all), partner, product);
+            expect([alone.originType, alone.rule]).toEqual(["product", productRule]);
+            const tinted = resolveTintAgreement(models(all), partner, product, color);
+            expect([tinted.originType, tinted.rule]).toEqual(["tint", tint]);
         });
     });
 });

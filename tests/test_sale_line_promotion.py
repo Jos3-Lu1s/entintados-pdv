@@ -889,10 +889,10 @@ class TestSaleLinePromotion(TransactionCase):
 
 
     def _tint_agreement(self, line, **values):
-        """Acuerdo «Entintado» del cliente para la base y el color de `line`, ya aplicado."""
+        """Acuerdo de entintado (base y color) del cliente para la base y el color de `line`, ya aplicado."""
         values.setdefault('rule_type', 'discount')
         rule = self.env['res.partner.discount.rule'].create({
-            'partner_id': self.partner.id, 'applied_on': '3_tint',
+            'partner_id': self.partner.id, 'applied_on': '0_product',
             'product_id': line.product_id.id, 'tint_color_id': line.tint_snapshot['color_id'],
             **values,
         })

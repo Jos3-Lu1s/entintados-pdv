@@ -187,7 +187,7 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
         });
     });
 
-    test("origen con acuerdo «Entintado» de precio fijo", () => {
+    test("origen con acuerdo de entintado de precio fijo", () => {
         const details = {
             isFixedPrice: true, basePrice: 200, colorantsPrice: 80, listPrice: 280,
             theoreticalPrice: 500, finalPrice: 500, status: "normal", pricelistRule: null,
@@ -254,7 +254,7 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
         ));
     });
 
-    describe("acuerdo «Entintado» del cliente", () => {
+    describe("acuerdo de entintado del cliente", () => {
         const partner = { id: 1, discount: 0.05 };
         const color = { id: 60, gallery_id: { id: 30 } };
         const otherColor = { id: 61, gallery_id: { id: 30 } };
@@ -275,7 +275,7 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
         }
 
         function agreement(values) {
-            return { id: 90, partner_id: partner, applied_on: "3_tint", product_id: base,
+            return { id: 90, partner_id: partner, applied_on: "0_product", product_id: base,
                      tint_color_id: color, discount: 0, fixed_price: 0, ...values };
         }
 
@@ -329,7 +329,7 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
             expect(details.agreement.type).toBe("none");
         });
 
-        test("paridad con Ventas: acuerdo «Entintado»", () => {
+        test("paridad con Ventas: acuerdo de entintado", () => {
             // `TestTintPricelistPrice.test_same_agreement_as_pos` en Python: base 200, colorantes
             // 50 puntos a 2 (lista 300), regla -10 % (270), rango 150-260 y acuerdo del 5 %.
             // Ventas y caja cobran 260 con 5 % de descuento.

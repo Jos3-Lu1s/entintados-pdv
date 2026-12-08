@@ -133,7 +133,7 @@ class TestSaleTint(TransactionCase):
         self.assertEqual(self._order()._tint_price_details(self.formula, self.base)['status'], 'max')
         self.assertEqual(self._order()._apply_tint(self.formula, self.base, 1).price_unit, 210)
         self.env['res.partner.discount.rule'].create({
-            'partner_id': self.partner.id, 'product_id': self.base.id, 'applied_on': '3_tint',
+            'partner_id': self.partner.id, 'product_id': self.base.id, 'applied_on': '0_product',
             'tint_color_id': self.color.id, 'rule_type': 'fixed_price', 'fixed_price': 124,
         })
         fixed_order = self._order()
@@ -423,7 +423,7 @@ class TestSaleTint(TransactionCase):
             'name': 'Cliente precio fijo entintado', 'is_customer': True, 'phone': '5512349999',
         })
         self.env['res.partner.discount.rule'].create({
-            'partner_id': partner.id, 'product_id': self.base.id, 'applied_on': '3_tint',
+            'partner_id': partner.id, 'product_id': self.base.id, 'applied_on': '0_product',
             'tint_color_id': self.color.id, 'rule_type': 'fixed_price', 'fixed_price': 174,
         })
 
@@ -644,7 +644,7 @@ class TestSaleTint(TransactionCase):
     def _tint_agreement(self, **values):
         values.setdefault('rule_type', 'discount')
         return self.env['res.partner.discount.rule'].create({
-            'partner_id': self.partner.id, 'applied_on': '3_tint',
+            'partner_id': self.partner.id, 'applied_on': '0_product',
             'product_id': self.base.id, 'tint_color_id': self.color.id,
             **values,
         })

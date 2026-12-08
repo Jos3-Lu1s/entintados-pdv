@@ -156,7 +156,7 @@ patch(PosOrder.prototype, {
                 });
             }
             refreshTintedBaseOrigin(line);
-            // Solo el acuerdo «Entintado» de su base y su color, como en Ventas.
+            // Solo el acuerdo de producto de su base con su color, como en Ventas.
             const tintAgreement = resolveTintAgreement(this.models, partner, line.product_id, line.tint_color_id, {
                 currency: this.currency,
             });
@@ -249,7 +249,7 @@ patch(PosOrder.prototype, {
     },
 
     /**
-     * Acuerdo «Entintado» de la base entintada: el precio fijo no admite promoción ni descuento;
+     * Acuerdo de la base entintada con su color: el precio fijo no admite promoción ni descuento;
      * el descuento cede ante la promoción de la línea; sin acuerdo, la línea queda sin descuento
      * de acuerdo.
      */

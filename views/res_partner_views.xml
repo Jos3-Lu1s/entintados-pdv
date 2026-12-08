@@ -90,18 +90,12 @@
                                        options="{'no_create': True}"
                                        invisible="applied_on != '0_product'"
                                        required="applied_on == '0_product'"/>
-                                <field name="product_id"
-                                       string="Producto base"
-                                       domain="[('tint_role', '=', 'base')]"
-                                       options="{'no_create': True}"
-                                       invisible="applied_on != '3_tint'"
-                                       required="applied_on == '3_tint'"/>
+                                <field name="product_tint_role" column_invisible="True"/>
                                 <field name="product_tint_base_type_id" column_invisible="True"/>
                                 <field name="tint_color_id"
                                        domain="[('has_formula', '=', True), ('base_type_ids', 'in', product_tint_base_type_id)]"
                                        options="{'no_create': True}"
-                                       invisible="applied_on != '3_tint'"
-                                       required="applied_on == '3_tint'"/>
+                                       invisible="applied_on != '0_product' or product_tint_role != 'base'"/>
                                 <field name="scheme_id"
                                        options="{'no_create': True}"
                                        invisible="applied_on not in ('1_line', '2_scheme')"

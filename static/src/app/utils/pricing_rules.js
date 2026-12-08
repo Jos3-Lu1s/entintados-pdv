@@ -5,7 +5,7 @@ import { isTintedBase } from "@entintados_pdv/app/utils/tint_order";
 
 /**
  * Acuerdo comercial vigente de la línea, en la moneda del pedido. Una base entintada solo toma
- * el acuerdo «Entintado» de su base y su color, como en Ventas.
+ * el acuerdo de producto de su base con su color, como en Ventas.
  *
  * Es el único punto por el que las promociones leen el acuerdo al que vuelve una línea.
  *

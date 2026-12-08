@@ -74,12 +74,14 @@ export function resolveAgreement(models, partner, product, { currency = null } =
     const partnerRules = (models?.["res.partner.discount.rule"]?.getAll?.() || []).filter(
         (rule) => recordId(rule.partner_id) === partnerId
     );
+    // Un acuerdo de producto con color es el del entintado: no aplica al producto vendido solo.
     const firstRule = (ruleType, appliedOn, field, targetId) =>
         partnerRules.find(
             (rule) =>
                 rule.rule_type === ruleType &&
                 rule.applied_on === appliedOn &&
-                recordId(rule[field]) === targetId
+                recordId(rule[field]) === targetId &&
+                !recordId(rule.tint_color_id)
         );
 
     const fixedRule = firstRule("fixed_price", "0_product", "product_id", productId);
@@ -118,11 +120,11 @@ export function resolveAgreement(models, partner, product, { currency = null } =
 }
 
 /**
- * Acuerdo «Entintado» del cliente para el entintado de `base` con el color `colorId`, con el
- * mismo resultado y las mismas leyendas que `res.partner._get_partner_tint_rule` de Ventas.
+ * Acuerdo del cliente para el entintado de `base` con el color `colorId`, con el mismo
+ * resultado y las mismas leyendas que `res.partner._get_partner_tint_rule` de Ventas.
  *
- * Solo cuentan los acuerdos '3_tint': los de producto, línea, esquema y el descuento global
- * del cliente no aplican a un entintado. El precio fijo es el del entintado completo y se
+ * Solo cuenta el acuerdo de producto de la base con ese color: los de producto sin color,
+ * línea, esquema y el descuento global del cliente no aplican a un entintado. El precio fijo es el del entintado completo y se
  * convierte de la moneda de la compañía a la del pedido.
  *
  * @param {Object} models - Modelos de la caja
@@ -142,7 +144,7 @@ export function resolveTintAgreement(models, partner, base, colorId, { currency 
     }
     const rule = (models?.["res.partner.discount.rule"]?.getAll?.() || []).find(
         (candidate) =>
-            candidate.applied_on === "3_tint" &&
+            candidate.applied_on === "0_product" &&
             recordId(candidate.partner_id) === partnerId &&
             recordId(candidate.product_id) === baseId &&
             recordId(candidate.tint_color_id) === color
