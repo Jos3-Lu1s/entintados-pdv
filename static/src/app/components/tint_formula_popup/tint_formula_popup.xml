@@ -284,9 +284,14 @@
             <!-- Footer con Botones -->
             <t t-set-slot="footer">
                 <div class="d-flex w-100 align-items-center justify-content-between">
-                    <button class="btn btn-outline-secondary px-3" t-on-click="cancel">
-                        Cancelar
-                    </button>
+                    <div class="d-flex gap-2">
+                        <button t-if="props.onBack" type="button" class="btn btn-outline-primary" t-on-click="back">
+                            <i class="fa fa-arrow-left me-1" aria-hidden="true"/> Volver a bases
+                        </button>
+                        <button class="btn btn-outline-secondary px-3" t-on-click="cancel">
+                            Cancelar
+                        </button>
+                    </div>
                     <button class="btn btn-primary px-4 d-flex align-items-center gap-2 shadow-sm"
                             t-on-click="confirm"
                             t-att-disabled="!canConfirm">

@@ -80,6 +80,31 @@ class TestProductStockLookup(TransactionCase):
         return self.env['sale.order'].create({'partner_id': partner.id, 'warehouse_id': self.warehouse.id,
             'order_line': [(0, 0, {'product_id': self.product.id, 'product_uom_qty': quantity})]})
 
+    def test_sale_lookup_defaults_to_current_users_warehouse(self):
+        self.env.user.with_company(self.env.company).property_warehouse_id = self.second
+        order = self._order()
+        action = order.action_check_branch_stock()
+        wizard = self.env['product.stock.lookup'].with_context(**action['context'])
+        self.assertEqual(wizard.default_get(['warehouse_id'])['warehouse_id'], self.second.id)
+        self.assertEqual(order.warehouse_id, self.warehouse)
+
+    def test_sale_lookup_shows_other_branches_with_preferred_warehouse_selected(self):
+        company = self.env.company
+        branch = self.env['res.company'].create({'name': 'Sucursal consulta QA', 'parent_id': company.id})
+        remote = self.env['stock.warehouse'].with_company(branch).create({
+            'name': 'Almacén de sucursal QA', 'code': 'SUQA', 'company_id': branch.id,
+        })
+        self.env['stock.quant'].with_company(branch)._update_available_quantity(
+            self.product, remote.lot_stock_id, 5,
+        )
+        order = self._order()
+        wizard = self.env['product.stock.lookup'].with_context(allowed_company_ids=(company | branch).ids).create({
+            'sale_order_id': order.id, 'sale_line_id': order.order_line.id, 'warehouse_id': self.warehouse.id,
+        })
+        self.assertEqual(wizard.line_ids[0].warehouse_id, self.warehouse)
+        self.assertIn(self.second, wizard.line_ids.warehouse_id)
+        self.assertEqual(wizard.line_ids.filtered(lambda row: row.warehouse_id == remote).available, 5)
+
     def test_order_button_replaces_inventory_menu_and_line_icons(self):
         convert_file(self.env, 'entintados_pdv', 'wizards/product_stock_lookup_views.xml', {}, mode='update')
         self.assertFalse(self.env.ref('entintados_pdv.menu_product_stock_lookup').active)

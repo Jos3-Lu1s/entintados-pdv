@@ -25,6 +25,7 @@ export class TintFormulaPopup extends Component {
         sizeId: { optional: true },
         initialColorId: { optional: true },
         containers: { type: Number, optional: true },
+        onBack: { type: Function, optional: true },
         getPayload: { type: Function, optional: true },
         close: Function,
     };
@@ -406,6 +407,11 @@ export class TintFormulaPopup extends Component {
     }
 
     cancel() {
+        this.props.close();
+    }
+
+    back() {
+        this.props.onBack();
         this.props.close();
     }
 }

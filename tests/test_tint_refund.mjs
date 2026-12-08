@@ -137,9 +137,95 @@ test('product-screen refund control is blocked', () => {
     const notices = [];
     class ControlButtons {}
     vm.runInNewContext(source('control_buttons/tint_control_button.js'), {
-        patch, ControlButtons, _t: (s) => s,
+        patch, ControlButtons, tintHelpers: helpers, _t: (s) => s,
     });
     const control = Object.assign(new ControlButtons(), { notification: { add: (text) => notices.push(text) } });
     assert.equal(control.clickRefund(), false);
     assert.match(notices[0], /bloqueada/);
+});
+
+test('Entintado offers configured bases before opening the color flow', async () => {
+    class ControlButtons {}
+    const base = {
+        id: 1, display_name: 'Base neutral',
+        product_tmpl_id: {
+            tint_role: 'base', tint_base_type_id: { name: 'Neutral' },
+            tint_size_id: { name: 'Galón' },
+        },
+    };
+    const products = [base, { product_tmpl_id: { tint_role: 'base' } }, { product_tmpl_id: {} }];
+    let selectedBase;
+    let selectedLine;
+    let backRequested = false;
+    const flows = [];
+    vm.runInNewContext(source('control_buttons/tint_control_button.js'), {
+        patch, ControlButtons, tintHelpers: helpers, _t: (s) => s,
+        TintBasePopup: class {},
+        makeAwaitable: async (_dialog, _popup, { bases: list, search }) => {
+            assert.equal(list.length, 1);
+            assert.equal(list[0].item, base);
+            if (backRequested) {
+                assert.equal(search.query, "neutral");
+                return undefined;
+            }
+            search.query = "neutral";
+            return selectedBase;
+        },
+        runTintFlow: async (_control, options) => {
+            flows.push(options);
+            if (flows.length === 3) {
+                backRequested = true;
+                options.onBack();
+            }
+        },
+    });
+    const order = { getSelectedOrderline: () => selectedLine };
+    const control = Object.assign(new ControlButtons(), {
+        pos: {
+            config: {}, requireCustomer: () => true, getOrder: () => order,
+            models: { 'product.product': { getAll: () => products } },
+        },
+    });
+    await control.onClickTint();
+    assert.equal(flows.length, 0);
+
+    selectedBase = base;
+    await control.onClickTint();
+    assert.equal(flows[0].baseProduct, base);
+    assert.equal(flows[0].replaceLine, null);
+
+    selectedLine = { product_id: base, qty: 2, isPartOfCombo: () => false };
+    await control.onClickTint();
+    assert.equal(flows[1].replaceLine, selectedLine);
+    assert.equal(flows[1].qty, 2);
+
+    selectedLine.is_tinted_base = true;
+    await control.onClickTint();
+    assert.equal(flows[2].replaceLine, null);
+    assert.equal(backRequested, true);
+});
+
+test('changing to a non-distributor removes standalone bases and preserves tinted lines', () => {
+    class PosOrder {
+        getPartner() { return this.partner; }
+        setPartner(partner) { this.partner = partner; }
+        removeOrderline(line) { this.lines = this.lines.filter((item) => item !== line); }
+    }
+    vm.runInNewContext(source('pos_order_pricing.js'), {
+        patch, PosOrder, OrderSummary: class {}, tintHelpers: helpers,
+    });
+    const order = new PosOrder();
+    order.refreshOrderPricing = () => {};
+    order.partner = { id: 1, is_distributor: true };
+    const plain = {
+        product_id: { product_tmpl_id: { tint_role: 'base' } }, qty: 1,
+        isPartOfCombo: () => false,
+    };
+    const tinted = { ...plain, is_tinted_base: true };
+    const unrelated = { product_id: {} };
+    order.lines = [plain, tinted, unrelated];
+    order.setPartner({ id: 2, is_distributor: true });
+    assert.deepEqual(order.lines, [plain, tinted, unrelated]);
+    order.setPartner({ id: 3, is_distributor: false });
+    assert.deepEqual(order.lines, [tinted, unrelated]);
 });

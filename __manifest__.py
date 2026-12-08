@@ -41,6 +41,10 @@ Catálogo de entintado
 
     "assets": {
         "point_of_sale._assets_pos": [
+            "entintados_pdv/static/src/app/overrides/closing_cash_reports.js",
+            "entintados_pdv/static/src/app/overrides/closing_cash_reports.xml",
+            "entintados_pdv/static/src/app/overrides/fixed_opening_cash.js",
+            "entintados_pdv/static/src/app/overrides/fixed_opening_cash.xml",
             "entintados_pdv/static/src/app/overrides/pos_sale_quotation.js",
             "entintados_pdv/static/src/app/overrides/pos_sale_quotation.xml",
             "entintados_pdv/static/src/app/components/branch_stock_dialog.js",
@@ -75,6 +79,8 @@ Catálogo de entintado
             "entintados_pdv/static/src/app/components/tint_table/tint_table.xml",
             "entintados_pdv/static/src/app/components/tint_formula_popup/tint_formula_popup.js",
             "entintados_pdv/static/src/app/components/tint_formula_popup/tint_formula_popup.xml",
+            "entintados_pdv/static/src/app/components/tint_base_popup/tint_base_popup.js",
+            "entintados_pdv/static/src/app/components/tint_base_popup/tint_base_popup.xml",
             "entintados_pdv/static/src/app/components/tint_create_color_popup/tint_create_color_popup.js",
             "entintados_pdv/static/src/app/components/tint_create_color_popup/tint_create_color_popup.xml",
             # Desglose del combo: la plantilla es la de Ventas

@@ -822,7 +822,12 @@ class SaleOrder(models.Model):
             },
         }
 
+    @api.constrains('partner_id', 'state')
+    def _check_base_distributor(self):
+        self.order_line._check_base_distributor()
+
     def action_confirm(self):
+        self._check_base_distributor()
         self._check_stock_availability()
         return super().action_confirm()
 
@@ -887,6 +892,7 @@ class SaleOrder(models.Model):
     def _create_invoices(self, grouped=False, final=False, date=None):
         if self.filtered('sale_cancellation_pending'):
             raise UserError(_('Este pedido está pendiente de cancelación. Si necesitas facturar, abre una nueva orden.'))
+        self._check_base_distributor()
         moves = super()._create_invoices(grouped=grouped, final=final, date=date)
         if not self.env.context.get('sale_auto_invoice_checkout'):
             moves.filtered(lambda move: move.state == 'draft' and not move._is_sale_credit_invoice()

@@ -20,8 +20,9 @@ import {
  */
 export async function runTintFlow(
     ctx,
-    { baseProduct, replaceLine = null, qty = 1, initialColorId = false }
+    { baseProduct, replaceLine = null, qty = 1, initialColorId = false, onBack }
 ) {
+    const order = ctx.pos.getOrder();
     if (!ctx.pos.requireCustomer()) {
         return undefined;
     }
@@ -49,6 +50,7 @@ export async function runTintFlow(
         sizeId: tmpl.tint_size_id.id,
         initialColorId,
         containers: qty,
+        onBack,
     });
     if (!payload) {
         return undefined;
@@ -57,11 +59,9 @@ export async function runTintFlow(
     const formula = ctx.pos.models["tint.color.formula"].get(payload.formulaId);
     const color = ctx.pos.models["tint.color"].get(payload.colorId);
 
-    // Elimina la línea original para sustituirla por la estructura entintada.
-    if (!ctx.pos.requireCustomer()) {
+    if (ctx.pos.getOrder() !== order || !ctx.pos.requireCustomer()) {
         return undefined;
     }
-    replaceLine?.delete();
 
     const parent = await addTintedBaseToOrder(ctx.pos, {
         baseProduct,
@@ -69,6 +69,9 @@ export async function runTintFlow(
         color,
         qty,
     });
+    if (parent) {
+        replaceLine?.delete();
+    }
 
     ctx.notification.add(
         parent

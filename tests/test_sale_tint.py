@@ -48,6 +48,30 @@ class TestSaleTint(TransactionCase):
             self._list_chain(line), pricelist.name, rule.name, ' (precio fijo)' if fixed else '',
             self._money(line, price))
 
+    def test_untinted_base_requires_distributor_on_save_and_customer_change(self):
+        order = self._order()
+        distributor = self.env['res.partner'].create({
+            'name': 'Distribuidor de prueba',
+            'is_distributor': True,
+            'phone': '5555555556',
+        })
+        line_values = {'order_id': order.id, 'product_id': self.base.id, 'product_uom_qty': 1}
+        with self.assertRaisesRegex(ValidationError, 'solo se vende a distribuidores'), self.cr.savepoint():
+            order.order_line.create(line_values)
+
+        order.partner_id = distributor
+        plain = order.order_line.create(line_values)
+        with self.assertRaisesRegex(ValidationError, 'solo se vende a distribuidores'), self.cr.savepoint():
+            order.partner_id = self.partner
+        self.assertEqual(order.partner_id, distributor)
+        self.assertIn(plain, order.order_line)
+
+        plain.unlink()
+        tinted = order._apply_tint(self.formula, self.base, 1)
+        order.partner_id = self.partner
+        self.assertIn(tinted, order.order_line)
+        self.assertTrue(tinted.tint_snapshot)
+
     def test_tint_price_uses_line_and_presentation_limits_in_preview_and_order(self):
         scheme = self.env['tint.schema'].create({'name': 'Esquema rango QA'})
         line = self.env['lines.product'].create({'name': 'Línea rango QA', 'scheme': scheme.id})
@@ -66,7 +90,14 @@ class TestSaleTint(TransactionCase):
         self.assertIn(self.base, wizard._compatible_bases())
         self.assertEqual(wizard.line_id, line)
         self.assertEqual(wizard.scheme_id, scheme)
-        plain = order.order_line.create({'order_id': order.id, 'product_id': self.base.id, 'product_uom_qty': 1})
+        distributor_order = self.env['sale.order'].create({'partner_id': self.env['res.partner'].create({
+            'name': 'Distribuidor precios de presentación',
+            'is_distributor': True,
+            'phone': '5555555557',
+        }).id})
+        plain = distributor_order.order_line.create({
+            'order_id': distributor_order.id, 'product_id': self.base.id, 'product_uom_qty': 1,
+        })
         self.assertEqual(plain.price_unit, 200)
         self.assertFalse(plain.presentation_price_min)
         tinted = order._apply_tint(self.formula, self.base, 1)
