@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="entintados_pdv.FixedOpeningCash" t-inherit="point_of_sale.OpeningControlPopup" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('opening-cash-section')]/label" position="replace">
+            <label class="form-label">Fondo fijo de apertura</label>
+        </xpath>
+        <xpath expr="//div[hasclass('cash-input-sub-section')]" position="replace">
+            <div class="form-control bg-light w-auto d-inline-block fw-semibold" t-esc="state.openingCash"/>
+        </xpath>
+    </t>
+</templates>

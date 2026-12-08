@@ -81,6 +81,12 @@
                     <field name="available_source_company_ids" invisible="1"/>
                     <field name="available_destination_company_ids" invisible="1"/>
                     <field name="supply_route_issue" invisible="1"/>
+                    <field name="sale_line_id" invisible="1"/>
+                    <div class="alert alert-info mb-2" role="status"
+                         invisible="not sale_line_id or state != 'draft' or purchase_id">
+                        Faltante enviado por Ventas. Selecciona el almacén de origen para preparar una salida
+                        o tramita la compra en Compra y cierre.
+                    </div>
                     <div class="d-flex flex-wrap align-items-center gap-2 mb-3"
                          groups="stock.group_stock_user" invisible="state != 'draft'">
                         <span>¿Moverás productos entre ubicaciones de la misma compañía?</span>
@@ -116,11 +122,11 @@
                     </div>
                     <group>
                         <group string="¿Quién recibe?">
-                            <field name="company_id" readonly="state != 'draft'" string="Sucursal"
+                            <field name="company_id" readonly="state != 'draft' or sale_line_id" string="Sucursal"
                                    placeholder="Elige la sucursal que recibe"
                                    domain="[('id', 'in', available_destination_company_ids)]"
                                    options="{'no_create': True}"/>
-                            <field name="warehouse_id" string="Almacén" readonly="state != 'draft'"
+                            <field name="warehouse_id" string="Almacén" readonly="state != 'draft' or sale_line_id"
                                    invisible="state == 'draft' and supply_route_issue in ('missing_destination', 'destination')"
                                    placeholder="Elige el almacén que recibe"
                                    domain="[('company_id', '=', company_id)]"
@@ -134,7 +140,7 @@
                             <field name="source_warehouse_id" readonly="state != 'draft' or not source_company_id"
                                    string="Almacén" placeholder="Elige el almacén que envía"
                                    invisible="state == 'draft' and not source_company_id"
-                                   domain="[('company_id', '=', source_company_id)]"
+                                   domain="[('company_id', '=', source_company_id), ('id', '!=', warehouse_id)]"
                                    options="{'no_create': True}"/>
                         </group>
                     </group>
@@ -226,6 +232,7 @@
                 <field name="user_id"/>
                 <field name="purchase_id"/>
                 <filter name="pending" string="Pendientes" domain="[('state', 'in', ['draft', 'sent', 'progress'])]"/>
+                <filter name="sales_shortage" string="Faltantes de Ventas" domain="[('sale_line_id', '!=', False), ('state', '=', 'draft'), ('purchase_id', '=', False)]"/>
                 <filter name="progress" string="En progreso / parciales" domain="[('state', '=', 'progress')]"/>
                 <filter name="purchase_pending" string="Compra pendiente" domain="[('purchase_id', '!=', False), ('purchase_state', 'in', ['draft', 'sent', 'to approve'])]"/>
                 <separator/>

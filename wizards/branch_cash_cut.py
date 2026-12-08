@@ -19,6 +19,7 @@ class BranchCashCut(models.TransientModel):
     date_to = fields.Date(string='Hasta', required=True, default=lambda self: fields.Date.context_today(self))
     include_pos = fields.Boolean(string='Punto de Venta', default=True)
     include_sale = fields.Boolean(string='Ventas', default=True)
+    pos_config_id = fields.Many2one('pos.config', readonly=True)
     sale_payment_type = fields.Selection([
         ('cash', 'Ventas de contado'), ('credit', 'Ventas a crédito'),
     ], string='Tipo de venta', required=True, default='cash')
@@ -117,6 +118,8 @@ class BranchCashCut(models.TransientModel):
             if not details or self.company_id.currency_id.is_zero(amount):
                 continue
             method, subtype, order = details
+            if self.pos_config_id and order.config_id != self.pos_config_id:
+                continue
             rows.append(dict(
                 values, date=move.date, payment_move_id=move.id, method=method, subtype=subtype,
                 cashier=order.user_id.name if order else False, register=order.config_id.name if order else False,
@@ -135,7 +138,8 @@ class BranchCashCut(models.TransientModel):
 
     def _check_cut_filters(self):
         self.ensure_one()
-        if not self.env.user.has_group('account.group_account_readonly') and not self.env.user.has_group('account.group_account_invoice'):
+        if (not self.env.su and not self.env.user.has_group('account.group_account_readonly')
+                and not self.env.user.has_group('account.group_account_invoice')):
             raise AccessError(_('Se requiere acceso de Contabilidad para generar el corte.'))
         if self.company_id not in self.env.companies:
             raise AccessError(_('Selecciona una sucursal activa entre tus compañías permitidas.'))

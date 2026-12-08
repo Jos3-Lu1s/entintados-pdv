@@ -54,6 +54,56 @@ class TestOselOperationControls(TransactionCase):
             'order_line': [Command.create({'product_id': self.product.id, 'product_qty': quantity, 'price_unit': 10})],
         })
 
+    def test_sales_sends_only_a_shortage_request_to_inventory(self):
+        seller = new_test_user(
+            self.env, login='sales_shortage_test', groups='sales_team.group_sale_salesman',
+            company_id=self.destination_company.id,
+            company_ids=[Command.set(self.destination_company.ids)],
+        )
+        order = self.env['sale.order'].with_company(self.destination_company).create({
+            'partner_id': self.partner.id,
+            'company_id': self.destination_company.id,
+            'warehouse_id': self.destination.id,
+            'user_id': seller.id,
+            'order_line': [Command.create({'product_id': self.product.id, 'product_uom_qty': 5})],
+        })
+        self.env['stock.quant'].with_company(self.destination_company)._update_available_quantity(
+            self.product, self.destination.lot_stock_id, 2,
+        )
+        wizard = self.env['product.stock.lookup'].with_user(seller).with_context(
+            allowed_company_ids=self.destination_company.ids,
+        ).create({
+            'product_id': self.product.id,
+            'sale_order_id': order.id,
+            'sale_line_id': order.order_line.id,
+        })
+
+        action = wizard.action_request_supply()
+        wizard.action_request_supply()
+
+        request = self.env['branch.purchase.request'].search([('sale_line_id', '=', order.order_line.id)])
+        self.assertEqual(len(request), 1)
+        self.assertEqual(action['tag'], 'display_notification')
+        self.assertIn(request.name, action['params']['message'])
+        self.assertEqual(request.user_id, seller)
+        self.assertEqual(request.warehouse_id, self.destination)
+        self.assertEqual(request.line_ids.quantity, 3)
+        self.assertFalse(request.source_warehouse_id)
+        self.assertFalse(request.partner_id)
+        self.assertFalse(request.picking_id)
+        self.assertFalse(request.purchase_id)
+
+        request.write({
+            'source_company_id': self.company.id, 'source_warehouse_id': self.source.id,
+            'partner_id': self.partner.id,
+        })
+        with self.assertRaisesRegex(UserError, 'no cubre el faltante'):
+            request.action_create_transfer()
+        request.action_create_purchase()
+        self.assertEqual(request.purchase_id.state, 'draft')
+        self.assertFalse(request.picking_id)
+
+
     def test_department_authorization_and_edit_invalidation(self):
         request = self._request()
         request.action_send_request()

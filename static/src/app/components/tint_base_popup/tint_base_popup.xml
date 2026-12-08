@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="entintados_pdv.TintBasePopup">
+        <Dialog title="title" size="'lg'">
+            <div class="entintado-formula-modal p-1">
+                <label class="visually-hidden" for="tint_base_search">Buscar bases</label>
+                <div class="input-group input-group-sm mb-3">
+                    <span class="input-group-text"><i class="fa fa-search" aria-hidden="true"/></span>
+                    <input id="tint_base_search" type="search" class="form-control" t-model="search.query"
+                           placeholder="Buscar por nombre, código, tipo o presentación…"/>
+                </div>
+                <t t-set="visibleBases" t-value="matchingBases"/>
+                <div class="border rounded-3 overflow-hidden">
+                    <div class="bg-light border-bottom px-3 py-2 d-flex justify-content-between align-items-center">
+                        <span class="fw-bold">Bases de pintura</span>
+                        <span class="badge text-bg-light border"><t t-esc="visibleBases.length"/></span>
+                    </div>
+                    <div class="overflow-auto p-2" style="max-height: 50vh;">
+                        <button t-foreach="visibleBases" t-as="base" t-key="base.id" type="button"
+                                class="btn btn-light border w-100 text-start mb-1 d-flex align-items-center gap-2"
+                                t-on-click="() => this.select(base)">
+                            <i class="fa fa-flask text-primary" aria-hidden="true"/>
+                            <span class="flex-grow-1">
+                                <span class="d-block fw-semibold" t-esc="base.label"/>
+                                <small class="text-muted" t-esc="base.description"/>
+                            </span>
+                            <i class="fa fa-chevron-right" aria-hidden="true"/>
+                        </button>
+                        <div t-if="!visibleBases.length" class="text-muted text-center py-4">
+                            No hay bases que coincidan con la búsqueda.
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <t t-set-slot="footer">
+                <button type="button" class="btn btn-outline-secondary" t-on-click="props.close">Cancelar</button>
+            </t>
+        </Dialog>
+    </t>
+</templates>

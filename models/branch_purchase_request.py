@@ -112,6 +112,10 @@ class BranchPurchaseRequest(models.Model):
     )
     partner_id = fields.Many2one('res.partner', string='Proveedor')
     user_id = fields.Many2one('res.users', string='Solicitante', default=lambda self: self.env.user, readonly=True, required=True)
+    sale_line_id = fields.Many2one(
+        'sale.order.line', string='Línea de venta de origen', readonly=True, copy=False, index=True,
+        check_company=True, ondelete='set null',
+    )
     line_ids = fields.One2many('branch.purchase.request.line', 'request_id', string='Productos faltantes', copy=True)
     purchase_id = fields.Many2one('purchase.order', string='Solicitud de cotización', readonly=True, copy=False,
                                   ondelete='restrict', tracking=True)
@@ -148,29 +152,30 @@ class BranchPurchaseRequest(models.Model):
         self.ensure_one()
         return self.env.companies.filtered(lambda company:
             company.root_id == self.company_id.root_id
-            and company.branch_supply_role and company != self.company_id)
+            and (self.sale_line_id or (company.branch_supply_role and company != self.company_id)))
 
     @api.depends_context('uid', 'company')
-    @api.depends('company_id.root_id', 'company_id.branch_supply_role', 'warehouse_id.company_id',
+    @api.depends('sale_line_id', 'company_id.root_id', 'company_id.branch_supply_role', 'warehouse_id.company_id',
                  'source_company_id.root_id', 'source_company_id.branch_supply_role',
                  'source_warehouse_id.company_id')
     def _compute_supply_route(self):
         for request in self:
             centers = request._get_available_supply_centers()
             request.available_source_company_ids = centers
-            request.available_destination_company_ids = self.env.companies.filtered('branch_requisition_allowed')
+            request.available_destination_company_ids = (
+                request.company_id if request.sale_line_id else self.env.companies.filtered('branch_requisition_allowed')
+            )
             source = request.source_company_id
             source_warehouse_company = request.source_warehouse_id.company_id
             invalid_source = source and (
                 source.root_id != request.company_id.root_id
-                or source == request.company_id
-                or not source.branch_supply_role
+                or (not request.sale_line_id and (source == request.company_id or not source.branch_supply_role))
             )
             mismatched_warehouse = source_warehouse_company and source_warehouse_company != source
             issue = False
             if not request.company_id:
                 issue = 'missing_destination'
-            elif request.company_id.branch_supply_role:
+            elif request.company_id.branch_supply_role and not request.sale_line_id:
                 issue = 'destination'
             elif invalid_source or mismatched_warehouse:
                 issue = 'invalid'
@@ -294,10 +299,10 @@ class BranchPurchaseRequest(models.Model):
                 vals['name'] = self.env['ir.sequence'].with_company(company).next_by_code('branch.purchase.request')
         return super().create(vals_list)
 
-    @api.constrains('company_id', 'warehouse_id')
+    @api.constrains('company_id', 'warehouse_id', 'sale_line_id')
     def _check_warehouse_id(self):
         for request in self:
-            if request.company_id.branch_supply_center:
+            if request.company_id.branch_supply_center and not request.sale_line_id:
                 raise ValidationError(_('Principal y Veracruz no pueden originar requisiciones de resurtido.'))
 
     source_warehouse_id = fields.Many2one(
@@ -309,20 +314,20 @@ class BranchPurchaseRequest(models.Model):
     )
     picking_state = fields.Selection(related='picking_id.state', string='Estado del movimiento')
 
-    @api.constrains('company_id', 'warehouse_id', 'source_company_id', 'source_warehouse_id')
+    @api.constrains('company_id', 'warehouse_id', 'source_company_id', 'source_warehouse_id', 'sale_line_id')
     def _check_transfer_warehouses(self):
         for request in self:
             if request.warehouse_id.company_id != request.company_id:
                 raise ValidationError(_('La sucursal solicitante debe pertenecer a la empresa de la requisición.'))
             if request.source_company_id and (
                 request.source_company_id.root_id != request.company_id.root_id
-                or request.source_company_id == request.company_id
+                or (not request.sale_line_id and request.source_company_id == request.company_id)
             ):
                 raise ValidationError(_('La sucursal que surte debe ser distinta del destino y pertenecer al mismo grupo de empresas.'))
-            if request.source_company_id and not request.source_company_id.branch_supply_role:
+            if not request.sale_line_id and request.source_company_id and not request.source_company_id.branch_supply_role:
                 raise ValidationError(_('Configura la sucursal que surte como Principal o Veracruz en Inventario → Configuración → Sucursales de resurtido.'))
             if request.source_warehouse_id:
-                if not request.source_warehouse_id.branch_supply_center:
+                if not request.sale_line_id and not request.source_warehouse_id.branch_supply_center:
                     raise ValidationError(_('La sucursal que surte debe ser Principal o Veracruz.'))
                 if request.source_warehouse_id.company_id != request.source_company_id:
                     raise ValidationError(_('El almacén que surte debe pertenecer a la sucursal de origen.'))
@@ -347,6 +352,11 @@ class BranchPurchaseRequest(models.Model):
                 raise UserError(_('Reúne las cantidades del mismo producto en una sola línea antes de enviar.'))
             if self.line_ids.filtered(lambda line: line.product_id.type != 'consu'):
                 raise UserError(_('Las solicitudes de resurtido requieren productos físicos.'))
+            if self.sale_line_id and any(
+                line.product_uom_id.compare(line.source_free_qty, line.quantity_pending) < 0
+                for line in self.line_ids
+            ):
+                raise UserError(_('El almacén de origen no cubre el faltante. Elige otro almacén o prepara la compra.'))
             source = self.source_warehouse_id.with_company(self.source_company_id)
             destination = self.warehouse_id.with_company(self.company_id)
             cross_company = self.source_company_id != self.company_id
@@ -392,6 +402,8 @@ class BranchPurchaseRequest(models.Model):
             self._check_transfer_warehouses()
             if not self.source_warehouse_id:
                 raise UserError(_('Selecciona la sucursal y el almacén que surten antes de preparar la compra.'))
+            if not self.source_warehouse_id.branch_supply_center:
+                raise UserError(_('La recepción de compras requiere un almacén de Principal o Veracruz.'))
             if not self.partner_id:
                 raise UserError(_('Selecciona el proveedor en la pestaña Compra y cierre.'))
             if not self.source_warehouse_id.in_type_id:

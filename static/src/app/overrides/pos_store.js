@@ -15,6 +15,20 @@ const PROMOTION_NOTIFICATION_THRESHOLD = 5;
 const DISCOUNT_TOLERANCE = 0.005;
 
 patch(PosStore.prototype, {
+    filterExcludedProducts(products) {
+        if (this.getOrder()?.getPartner()?.is_distributor) {
+            return super.filterExcludedProducts(products);
+        }
+        function* withoutBases() {
+            for (const product of products) {
+                if ((product.tint_role || product.product_tmpl_id?.tint_role) !== "base") {
+                    yield product;
+                }
+            }
+        }
+        return super.filterExcludedProducts(withoutBases());
+    },
+
     editPartnerContext(partner) {
         return {
             ...super.editPartnerContext(partner),

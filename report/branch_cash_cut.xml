@@ -64,6 +64,7 @@
                         </tr></table>
                         <p>
                             <strong>Sucursal:</strong> <span t-field="o.company_id"/><br/>
+                            <t t-if="o.pos_config_id"><strong>Caja:</strong> <span t-field="o.pos_config_id"/><br/></t>
                             <strong>Periodo:</strong> <span t-field="o.date_from"/> al <span t-field="o.date_to"/><br/>
                             <strong>Origen:</strong>
                             <span t-if="o.include_pos">Punto de Venta</span>

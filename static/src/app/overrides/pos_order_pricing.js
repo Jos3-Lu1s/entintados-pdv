@@ -74,7 +74,19 @@ function writeDiscountAgreement(line, agreement) {
  */
 patch(PosOrder.prototype, {
     setPartner(partner) {
+        const previousPartner = this.getPartner();
         const result = super.setPartner(...arguments);
+        const currentPartner = this.getPartner();
+        if (!this.finalized && previousPartner?.id !== currentPartner?.id && !currentPartner?.is_distributor) {
+            for (const line of [...(this.lines || [])]) {
+                const product = line.product_id;
+                if ((product?.tint_role || product?.product_tmpl_id?.tint_role) === "base" &&
+                    line.qty > 0 && !isTintedBase(line) &&
+                    !line.isPartOfCombo() && !line.refunded_orderline_id) {
+                    this.removeOrderline(line);
+                }
+            }
+        }
         this.refreshOrderPricing({ partnerChanged: true });
         return result;
     },

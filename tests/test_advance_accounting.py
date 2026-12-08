@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 from odoo import Command, fields
 from odoo.addons.entintados_pdv.models.pos_order import PosOrder as ExistingPosOrder
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 from odoo.tests.common import TransactionCase, tagged
 
 
@@ -55,6 +55,37 @@ class TestAdvanceAccounting(TransactionCase):
                 'name': 'Advance test ' + key, 'code': 'AD' + key[:3].upper(),
                 'type': journal_type, 'company_id': cls.company.id,
             })
+
+    def test_pos_cash_cut_uses_existing_reports_with_register_and_day_filters(self):
+        self.env.user.group_ids |= self.env.ref('point_of_sale.group_pos_manager')
+        session = self._financed_pos_order().session_id
+        session.state = 'opened'
+        rendered = []
+
+        def render(report, report_name, res_ids):
+            cut = report.env['branch.cash.cut'].browse(res_ids)
+            cut._check_cut_filters()
+            self.assertEqual(cut.pos_config_id, session.config_id)
+            self.assertEqual(cut.company_id, session.company_id)
+            self.assertEqual(cut.date_from, cut.date_to)
+            self.assertTrue(cut.include_pos)
+            self.assertFalse(cut.include_sale)
+            html, _format = report._render_qweb_html(report_name, res_ids)
+            self.assertIn(b'Corte de caja', html)
+            rendered.append(report_name)
+            return b'%PDF', 'pdf'
+
+        with patch.object(type(self.env['ir.actions.report']), '_render_qweb_pdf', autospec=True, side_effect=render):
+            for kind in ('general', 'detail'):
+                result = session.download_daily_cash_cut(kind)
+                self.assertEqual(result['pdf'], 'JVBERg==')
+                self.assertTrue(result['filename'].endswith('.pdf'))
+        self.assertEqual(rendered, [
+            'entintados_pdv.branch_cash_cut_pdf', 'entintados_pdv.branch_cash_cut_detail_pdf',
+        ])
+        session.state = 'closed'
+        with self.assertRaises(AccessError):
+            session.download_daily_cash_cut('general')
 
     def _invoice(self, amount, supplier=False, advance=False, tax=None):
         account = self.accounts['supplier' if supplier else 'customer'] if advance else self.accounts['expense' if supplier else 'income']

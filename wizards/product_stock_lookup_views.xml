@@ -21,12 +21,17 @@
                     <field name="requested_qty" invisible="not sale_order_id"/>
                     <field name="company_id" groups="base.group_multi_company" readonly="sale_order_id" options="{'no_create': True}" domain="[('id', 'in', context.get('allowed_company_ids', []))]"/>
                     <field name="company_id" invisible="1"/>
-                    <field name="warehouse_id" options="{'no_create': True, 'no_open': True}" domain="[('company_id', '=', company_id)]"/>
+                    <field name="warehouse_id" string="Almacén preferido" invisible="not sale_order_id"
+                           options="{'no_create': True, 'no_open': True}" domain="[('company_id', '=', company_id)]"/>
+                    <field name="warehouse_id" invisible="sale_order_id"
+                           options="{'no_create': True, 'no_open': True}" domain="[('company_id', '=', company_id)]"/>
                 </group>
                 <div style="max-height:22rem; overflow-y:auto;">
                     <field name="line_ids" readonly="1" nolabel="1">
                         <list create="0" edit="0" delete="0" open_form_view="0" decoration-muted="available &lt;= 0" decoration-danger="parent.has_tint and shortage">
                             <field name="warehouse_id" options="{'no_open': True}"/>
+                            <field name="warehouse_company_id" column_invisible="not parent.sale_order_id"
+                                   options="{'no_open': True}"/>
                             <field name="product_id" column_invisible="not parent.has_tint" options="{'no_open': True}"/>
                             <field name="component_kind" column_invisible="not parent.has_tint" optional="hide"/>
                             <field name="color_names" column_invisible="not parent.has_tint" optional="show"/>
@@ -42,9 +47,13 @@
                         </list>
                     </field>
                 </div>
-                <p class="text-muted small">Disponible = existencia física menos lo reservado, en la unidad del producto. La consulta muestra solo almacenes accesibles de la compañía seleccionada.</p>
+                <p class="text-muted small">Disponible = existencia física menos lo reservado, en la unidad del producto.</p>
+                <p class="text-muted small" invisible="not sale_order_id">Se muestran los almacenes accesibles de las compañías activas del mismo grupo. El almacén preferido aparece primero.</p>
                 <p class="text-muted small" invisible="not has_tint">Se desglosan la base y los colorantes de las recetas guardadas en la orden para el producto seleccionado. Las cantidades necesarias corresponden a lo pendiente de entregar. Los faltantes se muestran en rojo; las unidades de distintos componentes no se suman.</p>
                 <footer>
+                    <button name="action_request_supply" type="object" string="Enviar faltante a Resurtido"
+                            class="btn-primary" invisible="not sale_line_id"
+                            groups="sales_team.group_sale_salesman,stock.group_stock_user"/>
                     <button name="action_refresh" type="object" string="Actualizar" class="btn-secondary"/>
                     <button string="Cerrar" special="cancel" class="btn-primary"/>
                 </footer>
@@ -57,7 +66,7 @@
         <field name="view_mode">form</field>
         <field name="view_id" ref="product_stock_lookup_form"/>
         <field name="target">new</field>
-        <field name="context">{'default_product_id': False, 'default_product_tmpl_id': False, 'default_sale_order_id': False, 'dialog_size': 'medium'}</field>
+        <field name="context">{'default_product_id': False, 'default_product_tmpl_id': False, 'default_sale_order_id': False, 'dialog_size': 'large'}</field>
     </record>
     <menuitem id="menu_product_stock_lookup" name="Consulta de inventario"
               parent="stock.menu_stock_inventory_control" action="action_product_stock_lookup"
