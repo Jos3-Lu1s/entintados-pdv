@@ -205,7 +205,7 @@ test('Entintado offers configured bases before opening the color flow', async ()
     assert.equal(backRequested, true);
 });
 
-test('changing to a non-distributor removes standalone bases and preserves tinted lines', () => {
+test('changing to a non-distributor preserves standalone bases and tinted lines', () => {
     class PosOrder {
         getPartner() { return this.partner; }
         setPartner(partner) { this.partner = partner; }
@@ -227,5 +227,5 @@ test('changing to a non-distributor removes standalone bases and preserves tinte
     order.setPartner({ id: 2, is_distributor: true });
     assert.deepEqual(order.lines, [plain, tinted, unrelated]);
     order.setPartner({ id: 3, is_distributor: false });
-    assert.deepEqual(order.lines, [tinted, unrelated]);
+    assert.deepEqual(order.lines, [plain, tinted, unrelated]);
 });

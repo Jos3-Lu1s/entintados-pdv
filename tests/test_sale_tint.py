@@ -185,10 +185,8 @@ class TestSaleTint(TransactionCase):
         matches = self.env['sale.order.line'].with_context(stock_lookup_order_line=True).name_search(
             color.name, domain=[('order_id', '=', order.id)])
         self.assertIn(second.id, [record_id for record_id, _name in matches])
-        with Form(self.env['product.stock.lookup'].with_context(**action['context'])) as form:
-            form.sale_line_id = first
-            form.warehouse_id = order.warehouse_id
-        wizard = form.record
+        wizard = self.env['product.stock.lookup'].with_context(**action['context']).browse(action['res_id'])
+        wizard.write({'sale_line_id': first.id, 'warehouse_id': order.warehouse_id.id})
         self.assertEqual(wizard.product_id, self.base)
         self.assertEqual(wizard.requested_qty, 1)
         self.assertEqual(wizard.line_ids.filtered(lambda row: row.product_id == self.colorant).required_qty, 12)

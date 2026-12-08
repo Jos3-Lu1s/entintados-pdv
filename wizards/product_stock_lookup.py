@@ -9,33 +9,49 @@ class ProductStockLookup(models.TransientModel):
     _check_company_auto = True
 
     product_tmpl_id = fields.Many2one('product.template', string='Plantilla', readonly=True)
-    product_id = fields.Many2one('product.product', string='Producto', required=True, check_company=True)
+    product_id = fields.Many2one('product.product', string='Producto', check_company=True)
     product_uom_id = fields.Many2one(related='product_id.uom_id', string='Unidad')
     company_id = fields.Many2one('res.company', string='Compañía', required=True, default=lambda self: self.env.company)
     sale_order_id = fields.Many2one('sale.order', string='Orden de venta', readonly=True, check_company=True)
     sale_line_id = fields.Many2one('sale.order.line', string='Producto / entintado', check_company=True)
     order_product_ids = fields.Many2many('product.product', compute='_compute_order_products')
+    product_page = fields.Integer(compute='_compute_order_products')
+    product_page_count = fields.Integer(compute='_compute_order_products')
+    product_page_label = fields.Char(compute='_compute_order_products')
     requested_qty = fields.Float(string='Cantidad pendiente de la orden', digits='Product Unit', compute='_compute_order_products')
     order_warehouse_id = fields.Many2one(related='sale_order_id.warehouse_id', string='Almacén de la orden')
     warehouse_id = fields.Many2one('stock.warehouse', string='Almacén', check_company=True)
     supply_company_ids = fields.Many2many('res.company', compute='_compute_supply_companies')
-    has_tint = fields.Boolean(compute='_compute_stock')
-    line_ids = fields.One2many('product.stock.lookup.line', 'wizard_id', compute='_compute_stock', compute_sudo=False)
-    total_on_hand = fields.Float(string='Existencia física', digits='Product Unit', compute='_compute_stock')
-    total_reserved = fields.Float(string='Reservado', digits='Product Unit', compute='_compute_stock')
-    total_available = fields.Float(string='Disponible', digits='Product Unit', compute='_compute_stock')
+    has_tint = fields.Boolean(compute='_compute_stock', compute_sudo=False, store=True)
+    line_ids = fields.One2many(
+        'product.stock.lookup.line', 'wizard_id', compute='_compute_stock', compute_sudo=False, store=True,
+    )
+    total_on_hand = fields.Float(string='Existencia física', digits='Product Unit',
+                                 compute='_compute_stock', compute_sudo=False, store=True)
+    total_reserved = fields.Float(string='Reservado', digits='Product Unit',
+                                  compute='_compute_stock', compute_sudo=False, store=True)
+    total_available = fields.Float(string='Disponible', digits='Product Unit',
+                                   compute='_compute_stock', compute_sudo=False, store=True)
 
     @api.depends('sale_order_id.order_line.product_id', 'sale_order_id.order_line.product_uom_qty',
-                 'sale_order_id.order_line.qty_delivered', 'sale_order_id.order_line.product_uom_id', 'product_id', 'sale_line_id')
+                 'sale_order_id.order_line.qty_delivered', 'sale_order_id.order_line.product_uom_id',
+                 'product_id', 'sale_line_id')
     def _compute_order_products(self):
         for wizard in self:
             lines = wizard.sale_order_id.order_lines_for_stock_check() if wizard.sale_order_id else self.env['sale.order.line']
-            wizard.order_product_ids = lines.product_id.filtered('is_storable')
+            products = lines.product_id
+            wizard.order_product_ids = products
+            current = wizard.product_id or products[:1]
+            wizard.product_page_count = len(products)
+            wizard.product_page = products.ids.index(current.id) + 1 if current in products else 0
+            wizard.product_page_label = _(
+                'Producto %(page)s de %(total)s', page=wizard.product_page, total=len(products),
+            ) if products else False
             if wizard.sale_line_id:
                 lines &= wizard.sale_line_id
             wizard.requested_qty = sum(line.product_uom_id._compute_quantity(
-                max(line.product_uom_qty - line.qty_delivered, 0), wizard.product_uom_id, round=False)
-                for line in lines if wizard.product_id and line.product_id == wizard.product_id)
+                max(line.product_uom_qty - line.qty_delivered, 0), current.uom_id, round=False)
+                for line in lines if line.product_id == current)
 
     def _check_scope(self):
         self.ensure_one()
@@ -64,7 +80,8 @@ class ProductStockLookup(models.TransientModel):
                     or self.sale_line_id not in self.sale_order_id.order_lines_for_stock_check()):
                 raise ValidationError(_('Selecciona un producto o entintado de esta orden de venta.'))
 
-    @api.constrains('product_id', 'product_tmpl_id', 'company_id', 'warehouse_id', 'sale_order_id', 'sale_line_id')
+    @api.constrains('product_id', 'product_tmpl_id', 'company_id', 'warehouse_id', 'sale_order_id',
+                    'sale_line_id')
     def _check_lookup_scope(self):
         for wizard in self:
             wizard._check_scope()
@@ -74,24 +91,10 @@ class ProductStockLookup(models.TransientModel):
         if self.sale_order_id:
             self.product_id = self.sale_line_id.product_id
 
-    @api.model
-    def default_get(self, fields_list):
-        values = super().default_get(fields_list)
-        order_id = self.env.context.get('default_sale_order_id')
-        if 'warehouse_id' not in fields_list or 'warehouse_id' in values or not order_id:
-            return values
-        order = self.env['sale.order'].browse(order_id)
-        order.check_access('read')
-        company = order.company_id
-        preferred = (
-            self.env.user.with_company(company).property_warehouse_id
-            | company.branch_warehouse_id
-            | order.warehouse_id
-        ).filtered(lambda warehouse: warehouse.active and warehouse.company_id == company)
-        if preferred:
-            accessible = self.env['stock.warehouse'].search([('id', 'in', preferred.ids)])
-            values['warehouse_id'] = preferred.filtered(lambda warehouse: warehouse in accessible)[:1].id
-        return values
+    @api.onchange('product_id')
+    def _onchange_lookup_product(self):
+        if self.sale_line_id and self.sale_line_id.product_id != self.product_id:
+            self.sale_line_id = False
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -104,6 +107,8 @@ class ProductStockLookup(models.TransientModel):
     def write(self, values):
         if values.get('sale_line_id'):
             values = dict(values, product_id=self.env['sale.order.line'].browse(values['sale_line_id']).product_id.id)
+        elif 'product_id' in values and 'sale_line_id' not in values:
+            values = dict(values, sale_line_id=False)
         return super().write(values)
 
     @api.onchange('company_id')
@@ -113,16 +118,18 @@ class ProductStockLookup(models.TransientModel):
         if self.product_id.company_id and self.product_id.company_id != self.company_id:
             self.product_id = False
 
-    def _lookup_components(self):
+    def _lookup_components(self, product=None, lines=None):
         """Read the frozen order recipe; never rebuild it from today's formula."""
         self.ensure_one()
-        lines = self.sale_order_id.order_lines_for_stock_check().filtered(
-            lambda line: line.product_id == self.product_id) if self.sale_order_id else self.env['sale.order.line']
-        if self.sale_line_id:
-            lines &= self.sale_line_id
-        tinted = lines.filtered(lambda line: line._tint_recipe().get('base_id') == self.product_id.id)
-        components = {self.product_id: {'quantity': sum(line.product_uom_id._compute_quantity(
-            max(line.product_uom_qty - line.qty_delivered, 0), self.product_uom_id, round=False)
+        base = product or self.product_id
+        if lines is None:
+            lines = self.sale_order_id.order_lines_for_stock_check().filtered(
+                lambda line: line.product_id == base) if self.sale_order_id else self.env['sale.order.line']
+            if self.sale_line_id:
+                lines &= self.sale_line_id
+        tinted = lines.filtered(lambda line: line._tint_recipe().get('base_id') == base.id)
+        components = {base: {'quantity': sum(line.product_uom_id._compute_quantity(
+            max(line.product_uom_qty - line.qty_delivered, 0), base.uom_id, round=False)
             for line in lines), 'kind': 'base' if tinted else 'product', 'colors': []}}
         if not tinted:
             return False, components
@@ -140,8 +147,8 @@ class ProductStockLookup(models.TransientModel):
         for line in tinted:
             recipe = line._tint_recipe()
             color = self.sale_order_id._tint_color_description(recipe)
-            if color not in components[self.product_id]['colors']:
-                components[self.product_id]['colors'].append(color)
+            if color not in components[base]['colors']:
+                components[base]['colors'].append(color)
             pending = max(line.product_uom_qty - line.qty_delivered, 0)
             for dose in recipe.get('doses', []):
                 product = self.env['product.product'].browse(dose['product_id']).exists()
@@ -149,6 +156,22 @@ class ProductStockLookup(models.TransientModel):
                     raise UserError(_('No se encontró un colorante de la receta guardada.'))
                 add(product, point._compute_quantity(dose['points'] * pending, product.uom_id, round=False), color)
         return True, components
+
+    def _lookup_order_components(self):
+        components = {}
+        has_tint = False
+        for product, lines in self.sale_order_id.order_lines_for_stock_check().grouped('product_id').items():
+            tinted, items = self._lookup_components(product, lines)
+            has_tint |= tinted
+            for component, values in items.items():
+                row = components.setdefault(component, {
+                    'quantity': 0, 'kind': values['kind'], 'colors': [],
+                })
+                row['quantity'] += values['quantity']
+                row['colors'] = list(dict.fromkeys(row['colors'] + values['colors']))
+                if row['kind'] == 'product':
+                    row['kind'] = values['kind']
+        return has_tint, components
 
     def _warehouse_component_stock(self, warehouse, product_ids, quants):
         amounts = quants._read_group([
@@ -162,22 +185,20 @@ class ProductStockLookup(models.TransientModel):
                  'sale_order_id.order_line.product_id', 'sale_order_id.order_line.product_uom_qty',
                  'sale_order_id.order_line.product_uom_id',
                  'sale_order_id.order_line.qty_delivered', 'sale_order_id.order_line.tint_snapshot')
-    @api.depends_context('allowed_company_ids')
     def _compute_stock(self):
         for wizard in self:
-            wizard.line_ids = [Command.clear()]
             wizard.total_on_hand = wizard.total_reserved = wizard.total_available = 0
             wizard.has_tint = False
-            if not wizard.product_id or not wizard.company_id:
+            page_product = wizard.product_id or wizard.order_product_ids[:1]
+            if not page_product or not wizard.company_id:
+                wizard.line_ids = [Command.clear()]
                 continue
             wizard._check_scope()
-            wizard.has_tint, components = wizard._lookup_components()
+            wizard.has_tint, components = wizard._lookup_components(page_product)
             if wizard.sale_order_id:
                 warehouses = self.env['stock.warehouse'].search([
                     ('company_id', 'in', wizard.supply_company_ids.ids),
                 ], order='name, id')
-                preferred = wizard.warehouse_id & warehouses
-                warehouses = preferred | (warehouses - preferred)
             else:
                 warehouses = wizard.warehouse_id or self.env['stock.warehouse'].search([
                     ('company_id', '=', wizard.company_id.id)], order='name, id')
@@ -194,11 +215,11 @@ class ProductStockLookup(models.TransientModel):
                         'required_qty': component['quantity'], 'on_hand': on_hand, 'reserved': reserved,
                         'available': available, 'shortage': product.uom_id.compare(component['quantity'], available) > 0}))
                     # Existing totals always describe the selected product, never mixed units.
-                    if product == wizard.product_id:
+                    if product == page_product:
                         wizard.total_on_hand += on_hand
                         wizard.total_reserved += reserved
                         wizard.total_available += available
-            wizard.line_ids = commands
+            wizard.line_ids = [Command.clear(), *commands]
 
     @api.depends('company_id')
     @api.depends_context('uid', 'company', 'allowed_company_ids')
@@ -213,8 +234,8 @@ class ProductStockLookup(models.TransientModel):
         self.check_access('read')
         self._check_scope()
         order = self.sale_order_id
-        if not self.sale_line_id or not order.warehouse_id:
-            raise UserError(_('Selecciona la línea de la cotización que necesita existencias.'))
+        if not order:
+            raise UserError(_('Abre la disponibilidad desde una cotización.'))
         order.check_access('write')
         self.env['res.company']._with_locked_records(order)
         order.invalidate_recordset(['state', 'warehouse_id'])
@@ -227,17 +248,33 @@ class ProductStockLookup(models.TransientModel):
         # Ventas puede registrar el faltante validado sin acceso a la operación de Inventario.
         requests = self.env['branch.purchase.request'].sudo()
         request = requests.search([
-            ('sale_line_id', '=', self.sale_line_id.id),
+            ('sale_order_id', '=', order.id),
             ('company_id', '=', order.company_id.id),
             ('state', 'not in', ('done', 'cancel')),
             ('remainder_closed', '=', False),
         ], limit=1)
-        if not request:
-            _has_tint, components = self._lookup_components()
+        if not request or (request.state == 'draft' and not request.purchase_id and not request.picking_id):
+            legacy = requests.search([
+                ('sale_line_id.order_id', '=', order.id),
+                ('company_id', '=', order.company_id.id),
+                ('state', 'not in', ('done', 'cancel')),
+                ('remainder_closed', '=', False),
+            ], limit=1)
+            if legacy:
+                raise UserError(_('La cotización tiene un faltante por línea activo (%s). Ciérralo antes de enviar el faltante agrupado.', legacy.name))
+            if request:
+                self.env['res.company']._with_locked_records(request)
+                request.invalidate_recordset(['state', 'purchase_id', 'picking_id', 'line_ids'])
+                if request.state != 'draft' or request.purchase_id or request.picking_id:
+                    return self._notify_supply_request(request)
+                if request.warehouse_id != order.warehouse_id:
+                    raise UserError(_('El folio %s tiene otro almacén de destino. Revisa el folio antes de volver a enviar.', request.name))
+            _has_tint, components = self._lookup_order_components()
             stock = self._warehouse_component_stock(
                 order.warehouse_id, [product.id for product in components], self.env['stock.quant'],
             )
             lines = []
+            existing_lines = {line.product_id.id: line for line in request.line_ids}
             for product, values in components.items():
                 physical, reserved = stock.get(product.id, (0, 0))
                 shortage = float_round(
@@ -245,20 +282,31 @@ class ProductStockLookup(models.TransientModel):
                     precision_rounding=product.uom_id.rounding,
                 )
                 if product.uom_id.compare(shortage, 0) > 0:
-                    lines.append(Command.create({'product_id': product.id, 'quantity': shortage}))
+                    previous = existing_lines.get(product.id)
+                    if not previous:
+                        lines.append(Command.create({'product_id': product.id, 'quantity': shortage}))
+                    elif product.uom_id.compare(shortage, previous.quantity) > 0:
+                        lines.append(Command.update(previous.id, {'quantity': shortage}))
+            if request:
+                if lines:
+                    request.write({'line_ids': lines})
+                return self._notify_supply_request(request)
             if not lines:
-                raise UserError(_('El almacén de la cotización ya tiene existencias suficientes para esta línea.'))
+                raise UserError(_('El almacén tiene existencias suficientes para la cotización.'))
             request = requests.with_company(order.company_id).create({
-                'sale_line_id': self.sale_line_id.id,
+                'sale_order_id': order.id,
                 'company_id': order.company_id.id,
                 'warehouse_id': order.warehouse_id.id,
                 'user_id': self.env.uid,
                 'line_ids': lines,
             })
             order.message_post(body=_(
-                'Se envió el faltante %(request)s de %(product)s a Resurtido entre sucursales.',
-                request=request.name, product=self.product_id.display_name,
+                'Se enviaron los faltantes de la cotización a Resurtido entre sucursales en el folio %s.',
+                request.name,
             ), subtype_xmlid='mail.mt_note')
+        return self._notify_supply_request(request)
+
+    def _notify_supply_request(self, request):
         return {
             'type': 'ir.actions.client', 'tag': 'display_notification',
             'params': {
@@ -270,12 +318,27 @@ class ProductStockLookup(models.TransientModel):
         }
 
 
+    def action_previous_product(self):
+        return self._show_product_page(-1)
+
+    def action_next_product(self):
+        return self._show_product_page(1)
+
+    def _show_product_page(self, offset):
+        self.ensure_one()
+        self._check_scope()
+        index = self.product_page - 1 + offset
+        if 0 <= index < self.product_page_count:
+            self.write({'product_id': self.order_product_ids[index].id, 'sale_line_id': False})
+        return self.action_refresh()
+
     def action_refresh(self):
         self.ensure_one()
         self._compute_stock()
-        return {'type': 'ir.actions.act_window', 'name': _('Existencias por almacén'),
+        title = _('Disponibilidad por sucursal') if self.sale_order_id else _('Existencias por almacén')
+        return {'type': 'ir.actions.act_window', 'name': title,
                 'res_model': self._name, 'res_id': self.id, 'view_mode': 'form', 'target': 'new',
-                'context': dict(self.env.context, dialog_size='large')}
+                'context': dict(self.env.context, dialog_size='large', allowed_company_ids=self.env.companies.ids)}
 
 
 class ProductStockLookupLine(models.TransientModel):
@@ -311,7 +374,7 @@ class ProductStockLookupProduct(models.Model):
             raise UserError(_('Selecciona un producto inventariable.'))
         return {'type': 'ir.actions.act_window', 'name': _('Existencias por almacén'),
             'res_model': 'product.stock.lookup', 'view_mode': 'form', 'target': 'new',
-            'context': {'default_product_id': self.id, 'default_product_tmpl_id': self.product_tmpl_id.id,
+            'context': {'default_product_id': self.id, 'default_product_tmpl_id': False if order else self.product_tmpl_id.id,
                 'default_company_id': (company or self.company_id or self.env.company).id,
                 'default_sale_order_id': order.id if order else False, 'dialog_size': 'large'}}
 
@@ -370,10 +433,12 @@ class ProductStockLookupSaleOrder(models.Model):
         lines = self.order_lines_for_stock_check()
         if not products:
             raise UserError(_('Agrega al menos un producto inventariable a la orden para consultar su disponibilidad.'))
-        return {'type': 'ir.actions.act_window', 'name': _('Disponibilidad por sucursal'),
-            'res_model': 'product.stock.lookup', 'view_mode': 'form', 'target': 'new',
-            'context': {'default_sale_order_id': self.id, 'default_company_id': self.company_id.id,
-                'default_product_id': lines.product_id.id if len(lines) == 1 else False,
-                'default_sale_line_id': lines.id if len(lines) == 1 else False,
-                'default_product_tmpl_id': False,
-                'dialog_size': 'large'}}
+        wizard = self.env['product.stock.lookup'].with_context(
+            default_sale_order_id=self.id,
+            default_company_id=self.company_id.id,
+            default_product_id=products[:1].id,
+            default_sale_line_id=lines.id if len(lines) == 1 else False,
+            default_product_tmpl_id=False,
+            default_warehouse_id=False,
+        ).create({})
+        return wizard.action_refresh()

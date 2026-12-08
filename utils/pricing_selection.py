@@ -31,4 +31,3 @@ PRICE_ORIGINS = [
 ]
 
 TINT_PRICE_ORIGINS = frozenset({'tint', 'tint_pricelist', 'tint_fixed_price'})
-

@@ -21,7 +21,8 @@ class ResCompany(models.Model):
         default=lambda self: self.env.ref('entintados_pdv.department_stock_control', raise_if_not_found=False),
     )
     stock_clarification_days = fields.Integer(string='Días para aclaraciones', default=0)
-    stock_require_signature = fields.Boolean(string='Exigir firma en autorización de traslado', default=True)
+    # Existing database views can still reference this field during a module upgrade.
+    stock_require_signature = fields.Boolean(readonly=True)
     stock_require_receipt_evidence = fields.Boolean(string='Exigir evidencia en revisión física', default=True)
     purchase_receipt_difference_policy = fields.Selection([
         ('warn', 'Mostrar diferencias'), ('block', 'Bloquear facturación superior a lo recibido'),
@@ -71,7 +72,7 @@ class ResConfigSettings(models.TransientModel):
     branch_supply_center = fields.Boolean(related='company_id.branch_supply_center')
     branch_supply_role = fields.Selection(related='company_id.branch_supply_role', readonly=False)
     stock_clarification_days = fields.Integer(related='company_id.stock_clarification_days', readonly=False)
-    stock_require_signature = fields.Boolean(related='company_id.stock_require_signature', readonly=False)
+    stock_require_signature = fields.Boolean(related='company_id.stock_require_signature')
     stock_require_receipt_evidence = fields.Boolean(related='company_id.stock_require_receipt_evidence', readonly=False)
     purchase_receipt_difference_policy = fields.Selection(
         related='company_id.purchase_receipt_difference_policy', readonly=False,
@@ -99,19 +100,20 @@ class StockPicking(models.Model):
         'branch.purchase.request', compute='_compute_branch_request_id',
         string='Solicitud de resurtido', store=True, index=True,
     )
-    control_signature = fields.Binary(string='Firma de autorización', attachment=True, copy=False)
+    # Keep legacy fields available while Odoo replaces previously installed views.
+    control_signature = fields.Binary(string='Firma de autorización', attachment=True, readonly=True, copy=False)
+    transfer_authorization_state = fields.Selection([
+        ('none', 'No aplica'), ('pending', 'Esperando aprobación'), ('approved', 'Autorizado'),
+    ], string='Autorización de traslado', readonly=True, copy=False)
     transfer_approved_by = fields.Many2one('res.users', string='Traslado autorizado por', readonly=True, copy=False)
     transfer_approved_at = fields.Datetime(string='Fecha de autorización', readonly=True, copy=False)
     transfer_approval_token = fields.Char(readonly=True, copy=False)
-    transfer_authorization_state = fields.Selection([
-        ('none', 'No aplica'), ('pending', 'Esperando aprobación'), ('approved', 'Autorizado'),
-    ], string='Autorización de traslado', compute='_compute_transfer_authorization_state', store=True, index=True)
     collected_by = fields.Many2one('res.users', string='Recolectado por', readonly=True, copy=False)
     collected_at = fields.Datetime(string='Fecha de recolección', readonly=True, copy=False)
     physical_review_by = fields.Many2one('res.users', string='Revisión física por', readonly=True, copy=False)
     physical_review_at = fields.Datetime(string='Fecha de revisión física', readonly=True, copy=False)
     physical_review_token = fields.Char(readonly=True, copy=False)
-    physical_review_notes = fields.Text(string='Observaciones de revisión física', copy=False, tracking=True)
+    physical_review_notes = fields.Text(string='Comentarios adicionales', copy=False, tracking=True)
     receipt_comparison = fields.Text(string='Comparación contra pedido y factura', compute='_compute_receipt_comparison')
     clarification_days = fields.Integer(
         string='Días para aclaración', default=0,
@@ -151,20 +153,6 @@ class StockPicking(models.Model):
         for picking in self:
             picking.purchase_receipt = bool(picking.picking_type_code == 'incoming' and picking.move_ids.purchase_line_id)
 
-    @api.depends('picking_type_code', 'branch_direction', 'transfer_approved_by', 'transfer_approval_token',
-                 'move_ids.product_id', 'move_ids.product_uom_qty', 'move_ids.product_uom',
-                 'location_id', 'location_dest_id', 'control_signature', 'state',
-                 'evidence_attachment_ids', 'evidence_attachment_ids.checksum')
-    def _compute_transfer_authorization_state(self):
-        for picking in self:
-            if picking.picking_type_code != 'internal' and picking.branch_direction != 'outbound':
-                picking.transfer_authorization_state = 'none'
-            elif picking.transfer_approved_by and (
-                    picking.state == 'done' or picking.transfer_approval_token == picking._control_token()):
-                picking.transfer_authorization_state = 'approved'
-            else:
-                picking.transfer_authorization_state = 'pending'
-
     @api.depends('move_ids.branch_request_line_id.request_id')
     def _compute_branch_request_id(self):
         for picking in self:
@@ -196,20 +184,13 @@ class StockPicking(models.Model):
                     rows.append(_('Producto sin línea de compra: %s', move.product_id.display_name))
             picking.receipt_comparison = '\n'.join(rows)
 
-    def _control_token(self, physical=False):
+    def _control_token(self):
         self.ensure_one()
         values = [self.company_id.id, self.location_id.id, self.location_dest_id.id, [
             [move.id, move.product_id.id, move.product_uom.id, move.product_uom_qty,
-             [move.quantity, move.purchase_line_id.id] if physical else None]
+             None]
             for move in self.move_ids.sorted('id') if move.state != 'cancel'
         ]]
-        values.append([[attachment.id, attachment.checksum]
-                       for attachment in self.evidence_attachment_ids.sorted('id')])
-        if physical:
-            values.append(self.physical_review_notes or '')
-        else:
-            signature = self.with_context(bin_size=False).control_signature or b''
-            values.append(hashlib.sha256(signature if isinstance(signature, bytes) else signature.encode()).hexdigest())
         return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
     def action_approve_internal_transfer(self):
@@ -219,32 +200,11 @@ class StockPicking(models.Model):
         self.company_id._check_stock_control_department()
         if (self.picking_type_code != 'internal' and self.branch_direction != 'outbound') or self.state in ('done', 'cancel'):
             raise UserError(_('Autoriza un traslado interno pendiente.'))
-        if self.company_id.stock_require_signature and not self.control_signature:
-            raise UserError(_('Registra la firma de autorización en Control de almacén.'))
         super().write({
             'transfer_approved_by': self.env.uid, 'transfer_approved_at': fields.Datetime.now(),
             'transfer_approval_token': self._control_token(),
         })
         self.message_post(body=_('Traslado autorizado por %s.', self.env.user.name))
-
-    def action_review_purchase_receipt(self):
-        self.ensure_one()
-        self.check_access('write')
-        self.env['res.company']._with_locked_records(self)
-        self.company_id._check_stock_control_department()
-        if not self.purchase_receipt or self.state in ('done', 'cancel'):
-            raise UserError(_('La revisión física corresponde a una recepción de compra pendiente.'))
-        if self.company_id.stock_require_receipt_evidence and not self.evidence_attachment_ids:
-            raise UserError(_('Adjunta las evidencias de la revisión física en Control de almacén.'))
-        differences = self.move_ids.filtered(
-            lambda move: not move.purchase_line_id or move.product_uom.compare(move.quantity, move.product_uom_qty) != 0)
-        if differences and not self.physical_review_notes:
-            raise UserError(_('Registra las diferencias de cantidades o productos en las observaciones de revisión física.'))
-        super().write({
-            'physical_review_by': self.env.uid, 'physical_review_at': fields.Datetime.now(),
-            'physical_review_token': self._control_token(physical=True),
-        })
-        self.message_post(body=_('Revisión física registrada por %s.', self.env.user.name))
 
     def action_record_collection(self):
         self.ensure_one()
@@ -266,8 +226,6 @@ class StockPicking(models.Model):
             moves.invalidate_recordset(['product_id', 'product_uom', 'product_uom_qty', 'quantity', 'state', 'purchase_line_id'])
         self.invalidate_recordset([
             'location_id', 'location_dest_id', 'transfer_approved_by', 'transfer_approval_token',
-            'physical_review_by', 'physical_review_token', 'physical_review_notes', 'control_signature',
-            'evidence_attachment_ids',
         ])
         for picking in self.filtered(lambda record: record.state not in ('done', 'cancel')):
             request = picking.branch_request_id
@@ -287,22 +245,21 @@ class StockPicking(models.Model):
                                            and detail.location_dest_id.warehouse_id == request.warehouse_id
                                            for detail in picking.move_line_ids if detail.quantity > 0))
                 else:
-                    route_valid = (picking.location_id.warehouse_id == request.source_warehouse_id
+                    route_warehouses = picking.move_ids.filtered(
+                        lambda move: move.state != 'cancel'
+                    ).branch_request_line_id.route_warehouse_id
+                    source_warehouse = route_warehouses or request.source_warehouse_id
+                    route_valid = (picking.location_id.warehouse_id == source_warehouse
                                    and picking.location_dest_id.warehouse_id == request.warehouse_id)
                 if not route_valid:
                     raise UserError(_('El traslado debe respetar las sucursales de origen y destino de la solicitud SRO.'))
             if (picking.picking_type_code == 'internal' or picking.branch_direction == 'outbound') and (
-                    not picking.transfer_approved_by or picking.transfer_approval_token != picking._control_token()
-                    or (picking.company_id.stock_require_signature and not picking.control_signature)):
+                    not picking.transfer_approved_by or picking.transfer_approval_token != picking._control_token()):
                 raise UserError(_('Autoriza el traslado en Control de almacén antes de validarlo. '
                                   'Los cambios en productos, cantidades o ubicaciones requieren renovar la autorización.'))
             if request and any(move.product_uom.compare(move.quantity, move.product_uom_qty) > 0
                                for move in picking.move_ids if move.state != 'cancel'):
                 raise UserError(_('La cantidad realizada supera la autorizada. Ajusta la demanda y renueva la autorización.'))
-            if picking.purchase_receipt and (
-                    not picking.physical_review_by or picking.physical_review_token != picking._control_token(physical=True)
-                    or (picking.company_id.stock_require_receipt_evidence and not picking.evidence_attachment_ids)):
-                raise UserError(_('Registra la revisión física de las cantidades y evidencias actuales antes de validar la recepción.'))
 
     def button_validate(self):
         self._check_operation_authorizations()
@@ -366,7 +323,7 @@ class StockPicking(models.Model):
             raise UserError(_('Usa los botones de Control de almacén para registrar autorizaciones y aclaraciones.'))
         if 'clarification_days' in vals and self.filtered(lambda picking: picking.clarification_state == 'open'):
             raise UserError(_('Los días de una aclaración abierta conservan el plazo registrado. Cierra y abre una nueva aclaración si procede.'))
-        if {'location_id', 'location_dest_id', 'control_signature', 'physical_review_notes',
+        if {'location_id', 'location_dest_id', 'physical_review_notes',
                 'evidence_attachment_ids', 'move_ids'} & vals.keys():
             self.check_access('write')
             self.env['res.company']._with_locked_records(self.sorted('id'))

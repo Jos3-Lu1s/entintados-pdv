@@ -17,7 +17,7 @@ class TestOselOperationControls(TransactionCase):
         cls.company = cls.env.company
         cls.company.write({
             'stock_control_department_id': cls.env.ref('entintados_pdv.department_stock_control').id,
-            'stock_require_signature': False, 'stock_require_receipt_evidence': False,
+            'stock_require_receipt_evidence': False,
             'branch_supply_role': 'principal',
         })
         cls.destination_company = cls.env['res.company'].create({
@@ -54,7 +54,79 @@ class TestOselOperationControls(TransactionCase):
             'order_line': [Command.create({'product_id': self.product.id, 'product_qty': quantity, 'price_unit': 10})],
         })
 
+    def test_request_availability_compares_source_and_destination(self):
+        from lxml import html
+        from odoo.tools import formatLang
+
+        request = self._request(quantity=5).with_context(
+            allowed_company_ids=(self.company | self.destination_company).ids,
+        )
+        self.env['stock.quant']._update_available_quantity(self.product, self.source.lot_stock_id, 3)
+
+        table = html.fromstring(request.warehouse_availability)
+        headers = [node.text for node in table.xpath('.//thead/tr/th')][1:]
+        cells = table.xpath('.//tbody/tr/td')
+        self.assertEqual(cells[headers.index(self.source.name)].text, formatLang(self.env, 3, dp='Product Unit'))
+        self.assertEqual(cells[headers.index(self.destination.name)].text, formatLang(self.env, 0, dp='Product Unit'))
+        self.assertFalse(request.purchase_id)
+        self.assertFalse(request.picking_id)
+
+    def test_one_request_routes_products_to_two_transfers_and_purchases_by_vendor(self):
+        other_source = self.source.copy({'name': 'Otro origen QA', 'code': 'OSQA'})
+        other_product = self.product.copy({'name': 'Producto de otro origen'})
+        purchase_product = self.product.copy({'name': 'Producto para compra'})
+        other_purchase_product = self.product.copy({'name': 'Producto de otro proveedor'})
+        other_vendor = self.env['res.partner'].create({
+            'name': 'Otro proveedor QA', 'is_supplier': True, 'phone': '5551234568',
+        })
+        request = self._request().with_context(allowed_company_ids=(self.company | self.destination_company).ids)
+        request.line_ids.write({'route_method': 'transfer', 'route_warehouse_id': self.source.id})
+        request.write({'line_ids': [
+            Command.create({'product_id': other_product.id, 'quantity': 2, 'route_method': 'transfer',
+                            'route_warehouse_id': other_source.id}),
+            Command.create({'product_id': purchase_product.id, 'quantity': 3, 'route_method': 'purchase',
+                            'route_warehouse_id': self.source.id}),
+            Command.create({'product_id': other_purchase_product.id, 'quantity': 4, 'route_method': 'purchase',
+                            'route_warehouse_id': self.source.id}),
+        ]})
+        self.assertFalse(request.line_ids.filtered(lambda line: line.route_method == 'transfer').eligible_transfer_warehouse_ids)
+        self.assertFalse(request.can_generate_line_transfers)
+        self.assertTrue(request.has_pending_line_purchase)
+        with self.assertRaisesRegex(UserError, 'cambia la operación a Compra'):
+            request.action_create_transfer()
+        self.assertFalse(request.picking_ids)
+        quant = self.env['stock.quant']
+        quant._update_available_quantity(self.product, self.source.lot_stock_id, 5)
+        quant._update_available_quantity(other_product, other_source.lot_stock_id, 2)
+
+        request.action_create_transfer()
+        with self.assertRaisesRegex(UserError, 'Configura una tarifa de proveedor vigente'):
+            request.action_create_purchase()
+        self.assertFalse(request.purchase_id)
+        tariffs = self.env['product.supplierinfo'].create([
+            {'product_tmpl_id': purchase_product.product_tmpl_id.id, 'partner_id': self.partner.id,
+             'company_id': self.company.id, 'min_qty': 30, 'price': 10},
+            {'product_tmpl_id': other_purchase_product.product_tmpl_id.id, 'partner_id': other_vendor.id,
+             'company_id': self.company.id, 'min_qty': 4, 'price': 20},
+        ])
+        with self.assertRaisesRegex(UserError, 'La cantidad no alcanza los mínimos'):
+            request.action_create_purchase()
+        tariffs[0].min_qty = 3
+        request.action_create_purchase()
+        request.action_create_purchase()
+
+        self.assertEqual(len(request.picking_ids), 2)
+        self.assertEqual(request.picking_ids.location_id, self.source.lot_stock_id | other_source.lot_stock_id)
+        self.assertEqual(set(request.picking_ids.mapped('branch_direction')), {'outbound'})
+        purchases = self.env['purchase.order'].search([('branch_request_id', '=', request.id)])
+        self.assertEqual(len(purchases), 2)
+        self.assertEqual(purchases.filtered(lambda purchase: purchase.partner_id == self.partner).order_line.product_id,
+                         purchase_product)
+        self.assertEqual(purchases.filtered(lambda purchase: purchase.partner_id == other_vendor).order_line.product_id,
+                         other_purchase_product)
+
     def test_sales_sends_only_a_shortage_request_to_inventory(self):
+        another_product = self.product.copy({'name': 'Otro material faltante'})
         seller = new_test_user(
             self.env, login='sales_shortage_test', groups='sales_team.group_sale_salesman',
             company_id=self.destination_company.id,
@@ -65,7 +137,11 @@ class TestOselOperationControls(TransactionCase):
             'company_id': self.destination_company.id,
             'warehouse_id': self.destination.id,
             'user_id': seller.id,
-            'order_line': [Command.create({'product_id': self.product.id, 'product_uom_qty': 5})],
+            'order_line': [
+                Command.create({'product_id': self.product.id, 'product_uom_qty': 3}),
+                Command.create({'product_id': self.product.id, 'product_uom_qty': 2}),
+                Command.create({'product_id': another_product.id, 'product_uom_qty': 1}),
+            ],
         })
         self.env['stock.quant'].with_company(self.destination_company)._update_available_quantity(
             self.product, self.destination.lot_stock_id, 2,
@@ -73,21 +149,33 @@ class TestOselOperationControls(TransactionCase):
         wizard = self.env['product.stock.lookup'].with_user(seller).with_context(
             allowed_company_ids=self.destination_company.ids,
         ).create({
-            'product_id': self.product.id,
             'sale_order_id': order.id,
-            'sale_line_id': order.order_line.id,
         })
 
+        self.assertEqual(wizard.product_page, 1)
+        self.assertEqual(wizard.product_page_count, 2)
+        self.assertEqual(wizard.line_ids.product_id, self.product)
+        wizard.action_next_product()
+        self.assertEqual(wizard.product_page, 2)
+        self.assertEqual(wizard.line_ids.product_id, another_product)
+        wizard.action_previous_product()
+        self.assertEqual(wizard.line_ids.product_id, self.product)
+        wizard.sale_line_id = order.order_line[0]
         action = wizard.action_request_supply()
-        wizard.action_request_supply()
 
-        request = self.env['branch.purchase.request'].search([('sale_line_id', '=', order.order_line.id)])
+        request = self.env['branch.purchase.request'].search([('sale_order_id', '=', order.id)])
         self.assertEqual(len(request), 1)
+        self.assertIn(another_product, request.line_ids.product_id)
+        request.line_ids.filtered(lambda line: line.product_id == another_product).unlink()
+        wizard.action_request_supply()
+        self.assertEqual(self.env['branch.purchase.request'].search_count([('sale_order_id', '=', order.id)]), 1)
         self.assertEqual(action['tag'], 'display_notification')
         self.assertIn(request.name, action['params']['message'])
         self.assertEqual(request.user_id, seller)
         self.assertEqual(request.warehouse_id, self.destination)
-        self.assertEqual(request.line_ids.quantity, 3)
+        self.assertEqual({line.product_id.id: line.quantity for line in request.line_ids}, {
+            self.product.id: 3, another_product.id: 1,
+        })
         self.assertFalse(request.source_warehouse_id)
         self.assertFalse(request.partner_id)
         self.assertFalse(request.picking_id)
@@ -185,12 +273,13 @@ class TestOselOperationControls(TransactionCase):
         with self.assertRaises(UserError):
             picking._action_done()
 
-    def test_approval_requires_signature_when_configured(self):
+    def test_transfer_approval_without_evidence(self):
         request = self._request()
         request.action_send_request()
-        self.company.stock_require_signature = True
-        with self.assertRaises(UserError):
-            request.picking_id.action_approve_internal_transfer()
+        picking = request.picking_id
+        self.assertFalse(picking.evidence_attachment_ids)
+        picking.action_approve_internal_transfer()
+        self.assertEqual(picking.transfer_approved_by, self.env.user)
 
     def test_internal_move_line_cannot_finish_in_its_source_location(self):
         picking = self.env['stock.picking'].create({
@@ -213,29 +302,18 @@ class TestOselOperationControls(TransactionCase):
         self.assertFalse(values['branch_request_line_id'])
         self.assertEqual(values['origin_returned_move_id'], move.id)
 
-    def test_physical_review_tracks_current_quantities_and_evidence(self):
+    def test_purchase_receipt_validates_without_physical_review_or_evidence(self):
         purchase = self._purchase()
         purchase.button_confirm()
         picking = purchase.picking_ids
         picking.move_ids.quantity = 5
         picking.move_ids.picked = True
-        with self.assertRaises(UserError):
-            picking._check_operation_authorizations()
         self.company.stock_require_receipt_evidence = True
-        with self.assertRaises(UserError):
-            picking.action_review_purchase_receipt()
-        attachment = self.env['ir.attachment'].create({
-            'name': 'Revisión física', 'datas': 'eA==', 'res_model': 'stock.picking', 'res_id': picking.id,
-        })
-        picking.evidence_attachment_ids = attachment
-        picking.action_review_purchase_receipt()
-        picking._check_operation_authorizations()
-        picking.move_ids.quantity = 4
-        with self.assertRaises(UserError):
-            picking._check_operation_authorizations()
-        picking.move_ids.quantity = 5
-        picking.action_review_purchase_receipt()
-        picking._action_done()
+        picking.physical_review_notes = 'Comentario de recepción'
+        self.assertFalse(picking.evidence_attachment_ids)
+        picking.button_validate()
+        self.assertEqual(picking.state, 'done')
+        self.assertFalse(picking.physical_review_by)
         self.assertEqual(purchase.order_line.qty_received, 5)
 
     def test_clarification_deadline_and_activity(self):
