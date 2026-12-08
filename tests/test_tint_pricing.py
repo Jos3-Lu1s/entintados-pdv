@@ -1,7 +1,12 @@
 # -*- coding: utf-8 -*-
 
+from datetime import timedelta
+
+from odoo import Command
 from odoo.exceptions import ValidationError
+from odoo.tests import Form
 from odoo.tests.common import TransactionCase, tagged
+from odoo.tools import format_amount
 
 
 @tagged('post_install', '-at_install')
@@ -207,3 +212,450 @@ class TestTintPricing(TransactionCase):
         )
         self.assertEqual(clamped_high, 600.0)
 
+
+
+def _without_spaces(text):
+    """Leyenda sin espacios ni espacios duros: Python y la caja separan distinto el símbolo
+    de la moneda del monto."""
+    return ''.join(text.split())
+
+
+@tagged('post_install', '-at_install')
+class TestTintPricelistPrice(TransactionCase):
+    """Precio del entintado en Ventas con las reglas «Entintado» de la tarifa del pedido.
+
+    Precio de lista del entintado: base 200 + 50 puntos de colorante a 2 = 300.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.point = cls.env.ref('entintados_pdv.uom_tint_point')
+        cls.deep = cls.env.ref('entintados_pdv.tint_base_type_d')
+        cls.white = cls.env.ref('entintados_pdv.tint_base_type_w')
+        cls.gallon = cls.env.ref('entintados_pdv.tint_size_gallon')
+        cls.liter = cls.env.ref('entintados_pdv.tint_size_liter')
+        cls.scheme = cls.env['tint.schema'].create({'name': 'Esquema tarifa entintado'})
+        cls.line = cls.env['lines.product'].create({'name': 'Vinílica tarifa', 'scheme': cls.scheme.id})
+        cls.range = cls.env['lines.product.presentation'].create({
+            'line_id': cls.line.id, 'presentation_id': cls.gallon.id,
+        })
+        cls.gallery = cls.env['tint.gallery'].create({'name': 'Galería tarifa', 'code': 'GTF'})
+        cls.base = cls.env['product.product'].create({
+            'name': 'Base Deep Galón tarifa', 'default_code': 'TINT-PL-BASE',
+            'tint_role': 'base', 'tint_base_type_id': cls.deep.id, 'tint_size_id': cls.gallon.id,
+            'lines_product_id': cls.line.id, 'list_price': 200, 'taxes_id': [Command.clear()],
+            'is_storable': True,
+        })
+        cls.colorant = cls.env['product.product'].create({
+            'name': 'Colorante tarifa', 'default_code': 'TINT-PL-COL',
+            'tint_role': 'colorant', 'uom_id': cls.point.id, 'list_price': 2,
+            'taxes_id': [Command.clear()], 'is_storable': True,
+        })
+        cls.color = cls.env['tint.color'].create({
+            'name': 'Azul tarifa', 'code': 'AZ-PL', 'gallery_id': cls.gallery.id,
+        })
+        cls.other_color = cls.env['tint.color'].create({
+            'name': 'Rojo tarifa', 'code': 'RJ-PL', 'gallery_id': cls.gallery.id,
+        })
+        cls.formula = cls.env['tint.color.formula'].create({
+            'color_id': cls.color.id, 'base_type_id': cls.deep.id, 'size_id': cls.gallon.id,
+            'line_ids': [Command.create({'colorant_id': cls.colorant.id, 'points': 50})],
+        })
+        cls.partner = cls.env['res.partner'].create({
+            'name': 'Cliente tarifa entintado', 'is_customer': True, 'phone': '5512340000',
+        })
+        cls.pricelist = cls.env['product.pricelist'].create({'name': 'Sucursal tarifa entintado'})
+
+    def _order(self, pricelist=None):
+        return self.env['sale.order'].create({
+            'partner_id': self.partner.id, 'pricelist_id': (pricelist or self.pricelist).id,
+        })
+
+    def _rule(self, pricelist=None, **values):
+        values.setdefault('compute_price', 'percentage')
+        return self.env['product.pricelist.item'].create({
+            'pricelist_id': (pricelist or self.pricelist).id,
+            'display_applied_on': '4_entintado',
+            'tint_base_product_id': self.base.id,
+            'tint_color_id': self.color.id,
+            **values,
+        })
+
+    def _details(self, containers=1, order=None):
+        return (order or self._order())._tint_price_details(self.formula, self.base, containers)
+
+    def _price(self, containers=1, order=None):
+        return self._details(containers, order)['price']
+
+    # --- Sin regla --------------------------------------------------------
+
+    def test_without_rule_keeps_list_price(self):
+        details = self._details()
+
+        self.assertEqual(details['price'], 300)
+        self.assertEqual(details['status'], 'normal')
+        self.assertFalse(details['pricelist_rule_id'])
+        self.assertFalse(details['pricelist_label'])
+
+    def test_product_rules_do_not_apply(self):
+        self.env['product.pricelist.item'].create({
+            'pricelist_id': self.pricelist.id, 'compute_price': 'percentage', 'percent_price': 50,
+        })
+
+        self.assertEqual(self._price(), 300)
+        self.assertEqual(self.pricelist._get_product_price(self.base, 1.0), 100)
+
+    # --- Tipos de regla ---------------------------------------------------
+
+    def test_percentage_rule_on_total(self):
+        rule = self._rule(percent_price=10)
+        details = self._details()
+
+        self.assertEqual(details['price'], 270)
+        self.assertEqual(details['list_price'], 300)
+        self.assertEqual(details['pricelist_rule_id'], rule.id)
+        self.assertEqual(details['pricelist_label'], 'Precio del entintado con tarifa «%s» — regla «%s»' % (
+            self.pricelist.name, rule.name))
+
+    def test_fixed_rule(self):
+        self._rule(compute_price='fixed', fixed_price=280)
+
+        self.assertEqual(self._price(), 280)
+
+    def test_formula_rule(self):
+        self._rule(compute_price='formula', base='list_price', price_discount=10,
+                   price_round=5, price_surcharge=3)
+
+        self.assertEqual(self._price(), 273)
+
+    def test_other_pricelist_rule(self):
+        other = self.env['product.pricelist'].create({'name': 'Tarifa base entintado'})
+        self._rule(compute_price='formula', base='pricelist', base_pricelist_id=other.id, price_discount=10)
+
+        self.assertEqual(self._price(), 270)
+
+        self._rule(pricelist=other, percent_price=10)
+        self.assertEqual(self._price(), 243)
+
+    # --- Prioridad, cantidad y vigencia -----------------------------------
+
+    def test_newest_rule_wins_on_tie(self):
+        self._rule(percent_price=10)
+        self._rule(percent_price=20)
+
+        self.assertEqual(self._price(), 240)
+
+    def test_min_quantity_counts_containers(self):
+        self._rule(percent_price=20, min_quantity=5)
+        self._rule(percent_price=10, min_quantity=1)
+
+        self.assertEqual(self._price(containers=2), 270)
+        self.assertEqual(self._price(containers=5), 240)
+
+    def test_rule_out_of_dates_ignored(self):
+        order = self._order()
+        self._rule(percent_price=10, date_end=order.date_order - timedelta(days=1))
+        self._rule(percent_price=20, date_start=order.date_order + timedelta(days=1))
+
+        self.assertEqual(self._price(order=order), 300)
+
+    def test_rule_only_for_its_base_and_color(self):
+        other_base = self.env['product.product'].create({
+            'name': 'Base Deep Galón tarifa 2', 'default_code': 'TINT-PL-BASE2',
+            'tint_role': 'base', 'tint_base_type_id': self.deep.id, 'tint_size_id': self.gallon.id,
+            'lines_product_id': self.line.id, 'list_price': 200, 'is_storable': True,
+        })
+        self.env['tint.color.formula'].create({
+            'color_id': self.other_color.id, 'base_type_id': self.deep.id, 'size_id': self.gallon.id,
+        })
+        self._rule(percent_price=50, tint_base_product_id=other_base.id)
+        self._rule(percent_price=40, tint_color_id=self.other_color.id)
+        self.assertEqual(self._price(), 300)
+
+        self._rule(percent_price=10)
+        self.assertEqual(self._price(), 270)
+        self.assertEqual(self.pricelist._get_product_price(self.base, 1.0), 200)
+
+    def test_general_rule_applies_to_every_tint(self):
+        self._rule(percent_price=5, tint_base_product_id=False, tint_color_id=False)
+
+        self.assertEqual(self._price(), 285)
+        self.assertEqual(self.pricelist._get_product_price(self.base, 1.0), 200)
+
+    def test_most_specific_rule_wins(self):
+        self._rule(percent_price=10)
+        self._rule(percent_price=40, tint_base_product_id=False)
+        self._rule(percent_price=20, tint_color_id=False)
+        self._rule(percent_price=5, tint_base_product_id=False, tint_color_id=False)
+
+        self.assertEqual(self._price(), 270)
+
+    def test_base_only_beats_color_only(self):
+        self._rule(percent_price=20, tint_color_id=False)
+        self._rule(percent_price=40, tint_base_product_id=False)
+
+        self.assertEqual(self._price(), 240)
+
+    # --- Rango de la presentación -----------------------------------------
+
+    def test_range_applies_after_rule(self):
+        self.range.write({'price_min': 150, 'price_max': 260})
+        rule = self._rule(percent_price=10)
+
+        details = self._details()
+        self.assertEqual((details['price'], details['status']), (260, 'max'))
+        self.assertEqual(details['pricelist_price'], 270)
+
+        rule.percent_price = 60
+        details = self._details()
+        self.assertEqual((details['price'], details['status']), (150, 'min'))
+
+    def test_fixed_rule_ignores_range(self):
+        self.range.write({'price_min': 150, 'price_max': 260})
+        self._rule(compute_price='fixed', fixed_price=280)
+
+        details = self._details()
+        self.assertEqual((details['price'], details['status']), (280, 'pricelist_fixed'))
+
+    # --- Acuerdo de entintado (base y color) del cliente ----------------------------------
+
+    def _tint_agreement(self, partner=None, **values):
+        values.setdefault('rule_type', 'discount')
+        return self.env['res.partner.discount.rule'].create({
+            'partner_id': (partner or self.partner).id, 'applied_on': '0_product',
+            'product_id': self.base.id, 'tint_color_id': self.color.id,
+            **values,
+        })
+
+    def _tint(self, order=None):
+        return (order or self._order())._apply_tint(self.formula, self.base, 1)
+
+    def test_fixed_agreement_beats_pricelist_and_range(self):
+        self.range.write({'price_min': 150, 'price_max': 260})
+        self._rule(percent_price=10)
+        self._tint_agreement(rule_type='fixed_price', fixed_price=500)
+
+        details = self._details()
+        self.assertEqual((details['price'], details['status']), (500, 'fixed'))
+        self.assertFalse(details['pricelist_rule_id'])
+        line = self._tint()
+        self.assertEqual((line.price_unit, line.discount), (500, 0))
+        self.assertEqual((line.price_origin, line.pricing_rule_type), ('tint_fixed_price', 'fixed_price'))
+        self.assertEqual(line.price_origin_label, 'Precio fijo de acuerdo del entintado: %s'
+                         % format_amount(self.env, 500, line.currency_id))
+
+    def test_discount_agreement_cascades_after_pricelist(self):
+        self._rule(percent_price=10)
+        agreement = self._tint_agreement(discount=10)
+
+        line = self._tint()
+
+        self.assertEqual((line.price_unit, line.discount), (270, 10))
+        self.assertEqual((line.pricing_rule_type, line.pricing_rule_origin, line.pricing_rule_id),
+                         ('tint', 'Entintado · 10%', agreement))
+        self.assertEqual(line.price_origin, 'tint_pricelist')
+        self.assertEqual(line.price_subtotal, 243)
+
+    def test_discount_agreement_not_limited_by_range(self):
+        self.range.write({'price_min': 280, 'price_max': 400})
+        self._rule(percent_price=10)
+        self._tint_agreement(discount=10)
+
+        line = self._tint()
+        self.assertEqual((line.price_unit, line.discount), (280, 10))
+        line.order_id.action_apply_tint_price_ranges()
+        self.assertEqual((line.price_unit, line.discount), (280, 10))
+
+    def test_base_agreements_do_not_apply_to_tint(self):
+        """Ni el precio fijo de la base ni los descuentos de producto, línea, esquema o global."""
+        self.partner.discount = 0.05
+        rules = self.env['res.partner.discount.rule']
+        rules.create([
+            {'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'fixed_price',
+             'product_id': self.base.id, 'fixed_price': 100},
+            {'partner_id': self.partner.id, 'applied_on': '1_line', 'rule_type': 'discount',
+             'line_id': self.line.id, 'discount': 7},
+            {'partner_id': self.partner.id, 'applied_on': '2_scheme', 'rule_type': 'discount',
+             'scheme_id': self.scheme.id, 'discount': 8},
+        ])
+
+        details = self._details()
+        self.assertEqual((details['price'], details['status']), (300, 'normal'))
+        line = self._tint()
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (300, 0, 'none'))
+        self.assertEqual(line.price_origin, 'tint')
+
+    def test_other_color_has_no_agreement(self):
+        self.env['tint.color.formula'].create({
+            'color_id': self.other_color.id, 'base_type_id': self.deep.id, 'size_id': self.gallon.id,
+        })
+        self._tint_agreement(discount=10, tint_color_id=self.other_color.id)
+
+        line = self._tint()
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (300, 0, 'none'))
+
+    def _stock_tint_components(self, order):
+        location = order.warehouse_id.lot_stock_id
+        for product in (self.base, self.colorant):
+            self.env['stock.quant']._update_available_quantity(product, location, 1000)
+
+    def test_range_adjustment_keeps_fixed_agreement(self):
+        self.range.write({'price_min': 150, 'price_max': 260})
+        self._tint_agreement(rule_type='fixed_price', fixed_price=500)
+        order = self._order()
+        line = self._tint(order)
+
+        self.assertFalse(order.has_tints_outside_range)
+        order.action_apply_tint_price_ranges()
+        self.assertEqual(line.price_unit, 500)
+        self._stock_tint_components(order)
+        order.action_confirm()
+        self.assertEqual(line.price_unit, 500)
+
+    def test_partner_change_reprices_price_and_discount(self):
+        self._rule(percent_price=10)
+        other = self.env['res.partner'].create({
+            'name': 'Cliente acuerdo entintado', 'is_customer': True, 'phone': '5512340001',
+        })
+        self._tint_agreement(partner=other, discount=10)
+        order = self._order()
+        line = self._tint(order)
+        self.assertEqual((line.price_unit, line.discount), (270, 0))
+
+        order.write({'partner_id': other.id, 'pricelist_id': self.pricelist.id})
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (270, 10, 'tint'))
+
+        with Form(order) as order_form:
+            order_form.partner_id = self.partner
+            order_form.pricelist_id = self.pricelist
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (270, 0, 'none'))
+
+    def test_new_agreement_taken_by_update_prices_not_by_confirmed_order(self):
+        order = self._order()
+        line = self._tint(order)
+        confirmed = self._order()
+        confirmed_line = self._tint(confirmed)
+        self._stock_tint_components(confirmed)
+        confirmed.action_confirm()
+        self._tint_agreement(discount=10)
+
+        (order | confirmed)._recompute_prices()
+
+        self.assertEqual((line.discount, line.pricing_rule_type), (10, 'tint'))
+        self.assertEqual((confirmed_line.discount, confirmed_line.pricing_rule_type), (0, 'none'))
+
+    # --- Moneda -----------------------------------------------------------
+
+    def test_pricelist_currency_converts_list_price_and_range(self):
+        company = self.env.company
+        currency = self.env['res.currency'].with_context(active_test=False).search(
+            [('id', '!=', company.currency_id.id)], limit=1)
+        currency.active = True
+        currency.rate_ids.unlink()
+        self.env['res.currency.rate'].create({
+            'currency_id': currency.id, 'company_id': company.id,
+            'name': '2000-01-01', 'rate': 0.5,
+        })
+        foreign = self.env['product.pricelist'].create({
+            'name': 'Tarifa en otra moneda', 'currency_id': currency.id,
+        })
+        order = self._order(foreign)
+        self.assertEqual(order.currency_id, currency)
+        self.assertEqual(self._price(order=order), 150)
+
+        self._rule(pricelist=foreign, percent_price=10)
+        self.assertEqual(self._price(order=order), 135)
+
+        self.range.write({'price_max': 260})
+        self.assertEqual(self._price(order=order), 130)
+
+        # El snapshot guarda los precios de lista crudos en moneda de la compañía.
+        snapshot = order._apply_tint(self.formula, self.base, 1).tint_snapshot
+        self.assertEqual(snapshot['list_price'], 150)
+        self.assertEqual(snapshot['base_list_price'], 200)
+        self.assertEqual(snapshot['colorants_list_price'], 100)
+
+    # --- Paridad con la caja ----------------------------------------------
+
+    def test_same_price_as_pos(self):
+        """Mismos datos que `static/tests/unit/tint_order.test.js`: base 200, colorantes
+        25 puntos a 2 y 20 puntos a 1.5 (lista 280), regla -10 % de la base y el color,
+        rango 150-260. Ventas y caja cobran 252."""
+        second = self.env['product.product'].create({
+            'name': 'Colorante tarifa 2', 'default_code': 'TINT-PL-COL2',
+            'tint_role': 'colorant', 'uom_id': self.point.id, 'list_price': 1.5,
+            'taxes_id': [Command.clear()], 'is_storable': True,
+        })
+        self.formula.line_ids = [Command.clear(),
+                                 Command.create({'colorant_id': self.colorant.id, 'points': 25, 'sequence': 1}),
+                                 Command.create({'colorant_id': second.id, 'points': 20, 'sequence': 2})]
+        self.range.write({'price_min': 150, 'price_max': 260})
+        self._rule(percent_price=10)
+
+        details = self._details()
+        self.assertEqual(details['list_price'], 280)
+        self.assertEqual((details['price'], details['status']), (252, 'normal'))
+
+    def test_same_agreement_as_pos(self):
+        """Mismos datos que «paridad con Ventas: acuerdo de entintado» en
+        `static/tests/unit/tint_order.test.js`: base 200, colorantes 50 puntos a 2 (lista 300),
+        regla «Entintado» -10 % (270), rango 150-260 y acuerdo de entintado del 5 %. Ventas y
+        caja cobran 260 con 5 % de descuento."""
+        self.range.write({'price_min': 150, 'price_max': 260})
+        self._rule(percent_price=10)
+        self._tint_agreement(discount=5)
+
+        line = self._tint()
+
+        self.assertEqual(line.tint_snapshot['list_price'], 300)
+        self.assertEqual((line.price_unit, line.discount), (260, 5))
+        self.assertEqual((line.pricing_rule_type, line.pricing_rule_origin), ('tint', 'Entintado · 5%'))
+        self.assertEqual(line.price_subtotal, 247)
+
+    def test_same_price_origin_as_pos(self):
+        """Mismos datos y misma leyenda que «paridad con Ventas» en
+        `static/tests/unit/tint_order.test.js`; se comparan sin espacios porque cada lado
+        formatea la moneda con su propia utilería."""
+        second = self.env['product.product'].create({
+            'name': 'Colorante tarifa 4', 'default_code': 'TINT-PL-COL4',
+            'tint_role': 'colorant', 'uom_id': self.point.id, 'list_price': 1.5,
+            'taxes_id': [Command.clear()], 'is_storable': True,
+        })
+        self.formula.line_ids = [Command.clear(),
+                                 Command.create({'colorant_id': self.colorant.id, 'points': 25, 'sequence': 1}),
+                                 Command.create({'colorant_id': second.id, 'points': 20, 'sequence': 2})]
+        self.range.write({'price_min': 150, 'price_max': 260})
+        rule = self._rule(percent_price=10)
+
+        line = self._order()._apply_tint(self.formula, self.base, 1)
+        self.assertEqual(rule.name, 'Entintado: [TINT-PL-BASE] Base Deep Galón tarifa + [AZ-PL] Azul tarifa')
+        self.assertEqual((line.price_unit, line.price_origin), (252, 'tint_pricelist'))
+        self.assertEqual(
+            _without_spaces(line.price_origin_label),
+            _without_spaces('Base $ 200.00 + colorantes $ 80.00 = $ 280.00 → Tarifa «Sucursal tarifa entintado», '
+                            'regla «Entintado: [TINT-PL-BASE] Base Deep Galón tarifa + [AZ-PL] Azul tarifa»: '
+                            '$ 252.00'),
+        )
+
+    def test_same_reprice_as_pos(self):
+        """Mismos datos que «la base entintada del ticket sigue a la tarifa del pedido» en
+        `static/tests/unit/tint_order.test.js`: el entintado de lista 280 se agrega sin regla
+        (260 por el rango) y, al cambiar a una tarifa con -10 % de la base y el color,
+        Ventas y caja cobran 252."""
+        second = self.env['product.product'].create({
+            'name': 'Colorante tarifa 3', 'default_code': 'TINT-PL-COL3',
+            'tint_role': 'colorant', 'uom_id': self.point.id, 'list_price': 1.5,
+            'taxes_id': [Command.clear()], 'is_storable': True,
+        })
+        self.formula.line_ids = [Command.clear(),
+                                 Command.create({'colorant_id': self.colorant.id, 'points': 25, 'sequence': 1}),
+                                 Command.create({'colorant_id': second.id, 'points': 20, 'sequence': 2})]
+        self.range.write({'price_min': 150, 'price_max': 260})
+        order = self._order(self.env['product.pricelist'].create({'name': 'Tarifa sin regla'}))
+        line = order._apply_tint(self.formula, self.base, 1)
+        self.assertEqual(line.price_unit, 260)
+
+        self._rule(percent_price=10)
+        order.pricelist_id = self.pricelist
+        self.assertEqual(line.price_unit, 252)

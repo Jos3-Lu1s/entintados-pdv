@@ -74,12 +74,14 @@ export function resolveAgreement(models, partner, product, { currency = null } =
     const partnerRules = (models?.["res.partner.discount.rule"]?.getAll?.() || []).filter(
         (rule) => recordId(rule.partner_id) === partnerId
     );
+    // Un acuerdo de producto con color es el del entintado: no aplica al producto vendido solo.
     const firstRule = (ruleType, appliedOn, field, targetId) =>
         partnerRules.find(
             (rule) =>
                 rule.rule_type === ruleType &&
                 rule.applied_on === appliedOn &&
-                recordId(rule[field]) === targetId
+                recordId(rule[field]) === targetId &&
+                !recordId(rule.tint_color_id)
         );
 
     const fixedRule = firstRule("fixed_price", "0_product", "product_id", productId);
@@ -115,4 +117,44 @@ export function resolveAgreement(models, partner, product, { currency = null } =
     }
 
     return pricingResult("none", "none");
+}
+
+/**
+ * Acuerdo del cliente para el entintado de `base` con el color `colorId`, con el mismo
+ * resultado y las mismas leyendas que `res.partner._get_partner_tint_rule` de Ventas.
+ *
+ * Solo cuenta el acuerdo de producto de la base con ese color: los de producto sin color,
+ * línea, esquema y el descuento global del cliente no aplican a un entintado. El precio fijo es el del entintado completo y se
+ * convierte de la moneda de la compañía a la del pedido.
+ *
+ * @param {Object} models - Modelos de la caja
+ * @param {Object} partner - Cliente del pedido
+ * @param {Object} base - `product.product` de la base
+ * @param {Object|number} colorId - `tint.color` del entintado, o su id
+ * @param {{ currency?: Object|number }} options - Moneda del pedido
+ * @returns {{ type: string, originType: string, originLabel: string, price: number|null,
+ *            discount: number, rule: Object|null }}
+ */
+export function resolveTintAgreement(models, partner, base, colorId, { currency = null } = {}) {
+    const partnerId = recordId(partner);
+    const baseId = recordId(base);
+    const color = recordId(colorId);
+    if (!partnerId || !baseId || !color) {
+        return pricingResult("none", "none");
+    }
+    const rule = (models?.["res.partner.discount.rule"]?.getAll?.() || []).find(
+        (candidate) =>
+            candidate.applied_on === "0_product" &&
+            recordId(candidate.partner_id) === partnerId &&
+            recordId(candidate.product_id) === baseId &&
+            recordId(candidate.tint_color_id) === color
+    );
+    if (!rule) {
+        return pricingResult("none", "none");
+    }
+    if (rule.rule_type === "fixed_price") {
+        const price = toOrderCurrency(models, Number(rule.fixed_price || 0), currency);
+        return pricingResult("fixed_price", "fixed_price", FIXED_PRICE_LABEL, { price, rule });
+    }
+    return discountResult("tint", "Entintado", rule);
 }

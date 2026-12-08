@@ -1,6 +1,9 @@
 
+import { formatCurrency } from "@web/core/currency";
 import { _t } from "@web/core/l10n/translation";
-import { recordId, resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import { recordId, resolveTintAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import { tintPricelistLabel, tintPricelistPrice } from "@entintados_pdv/app/utils/pricelist_rules";
+import { isTintOrigin, tintOriginKey } from "@entintados_pdv/common/price_origin_display";
 
 /**
  * Utilidades para transformar fórmulas y bases en líneas de orden enlazadas (padre e hijas de colorante).
@@ -8,6 +11,9 @@ import { recordId, resolveAgreement } from "@entintados_pdv/app/utils/agreement_
 
 // Colorantes ya advertidos por falta de precio en la sesión actual.
 const _warnedColorantsWithoutPrice = new Set();
+
+/** Leyenda del origen del precio de un entintado sin regla de tarifa. */
+export const TINT_PRICE_LABEL = "Precio del entintado: base más colorantes";
 
 const NO_RANGE = Object.freeze({ priceMin: 0, priceMax: 0, priceOsel: 0, hasRange: false });
 
@@ -79,41 +85,66 @@ export function resolvePresentationRange(pos, baseProduct) {
 
 
 /**
- * Calcula los detalles completos del precio entintado (teórico, acotado y estado de rango).
- * Si el cliente tiene un precio fijo acordado para la base, este sustituye el precio base
- * y se le suman los colorantes dispensados sin acotamiento forzado de rango.
+ * Calcula los detalles completos del precio entintado, igual que `sale.order._tint_price_details`.
+ *
+ * Un acuerdo de precio fijo del cliente para la base y el color gana: es el precio del
+ * entintado, sin tarifa ni rango. Si no, la regla «Entintado» de la tarifa se aplica al precio
+ * de lista (base más colorantes) y el resultado se ajusta al rango de la presentación, salvo que la regla sea de
+ * precio fijo. El descuento del acuerdo va aparte, en el descuento de la línea (`agreement`).
  * `doses` permite reutilizar las dosis que el llamador ya calculó.
+ *
+ * @param {Object} options
+ * @param {Object|false} options.pricelist - Tarifa del pedido
+ * @param {number} options.containers - Envases, para la cantidad mínima de la regla
+ * @param {number|false} options.colorId - Color de la fórmula
+ * @param {*} options.date - Fecha de la venta
  */
 export function computeTintedPriceDetails(
     pos,
     baseProduct,
     formula,
     partner = null,
-    doses = formulaDoses(pos, formula)
+    doses = formulaDoses(pos, formula),
+    {
+        pricelist = false,
+        containers = 1,
+        colorId = recordId(formula?.color_id),
+        date = new Date(),
+    } = {}
 ) {
-    let basePrice =
+    const listBasePrice =
         baseProduct?.lst_price ?? baseProduct?.product_tmpl_id?.list_price ?? 0;
-
-    let isFixedPrice = false;
-    if (partner) {
-        const rule = resolveAgreement(pos?.models, partner, baseProduct, { currency: pos?.currency });
-        if (rule.type === "fixed_price") {
-            basePrice = rule.price;
-            isFixedPrice = true;
-        }
-    }
+    const basePrice = listBasePrice;
+    // Solo el acuerdo de producto de la base con el color: su precio fijo es el del entintado.
+    const agreement = resolveTintAgreement(pos?.models, partner, baseProduct, colorId, {
+        currency: pos?.currency,
+    });
+    const isFixedPrice = agreement.type === "fixed_price";
 
     const colorantsPrice = doses.reduce(
         (acc, dose) => acc + dose.points * colorantPointPrice(dose.colorant),
         0
     );
-    const theoreticalPrice = basePrice + colorantsPrice;
+    const listPrice = listBasePrice + colorantsPrice;
     const range = resolvePresentationRange(pos, baseProduct);
 
-    let finalPrice = theoreticalPrice;
+    let theoreticalPrice = isFixedPrice ? agreement.price : listPrice;
+    let pricelistRule = null;
     let status = "normal";
 
     if (!isFixedPrice) {
+        ({ price: theoreticalPrice, rule: pricelistRule } = tintPricelistPrice(pricelist, listPrice, {
+            base: baseProduct,
+            colorId: colorId || false,
+            containers,
+            date,
+        }));
+    }
+    let finalPrice = theoreticalPrice;
+
+    if (pricelistRule?.compute_price === "fixed") {
+        status = "pricelist_fixed";
+    } else if (!isFixedPrice) {
         if (range.priceMin > 0 && theoreticalPrice < range.priceMin) {
             finalPrice = range.priceMin;
             status = "adjusted_min";
@@ -126,12 +157,134 @@ export function computeTintedPriceDetails(
     return {
         basePrice,
         colorantsPrice,
+        listPrice,
         theoreticalPrice,
         finalPrice,
         status,
         range,
         isFixedPrice,
+        agreement,
+        pricelistRule,
+        pricelistLabel: tintPricelistLabel(pricelist, pricelistRule),
     };
+}
+
+/** Formateador de los montos de las leyendas del origen del precio, en la moneda del pedido. */
+export function orderMoneyFormatter(order) {
+    const currencyId = order?.currency?.id ?? recordId(order?.currency_id);
+    return (amount) => formatCurrency(amount, currencyId);
+}
+
+/**
+ * Origen del precio de un entintado y la cadena de su cálculo, igual que
+ * `sale.order._tint_price_origin`.
+ *
+ * @param {Object} details - Resultado de `computeTintedPriceDetails`
+ * @param {Object} options
+ * @param {(amount: number) => string} options.formatMoney
+ * @param {Object|false} options.pricelist - Tarifa del pedido
+ * @returns {{ key: string, label: string }}
+ */
+export function tintPriceOrigin(details, { formatMoney, pricelist = false }) {
+    const money = formatMoney;
+    const rule = details.pricelistRule;
+    const key = tintOriginKey({ hasPricelistRule: Boolean(rule), hasAgreement: details.isFixedPrice });
+    if (details.isFixedPrice) {
+        return {
+            key,
+            label: _t("Precio fijo de acuerdo del entintado: %(price)s", {
+                price: money(details.finalPrice),
+            }),
+        };
+    }
+    const steps = [
+        _t("Base %(base)s + colorantes %(colorants)s = %(total)s", {
+            base: money(details.basePrice),
+            colorants: money(details.colorantsPrice),
+            total: money(details.listPrice),
+        }),
+    ];
+    if (rule) {
+        const values = { pricelist: pricelist?.name || "", rule: rule.name || "", price: money(details.theoreticalPrice) };
+        steps.push(
+            details.status === "pricelist_fixed"
+                ? _t("Tarifa «%(pricelist)s», regla «%(rule)s» (precio fijo): %(price)s", values)
+                : _t("Tarifa «%(pricelist)s», regla «%(rule)s»: %(price)s", values)
+        );
+    }
+    if (details.status === "adjusted_min") {
+        steps.push(_t("Ajustado al mínimo de la presentación: %(price)s", { price: money(details.finalPrice) }));
+    } else if (details.status === "adjusted_max") {
+        steps.push(_t("Ajustado al máximo de la presentación: %(price)s", { price: money(details.finalPrice) }));
+    }
+    return { key, label: steps.join(" → ") };
+}
+
+/** Los colorantes de un entintado muestran el mismo origen del precio que su base. */
+export function syncTintColorantsOrigin(base) {
+    for (const child of base?.combo_line_ids || []) {
+        if (isTintColorant(child)) {
+            child.price_origin = base.price_origin;
+            child.price_origin_label = base.price_origin_label;
+        }
+    }
+}
+
+/** Escribe en la base entintada y en sus colorantes el origen de un precio recién calculado. */
+export function applyTintPriceOrigin(line, details, { formatMoney, pricelist = false }) {
+    const { key, label } = tintPriceOrigin(details, { formatMoney, pricelist });
+    line.price_origin = key;
+    line.price_origin_label = label;
+    syncTintColorantsOrigin(line);
+}
+
+/** Precio tecleado por el cajero: lo conservan la cantidad, la tarifa y el cliente. */
+export function hasTypedPrice(line) {
+    return line.price_type === "manual" && line.price_origin === "manual";
+}
+
+/**
+ * Origen del precio de una base entintada: lo fija el flujo de entintado con la cadena de su
+ * cálculo. Un precio tecleado por el cajero conserva su origen manual. Los colorantes copian
+ * el de su base.
+ */
+export function refreshTintedBaseOrigin(line) {
+    if (!hasTypedPrice(line) && (!isTintOrigin(line.price_origin) || !line.price_origin_label)) {
+        line.price_origin = "tint";
+        line.price_origin_label = TINT_PRICE_LABEL;
+    }
+    syncTintColorantsOrigin(line);
+}
+
+/**
+ * Precio de una base entintada del ticket con la tarifa y el cliente vigentes del pedido.
+ * Parte de los puntos de sus colorantes y de los precios cargados en la caja; el color sale
+ * de `tint_color_id`. Devuelve `false` si el cajero tecleó el precio o si la línea no conoce
+ * su color: en ambos casos conserva su precio.
+ *
+ * @param {Object} pos - Servicio POS (o un objeto con `models` y `currency`)
+ * @param {Object} order - Pedido de la caja
+ * @param {Object} line - Base entintada
+ * @returns {Object|false} El resultado de `computeTintedPriceDetails`
+ */
+export function repriceTintedBase(pos, order, line) {
+    const colorId = recordId(line.tint_color_id);
+    if (!colorId || hasTypedPrice(line)) {
+        return false;
+    }
+    const doses = (line.combo_line_ids || [])
+        .filter(isTintColorant)
+        .map((child) => ({ colorant: child.product_id, points: tintDose(child, line) }));
+    return computeTintedPriceDetails(pos, line.product_id, null, order.getPartner?.() || null, doses, {
+        pricelist: orderPricelist(order),
+        containers: line.getQuantity?.() || line.qty || 1,
+        colorId,
+    });
+}
+
+/** Tarifa del pedido con la que se valúan los entintados. */
+export function orderPricelist(order) {
+    return order?.pricelist_id || false;
 }
 
 /** Calcula los litros a extraer según el porcentaje de extracción de la base. */
@@ -183,13 +336,15 @@ export async function addTintedBaseToOrder(
         false;
 
     const doses = formulaDoses(pos, formula);
-    const { finalPrice: finalUnitPrice } = computeTintedPriceDetails(
+    const details = computeTintedPriceDetails(
         pos,
         baseProduct,
         formula,
         order.getPartner(),
-        doses
+        doses,
+        { pricelist: orderPricelist(order), containers: qty }
     );
+    const finalUnitPrice = details.finalPrice;
 
     // Las líneas hijas representan el consumo físico de colorante para inventario a $0.00 comercial.
     const comboLines = doses.map((dose) => [
@@ -219,6 +374,7 @@ export async function addTintedBaseToOrder(
             combo_line_ids: comboLines,
             is_tinted_base: true,
             tint_color_code: color?.code || false,
+            tint_color_id: pos.models["tint.color"]?.get(recordId(formula?.color_id) || color?.id) || false,
         },
         {
             price_unit: finalUnitPrice,
@@ -237,6 +393,10 @@ export async function addTintedBaseToOrder(
         parent.price_type = "manual";
         parent.manual_price = true;
         parent.setCustomerNote(buildCustomerNote({ color }));
+        applyTintPriceOrigin(parent, details, {
+            formatMoney: orderMoneyFormatter(order),
+            pricelist: orderPricelist(order),
+        });
         // Con la línea ya marcada como entintado, el acuerdo y el origen del precio los
         // aplica `_refreshTintedBaseAgreement`, igual que en cualquier otro cambio del pedido.
         order.refreshOrderPricing();

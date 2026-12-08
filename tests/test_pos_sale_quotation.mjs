@@ -71,6 +71,12 @@ function fixture(fail = false, quotationChoice = "save") {
         computeTintedPriceDetails: (pos, base, formula, partner, doses) => ({
             finalPrice: base.lst_price + doses.reduce((sum, dose) => sum + dose.points * dose.colorant.lst_price, 0),
         }),
+        orderPricelist: (order) => order?.pricelist_id || false,
+        orderMoneyFormatter: () => (amount) => `$ ${amount.toFixed(2)}`,
+        applyTintPriceOrigin: (line) => Object.assign(line, { price_origin: 'tint', price_origin_label: 'Entintado' }),
+        syncTintColorantsOrigin: (line) => (line.combo_line_ids || []).forEach((child) => Object.assign(child, {
+            price_origin: line.price_origin, price_origin_label: line.price_origin_label,
+        })),
         _t: (text, ...values) => (values[0] && typeof values[0] === 'object'
             ? text.replace(/%\((\w+)\)s/g, (_match, key) => values[0][key])
             : values.reduce((result, value) => result.replace('%s', value), text)),

@@ -4,12 +4,22 @@ import { PosOrder } from "@point_of_sale/app/models/pos_order";
 import { OrderSummary } from "@point_of_sale/app/screens/product_screen/order_summary/order_summary";
 import { patch } from "@web/core/utils/patch";
 import { _t } from "@web/core/l10n/translation";
-import { resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import { resolveAgreement, resolveTintAgreement } from "@entintados_pdv/app/utils/agreement_rules";
 import { findPricelistRule, pricelistOriginLabel } from "@entintados_pdv/app/utils/pricelist_rules";
-import { isTintColorant, isTintedBase } from "@entintados_pdv/app/utils/tint_order";
+import {
+    applyTintPriceOrigin,
+    hasTypedPrice,
+    isTintColorant,
+    isTintedBase,
+    orderMoneyFormatter,
+    orderPricelist,
+    refreshTintedBaseOrigin,
+    repriceTintedBase,
+    TINT_PRICE_LABEL,
+} from "@entintados_pdv/app/utils/tint_order";
 import {
     comboItemAgreementValues,
-    comboItemPriceLabel,
+    comboPriceOrigin,
     distributeComboPrice,
     isComboItem,
     isComboPackage,
@@ -17,7 +27,6 @@ import {
 } from "@entintados_pdv/app/utils/combo_rules";
 
 const MANUAL_PRICE_LABEL = "Modificado de forma manual";
-const TINT_PRICE_LABEL = "Precio del entintado: base más colorantes";
 
 function isAdvanceLine(order, line) {
     const nativeAdvanceProduct = order.config?.down_payment_product_id;
@@ -26,11 +35,6 @@ function isAdvanceLine(order, line) {
             line.advance_source_ref ||
             (line.sale_order_origin_id && nativeAdvanceProduct && line.product_id?.id === nativeAdvanceProduct.id)
     );
-}
-
-/** Precio tecleado por el cajero: lo conservan la cantidad, la tarifa y el cliente. */
-function hasTypedPrice(line) {
-    return line.price_type === "manual" && line.price_origin === "manual";
 }
 
 function hasManualPricing(line) {
@@ -75,31 +79,33 @@ function writeDiscountAgreement(line, agreement) {
 patch(PosOrder.prototype, {
     setPartner(partner) {
         const result = super.setPartner(...arguments);
-        this.refreshOrderPricing({ partnerChanged: true });
+        this.refreshOrderPricing({ partnerChanged: true, repriceTints: true });
         return result;
     },
 
     setPricelist(pricelist) {
         const result = super.setPricelist(...arguments);
-        this.refreshOrderPricing();
+        this.refreshOrderPricing({ repriceTints: true });
         return result;
     },
 
     /**
-     * @param {{ partnerChanged?: boolean }} options - Con `partnerChanged`, el precio fijo
-     *     del cliente nuevo gana también sobre el precio y el descuento manuales.
+     * @param {{ partnerChanged?: boolean, repriceTints?: boolean }} options - Con
+     *     `partnerChanged`, el precio fijo del cliente nuevo gana también sobre el precio y el
+     *     descuento manuales. Con `repriceTints`, las bases entintadas toman la tarifa y el
+     *     cliente vigentes.
      */
-    refreshOrderPricing({ partnerChanged = false } = {}) {
+    refreshOrderPricing({ partnerChanged = false, repriceTints = false } = {}) {
         if (this.finalized) {
             return;
         }
         const partner = this.getPartner();
         for (const line of this.lines || []) {
-            this._refreshLinePricing(line, partner, partnerChanged);
+            this._refreshLinePricing(line, partner, partnerChanged, repriceTints);
         }
     },
 
-    _refreshLinePricing(line, partner, partnerChanged) {
+    _refreshLinePricing(line, partner, partnerChanged, repriceTints = false) {
         // Un reembolso conserva lo que se cobró; una recompensa nativa la maneja el core.
         if (line.refunded_orderline_id || line.is_reward_line || line.reward_id) {
             return;
@@ -119,23 +125,36 @@ patch(PosOrder.prototype, {
             return;
         }
         if (isTintColorant(line)) {
+            // Muestra el origen de su base; la base lo vuelve a copiar al refrescarse.
             clearAgreement(line);
-            line.price_origin = "tint";
-            line.price_origin_label = TINT_PRICE_LABEL;
+            const base = line.combo_parent_id;
+            line.price_origin = base?.price_origin || "tint";
+            line.price_origin_label = base?.price_origin_label || TINT_PRICE_LABEL;
+            return;
+        }
+
+        if (isTintedBase(line)) {
+            const details = repriceTints && repriceTintedBase(this, this, line);
+            if (details) {
+                this._writeLinePrice(line, details.finalPrice);
+                line.price_type = "manual";
+                applyTintPriceOrigin(line, details, {
+                    formatMoney: orderMoneyFormatter(this),
+                    pricelist: orderPricelist(this),
+                });
+            }
+            refreshTintedBaseOrigin(line);
+            // Solo el acuerdo de producto de su base con su color, como en Ventas.
+            const tintAgreement = resolveTintAgreement(this.models, partner, line.product_id, line.tint_color_id, {
+                currency: this.currency,
+            });
+            this._refreshTintedBaseAgreement(line, tintAgreement);
             return;
         }
 
         const agreement = resolveAgreement(this.models, partner, line.product_id, {
             currency: this.currency,
         });
-
-        if (isTintedBase(line)) {
-            // El precio lo calcula el flujo de entintado.
-            line.price_origin = "tint";
-            line.price_origin_label = TINT_PRICE_LABEL;
-            this._refreshTintedBaseAgreement(line, agreement);
-            return;
-        }
 
         if (agreement.type === "fixed_price" && (partnerChanged || !hasManualPricing(line))) {
             this._writeLinePrice(line, agreement.price);
@@ -166,25 +185,27 @@ patch(PosOrder.prototype, {
      */
     _refreshComboPricing(packageLine, partner, partnerChanged) {
         const product = packageLine.product_id;
+        const pricelist = this.pricelist_id;
         const agreement = resolveAgreement(this.models, partner, product, { currency: this.currency });
+        const origin = { packageLine, pricelist, formatMoney: orderMoneyFormatter(this) };
         let total;
         packageLine.price_unit = 0;
         if (agreement.type === "fixed_price" && (partnerChanged || !hasManualPricing(packageLine))) {
             writeFixedPriceAgreement(packageLine, agreement);
-            packageLine.price_origin = "fixed_price";
-            packageLine.price_origin_label = agreement.originLabel;
             total = agreement.price;
+            origin.agreement = agreement;
         } else {
-            const pricelist = this.pricelist_id;
             packageLine.fixed_price_locked = false;
             total = product.product_tmpl_id.getPrice(pricelist, 1, 0, false, product);
-            const rule = findPricelistRule(pricelist, product, 1);
-            packageLine.price_origin = rule ? "pricelist" : "list";
-            packageLine.price_origin_label = pricelistOriginLabel(pricelist, rule);
+            origin.rule = findPricelistRule(pricelist, product, 1);
             if (!packageLine.promo_reward_id && packageLine.pricing_rule_type !== "manual") {
                 writeDiscountAgreement(packageLine, agreement);
             }
         }
+        origin.total = total;
+        const packageOrigin = comboPriceOrigin(origin);
+        packageLine.price_origin = packageOrigin.key;
+        packageLine.price_origin_label = packageOrigin.label;
 
         const { freeLines, extraLines, packageQty } = splitComboLines(packageLine);
         const prices = distributeComboPrice({
@@ -196,8 +217,9 @@ patch(PosOrder.prototype, {
         });
         for (const [itemLine, price] of prices) {
             this._writeLinePrice(itemLine, price);
-            itemLine.price_origin = "combo";
-            itemLine.price_origin_label = comboItemPriceLabel(packageLine, itemLine);
+            const itemOrigin = comboPriceOrigin({ ...origin, itemLine });
+            itemLine.price_origin = itemOrigin.key;
+            itemLine.price_origin_label = itemOrigin.label;
         }
         this.syncComboItems(packageLine);
     },
@@ -214,15 +236,20 @@ patch(PosOrder.prototype, {
         }
     },
 
+    /**
+     * Acuerdo de la base entintada con su color: el precio fijo no admite promoción ni descuento;
+     * el descuento cede ante la promoción de la línea; sin acuerdo, la línea queda sin descuento
+     * de acuerdo.
+     */
     _refreshTintedBaseAgreement(line, agreement) {
-        if (line.promo_reward_id) {
-            return;
-        }
         if (agreement.type === "fixed_price") {
             writeFixedPriceAgreement(line, agreement);
             return;
         }
         line.fixed_price_locked = false;
+        if (line.promo_reward_id) {
+            return;
+        }
         writeDiscountAgreement(line, agreement);
     },
 

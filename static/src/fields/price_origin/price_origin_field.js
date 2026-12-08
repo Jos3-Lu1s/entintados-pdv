@@ -23,7 +23,7 @@ export class PriceOriginPopover extends Component {
 /**
  * Indicador compacto del origen del precio: icono de color que abre un popover con el detalle
  * (`price_origin_label`) al hacer clic. Sin icono en líneas históricas sin origen.
- * En la línea de un paquete combo abre el desglose del reparto, sea cual sea su `price_origin`.
+ * En la línea de un paquete combo el icono es el de su origen y el clic abre el desglose del reparto.
  */
 export class PriceOriginField extends Component {
     static template = "entintados_pdv.PriceOriginField";
@@ -39,9 +39,6 @@ export class PriceOriginField extends Component {
     }
 
     get origin() {
-        if (this.isComboPackage) {
-            return PRICE_ORIGIN_ICONS.combo;
-        }
         return PRICE_ORIGIN_ICONS[this.props.record.data[this.props.name]] || null;
     }
 

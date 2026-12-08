@@ -9,13 +9,25 @@
                 <field name="esquema_id"
                     invisible="display_applied_on != '3_esquema'"
                     required="display_applied_on == '3_esquema'"
-                    options="{'no_create': True}"
-                    placeholder="Elige una opción"/>
+                    options="{'no_create': True}"/>
                 <field name="linea_id"
                     domain="[('scheme', '=', esquema_id)]"
                     context="{'lines_product_short_name': True}"
                     options="{'no_create': True}"
-                    invisible="not esquema_id" placeholder="Todas"/>
+                    invisible="display_applied_on != '3_esquema' or not esquema_id"
+                    placeholder="Todas"/>
+                <field name="tint_base_product_type_id" invisible="1"/>
+                <field name="tint_base_product_id"
+                    invisible="display_applied_on != '4_entintado'"
+                    domain="[('tint_role', '=', 'base')]"
+                    options="{'no_create': True}"
+                    placeholder="Todos"/>
+                <field name="tint_color_id"
+                    invisible="display_applied_on != '4_entintado'"
+                    domain="[('has_formula', '=', True)]
+                        + ([('base_type_ids', 'in', tint_base_product_type_id)] if tint_base_product_type_id else [])"
+                    options="{'no_create': True}"
+                    placeholder="Todos"/>
             </xpath>
         </field>
     </record>

@@ -2,6 +2,9 @@ import math
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError, ValidationError
+from odoo.tools import format_amount
+
+from ..utils.pricing_selection import TINT_PRICE_ORIGINS
 
 # An RPC context cannot impersonate an internal recipe operation.
 _TINT_OPERATION = object()
@@ -9,6 +12,12 @@ _TINT_CONTROLLED_FIELDS = frozenset({
     'product_id', 'product_uom_id', 'product_uom_qty', 'price_unit', 'discount', 'name',
     'tint_snapshot', 'tint_container_qty', 'order_id', 'display_type',
 })
+
+# Campos de una línea entintada que escribe el recálculo con la tarifa y el cliente.
+_TINT_REPRICED_FIELDS = _TINT_CONTROLLED_FIELDS | {
+    'technical_price_unit', 'price_origin', 'price_origin_label',
+    'technical_discount', 'pricing_rule_type', 'pricing_rule_origin', 'pricing_rule_id',
+}
 
 
 class SaleOrder(models.Model):
@@ -47,13 +56,78 @@ class SaleOrder(models.Model):
             if not line.currency_id.compare_amounts(price, line.price_unit):
                 continue
             snapshot = dict(line.tint_snapshot, unit_price=price)
+            chain = (snapshot.get('price_origin_chain') or snapshot.get('price_origin_label')
+                     or line.price_origin_label)
+            step = line.order_id._tint_range_step('min' if price > line.price_unit else 'max', price)
+            snapshot.update(price_origin=line.price_origin, price_origin_chain=chain,
+                            price_origin_label=' → '.join([chain, step]))
             if not line.promo_reward_id:
                 snapshot['pos_discount'] = line.discount
             line.with_context(_tint_operation=_TINT_OPERATION, skip_manual_discount_breakdown=True).write({
                 'tint_snapshot': snapshot,
                 'price_unit': price,
                 'technical_price_unit': price,
+                'price_origin_label': snapshot['price_origin_label'],
             })
+
+    @api.onchange('pricelist_id')
+    def _onchange_pricelist_id_reprice_tints(self):
+        self._reprice_tints()
+
+    def write(self, vals):
+        # Al cambiar el cliente o la tarifa en el formulario, el onchange ya mostró los
+        # entintados recalculados; sus valores no se aceptan del cliente web y se recalculan aquí.
+        reprice = bool(vals.keys() & {'partner_id', 'pricelist_id'})
+        if reprice and vals.get('order_line'):
+            tint_ids = set(self.order_line._tint_lines().ids)
+            commands = []
+            for command in vals['order_line']:
+                if command[0] == 1 and command[1] in tint_ids:
+                    values = {key: value for key, value in command[2].items()
+                              if key not in _TINT_REPRICED_FIELDS}
+                    if not values:
+                        continue
+                    command = (1, command[1], values)
+                commands.append(command)
+            vals = dict(vals, order_line=commands)
+        res = super().write(vals)
+        if reprice:
+            self._reprice_tints()
+        return res
+
+    def _reprice_tints(self):
+        """Recalcula los entintados editables con la tarifa, el cliente y la posición fiscal
+        vigentes, a partir de los precios de lista guardados al agregarlos."""
+        for line in self._editable_tints_for_range():
+            snapshot = line.tint_snapshot
+            if 'base_list_price' not in snapshot:
+                continue
+            order = line.order_id
+            details = order._tint_price_from_list(
+                line.product_id, line.tint_container_qty or line.product_uom_qty,
+                snapshot['base_list_price'], snapshot['colorants_list_price'],
+                self.env['tint.color'].browse(snapshot.get('color_id') or []))
+            origin, origin_label, chain = order._tint_price_origin(details)
+            values = {
+                'tint_snapshot': dict(
+                    snapshot, unit_price=details['price'], pricelist_id=order.pricelist_id.id,
+                    pricelist_rule_id=details['pricelist_rule_id'], pricelist_label=details['pricelist_label'],
+                    pricelist_fixed=details['status'] == 'pricelist_fixed',
+                    price_origin=origin, price_origin_label=origin_label, price_origin_chain=chain),
+                'price_unit': details['price'],
+                'technical_price_unit': details['price'],
+                'price_origin': origin,
+                'price_origin_label': origin_label,
+            }
+            # El acuerdo del cliente vigente: una promoción se conserva salvo ante un precio fijo,
+            # que no admite descuento.
+            if not line.promo_reward_id or line._has_fixed_price_agreement():
+                values.update(line._promotion_fallback_values())
+            if line.id != line._origin.id:
+                # Formulario: la línea es un registro nuevo del onchange.
+                line.update(values)
+            else:
+                line.with_context(_tint_operation=_TINT_OPERATION, skip_manual_discount_breakdown=True).write(values)
 
     def action_confirm(self):
         self._apply_tint_price_ranges()
@@ -81,46 +155,137 @@ class SaleOrder(models.Model):
             'context': {'default_order_id': self.id},
         }
 
-    def _tint_sale_price(self, product, price, uom=None):
-        """Company-currency price converted to the sale UoM/currency, with the fiscal-position mapping."""
+    def _tint_sale_price(self, product, price, uom=None, currency=None):
+        """Price in ``currency`` (company currency by default) converted to the sale UoM/currency,
+        with the fiscal-position mapping."""
         self.ensure_one()
         return product._get_tax_included_unit_price(
             self.company_id, self.currency_id, self.date_order.date(), 'sale',
             product_uom=uom or product.uom_id, product_price_unit=price,
-            product_currency=self.company_id.currency_id, fiscal_position=self.fiscal_position_id)
+            product_currency=currency or self.company_id.currency_id, fiscal_position=self.fiscal_position_id)
 
     def _tint_component_price(self, product, uom=None):
         product = product.with_company(self.company_id)
         return self._tint_sale_price(product, product.lst_price, uom)
 
-    def _tint_price_details(self, formula, base):
+    def _tint_price_details(self, formula, base, containers=1):
+        """Precio por envase de un entintado con los precios de venta de hoy."""
+        self.ensure_one()
+        base_list_price, colorants_list_price = self._tint_list_prices(formula, base)
+        return self._tint_price_from_list(
+            base, containers, base_list_price, colorants_list_price, formula.color_id)
+
+    def _tint_list_prices(self, formula, base):
+        """Precio de lista de la base y de los colorantes de la fórmula, en moneda de la
+        compañía y sin impuestos ni posición fiscal."""
         self.ensure_one()
         point = self.env.ref('entintados_pdv.uom_tint_point')
-        base = base.with_company(self.company_id)
-        agreement = self.partner_id.with_company(self.company_id)._get_partner_pricing_rule(base)
-        fixed = agreement['type'] == 'fixed_price'
-        base_price = agreement['price'] if fixed else base.lst_price
-        theoretical = base_price + sum(
+        company = self.company_id
+        colorants = sum(
             dose.colorant_id.uom_id._compute_price(
-                dose.colorant_id.with_company(self.company_id).lst_price, point) * dose.points
+                dose.colorant_id.with_company(company).lst_price, point) * dose.points
             for dose in formula.line_ids)
+        return base.with_company(company).lst_price, colorants
+
+    def _tint_price_from_list(self, base, containers, base_list_price, colorants_list_price, color):
+        """Precio por envase de un entintado a partir de sus precios de lista.
+
+        Un acuerdo de precio fijo del cliente para la base y el color gana: es el precio del
+        entintado, sin tarifa ni rango. Si no, la regla «Entintado» de la tarifa se aplica al precio de lista
+        (base más colorantes) y el resultado se ajusta al rango de la presentación, salvo que la
+        regla sea de precio fijo. El descuento del acuerdo va aparte, en el descuento de la línea.
+        """
+        self.ensure_one()
+        company = self.company_id
+        company_currency = company.currency_id
+        base = base.with_company(company)
+        agreement = self.partner_id.with_company(company)._get_partner_tint_rule(base, color)
+        fixed = agreement['type'] == 'fixed_price'
+        base_price = base_list_price
+        colorants = colorants_list_price
+        list_price = base_list_price + colorants
         presentation = base.product_tmpl_id._get_line_presentation_range()
         minimum = presentation.price_min
         maximum = presentation.price_max
-        price = theoretical
-        status = 'fixed' if fixed else 'normal'
-        if not fixed:
-            if minimum and price < minimum:
-                price, status = minimum, 'min'
-            elif maximum and price > maximum:
-                price, status = maximum, 'max'
+        rule = self.env['product.pricelist.item']
+        currency = company_currency
+        if fixed:
+            price, status = agreement['price'], 'fixed'
+        else:
+            price = list_price
+            if self.pricelist_id:
+                currency = self.pricelist_id.currency_id
+                price, rule = self.pricelist_id.with_company(company)._get_tint_price(
+                    base, containers, list_price, self.date_order, color)
+            pricelist_price = price
+            status = 'normal'
+            if rule.compute_price == 'fixed':
+                status = 'pricelist_fixed'
+            else:
+                def to_currency(amount):
+                    return company_currency._convert(amount, currency, company, self.date_order, round=False)
+                if minimum and price < to_currency(minimum):
+                    price, status = to_currency(minimum), 'min'
+                elif maximum and price > to_currency(maximum):
+                    price, status = to_currency(maximum), 'max'
         return {
-            'price': self._tint_sale_price(base, price),
+            'price': self._tint_sale_price(base, price, currency=currency),
             'base_price': self._tint_sale_price(base, base_price),
+            'colorants_price': self._tint_sale_price(base, colorants),
+            'list_price': self._tint_sale_price(base, list_price),
+            'pricelist_price': (self._tint_sale_price(base, pricelist_price, currency=currency)
+                                if not fixed else 0),
             'minimum': self._tint_sale_price(base, minimum) if minimum else 0,
             'maximum': self._tint_sale_price(base, maximum) if maximum else 0,
             'status': status,
+            'agreement': agreement,
+            'pricelist_rule_id': rule.id,
+            'pricelist_name': self.pricelist_id.name if rule else False,
+            'pricelist_rule_name': rule.name if rule else False,
+            'pricelist_label': _(
+                'Precio del entintado con tarifa «%(pricelist)s» — regla «%(rule)s»',
+                pricelist=self.pricelist_id.name, rule=rule.name) if rule else False,
         }
+
+    def _tint_price_origin(self, details):
+        """Origen del precio de un entintado y la cadena de su cálculo, a partir del detalle
+        de `_tint_price_from_list`.
+
+        Devuelve `(clave de PRICE_ORIGINS, leyenda, cadena)`; la cadena es la leyenda sin el
+        ajuste al rango, para volver a ajustarla con «Ajustar al rango».
+        """
+        self.ensure_one()
+
+        def money(amount):
+            return format_amount(self.env, amount, self.currency_id)
+
+        if details['status'] == 'fixed':
+            label = _('Precio fijo de acuerdo del entintado: %(price)s', price=money(details['price']))
+            return 'tint_fixed_price', label, label
+        steps = [_(
+            'Base %(base)s + colorantes %(colorants)s = %(total)s',
+            base=money(details['base_price']), colorants=money(details['colorants_price']),
+            total=money(details['list_price']))]
+        if details['pricelist_rule_id']:
+            rule = {'pricelist': details['pricelist_name'], 'rule': details['pricelist_rule_name'],
+                    'price': money(details['pricelist_price'])}
+            if details['status'] == 'pricelist_fixed':
+                steps.append(_('Tarifa «%(pricelist)s», regla «%(rule)s» (precio fijo): %(price)s', **rule))
+            else:
+                steps.append(_('Tarifa «%(pricelist)s», regla «%(rule)s»: %(price)s', **rule))
+        chain = ' → '.join(steps)
+        if details['status'] in ('min', 'max'):
+            steps.append(self._tint_range_step(details['status'], details['price']))
+        key = 'tint_pricelist' if details['pricelist_rule_id'] else 'tint'
+        return key, ' → '.join(steps), chain
+
+    def _tint_range_step(self, status, price):
+        """Paso de la leyenda del entintado que ajusta el precio al rango de la presentación."""
+        self.ensure_one()
+        price = format_amount(self.env, price, self.currency_id)
+        if status == 'min':
+            return _('Ajustado al mínimo de la presentación: %(price)s', price=price)
+        return _('Ajustado al máximo de la presentación: %(price)s', price=price)
 
     def _tint_base_description(self, snapshot):
         self.ensure_one()
@@ -172,10 +337,20 @@ class SaleOrder(models.Model):
                 or (base.company_id and base.company_id != self.company_id)):
             raise ValidationError(_('Selecciona una fórmula vigente y una base compatible con su tipo y presentación.'))
         point = self.env.ref('entintados_pdv.uom_tint_point')
+        base_list_price, colorants_list_price = self._tint_list_prices(formula, base)
+        details = self._tint_price_from_list(
+            base, quantity, base_list_price, colorants_list_price, formula.color_id)
+        origin, origin_label, chain = self._tint_price_origin(details)
         snapshot = {
             'name': '%s — %s — %s' % (formula.color_id.display_name, base.display_name, formula.size_id.display_name),
             'formula_id': formula.id, 'currency_id': self.currency_id.id,
-            'base_id': base.id, 'unit_price': self._tint_price_details(formula, base)['price'],
+            'base_id': base.id, 'unit_price': details['price'], 'list_price': details['list_price'],
+            'base_list_price': base_list_price, 'colorants_list_price': colorants_list_price,
+            'gallery_id': formula.gallery_id.id, 'color_id': formula.color_id.id,
+            'pricelist_id': self.pricelist_id.id,
+            'pricelist_rule_id': details['pricelist_rule_id'], 'pricelist_label': details['pricelist_label'],
+            'pricelist_fixed': details['status'] == 'pricelist_fixed',
+            'price_origin': origin, 'price_origin_label': origin_label, 'price_origin_chain': chain,
             'line_id': base.lines_product_id.id, 'scheme_id': base.scheme_id.id,
             'base_only': True, 'color_name': formula.color_id.name, 'color_code': formula.color_id.code,
             'size_name': formula.size_id.display_name,
@@ -194,8 +369,9 @@ class SaleOrder(models.Model):
             'order_id': self.id, 'sequence': sequence, 'product_id': base.id,
             'name': self._tint_base_description(snapshot), 'product_uom_qty': quantity,
             'product_uom_id': base.uom_id.id, 'price_unit': snapshot['unit_price'],
-            'discount': 0, 'tint_snapshot': snapshot, 'tint_container_qty': quantity,
-            'price_origin': 'tint', 'technical_price_unit': snapshot['unit_price'],
+            'tint_snapshot': snapshot, 'tint_container_qty': quantity,
+            'price_origin': origin, 'price_origin_label': origin_label,
+            'technical_price_unit': snapshot['unit_price'],
         }).with_env(self.env)
 
 
@@ -231,12 +407,23 @@ class SaleOrderLine(models.Model):
         self.ensure_one()
         return self.tint_snapshot or {}
 
+    def _get_agreement_rule(self, product=None):
+        # Un entintado solo toma el acuerdo de producto de su base con su color.
+        recipe = self._tint_recipe()
+        if not recipe:
+            return super()._get_agreement_rule(product)
+        product = product or self.product_id
+        if not self._admits_partner_agreement(product):
+            return {}
+        color = self.env['tint.color'].browse(recipe.get('color_id') or []).exists()
+        partner = self.order_id.partner_id.with_company(self.company_id)
+        return partner._get_partner_tint_rule(product, color)
+
     def _tint_price_within_range(self):
         self.ensure_one()
         minimum, maximum = self.presentation_price_min, self.presentation_price_max
-        partner = self.order_id.partner_id.with_company(self.company_id)
-        if (not minimum and not maximum
-                or partner._get_partner_pricing_rule(self.product_id)['type'] == 'fixed_price'):
+        if (not minimum and not maximum or self._tint_recipe().get('pricelist_fixed')
+                or self._has_fixed_price_agreement()):
             return self.price_unit
         price = max(self.price_unit, minimum) if minimum else self.price_unit
         return min(price, maximum) if maximum else price
@@ -260,9 +447,21 @@ class SaleOrderLine(models.Model):
         return self._tint_recipe().get('pos_discount', 0)
 
     def _promotion_fallback_values(self):
-        # La base entintada no lleva acuerdos: vuelve a su descuento propio.
+        # La base entintada vuelve al acuerdo de su base y su color o, sin él, a su descuento propio.
         if not self._tint_recipe():
             return super()._promotion_fallback_values()
+        rule = self._get_agreement_rule()
+        if rule.get('type') in ('fixed_price', 'discount'):
+            # El precio fijo ya está en el precio del entintado: aquí solo va su badge.
+            discount, (rule_type, origin, rule_id) = self._agreement_discount_badge(rule)
+            return {
+                'promo_reward_id': False,
+                'discount': discount,
+                'technical_discount': discount,
+                'pricing_rule_type': rule_type,
+                'pricing_rule_origin': origin,
+                'pricing_rule_id': rule_id,
+            }
         discount = self._tint_own_discount()
         return {
             'promo_reward_id': False,
@@ -276,6 +475,9 @@ class SaleOrderLine(models.Model):
     def _promotion_fallback_hint(self, price_lines, difference):
         if not self._tint_recipe():
             return super()._promotion_fallback_hint(price_lines, difference)
+        rule = self._get_agreement_rule()
+        if rule.get('type') in ('fixed_price', 'discount'):
+            return {'label': rule['origin_label'], 'difference': difference(rule['discount'])}
         discount = self._tint_own_discount()
         return {
             'label': _('Desc. Punto de Venta (%.1f%%)') % discount if discount else _('sin descuento'),
@@ -290,10 +492,12 @@ class SaleOrderLine(models.Model):
         tinted = self._tint_lines()
         super(SaleOrderLine, self - tinted)._compute_price_unit()
         for line in tinted.with_context(_tint_operation=_TINT_OPERATION):
-            line.price_unit = line._tint_recipe()['unit_price']
+            recipe = line._tint_recipe()
+            line.price_unit = recipe['unit_price']
             line.technical_price_unit = line.price_unit
-            line.price_origin = 'tint'
-            line.price_origin_label = _('Precio del entintado: base más colorantes')
+            line.price_origin = recipe.get('price_origin') or 'tint'
+            line.price_origin_label = (recipe.get('price_origin_label') or recipe.get('pricelist_label')
+                                       or _('Precio del entintado: base más colorantes'))
             line.combo_price_snapshot = False
             line.combo_package_price = 0
 

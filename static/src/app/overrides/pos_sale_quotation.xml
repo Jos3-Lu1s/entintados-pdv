@@ -1,11 +1,11 @@
 <templates xml:space="preserve">
     <t t-name="entintados_pdv.CreateSaleQuotation" t-inherit="point_of_sale.ControlButtons" t-inherit-mode="extension">
-        <xpath expr="//div[hasclass('control-buttons-modal')]/button[@t-on-click='this.onCancelOrder' or contains(@t-on-click, 'pos.onDeleteOrder')]" position="after">
+        <xpath expr="//div[hasclass('control-buttons-modal')]//button[contains(@t-on-click, 'onCancelOrder') or contains(@t-on-click, 'pos.onDeleteOrder')]" position="after">
             <button t-if="canLeaveImportedQuotation" t-att-class="buttonClass" t-on-click="leaveImportedQuotation">
                 <i class="fa fa-sign-out me-1" aria-hidden="true"/>Salir de la cotización
             </button>
         </xpath>
-        <xpath expr="//div[hasclass('control-buttons-modal')]/button[@t-on-click='this.onCancelOrder' or contains(@t-on-click, 'pos.onDeleteOrder')]" position="attributes">
+        <xpath expr="//div[hasclass('control-buttons-modal')]//button[contains(@t-on-click, 'onCancelOrder') or contains(@t-on-click, 'pos.onDeleteOrder')]" position="attributes">
             <attribute name="t-if" add="!canLeaveImportedQuotation" separator=" and "/>
         </xpath>
         <xpath expr="//div[hasclass('control-buttons-modal')]" position="inside">

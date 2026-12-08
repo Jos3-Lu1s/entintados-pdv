@@ -3,6 +3,13 @@
 from odoo import Command
 from odoo.exceptions import ValidationError
 from odoo.tests.common import TransactionCase, tagged
+from odoo.tools import format_amount
+
+
+def _without_spaces(text):
+    """Leyenda sin espacios ni espacios duros: Python y la caja separan distinto el símbolo
+    de la moneda del monto."""
+    return ''.join(text.split())
 
 
 @tagged('post_install', '-at_install')
@@ -217,17 +224,80 @@ class TestComboPriceBreakdown(TransactionCase):
         self.assertEqual(items.mapped('price_unit'), [714.29, 214.29, 71.42])
 
     def test_combo_items_price_origin(self):
-        _order, _package_line, items = self._quote()
+        _order, package_line, items = self._quote()
+        price = format_amount(self.env, 1000.0, package_line.currency_id)
 
+        self.assertEqual(package_line.price_origin, 'combo')
+        self.assertEqual(package_line.price_origin_label,
+                         f'Combo «Paquete Pintor» → Precio de venta del paquete: {price}')
         self.assertEqual(items.mapped('price_origin'), ['combo'] * 3)
         self.assertEqual(items.mapped('price_origin_label'), [
-            'Parte del combo «Paquete Pintor»: Pintura',
-            'Parte del combo «Paquete Pintor»: Rodillo',
-            'Parte del combo «Paquete Pintor»: Brocha',
+            f'Parte del combo «Paquete Pintor»: Pintura → Precio de venta del paquete: {price}',
+            f'Parte del combo «Paquete Pintor»: Rodillo → Precio de venta del paquete: {price}',
+            f'Parte del combo «Paquete Pintor»: Brocha → Precio de venta del paquete: {price}',
         ])
+        self.assertEqual(items[0].combo_price_snapshot['package_origin_key'], 'combo')
 
-        price = items[0].price_unit
+        unit_price = items[0].price_unit
         with self.assertRaises(ValidationError):
             items[0].write({'price_unit': 750.0})
         self.assertEqual(items[0].price_origin, 'combo')
-        self.assertEqual(items[0].price_unit, price)
+        self.assertEqual(items[0].price_unit, unit_price)
+
+    def test_combo_with_pricelist_rule_price_origin(self):
+        order, package_line, items = self._quote()
+        pricelist = self.env['product.pricelist'].create({
+            'name': 'Tarifa Combo Origen',
+            'item_ids': [Command.create({
+                'applied_on': '1_product',
+                'product_tmpl_id': self.package.product_tmpl_id.id,
+                'compute_price': 'percentage',
+                'percent_price': 10.0,
+            })],
+        })
+        order.pricelist_id = pricelist
+        order.action_update_prices()
+        rule = pricelist.item_ids
+        price = format_amount(self.env, 900.0, package_line.currency_id)
+        step = f'Tarifa «Tarifa Combo Origen», regla «{rule.name}»: {price}'
+
+        self.assertEqual(package_line.price_origin, 'combo_pricelist')
+        self.assertEqual(package_line.price_origin_label, f'Combo «Paquete Pintor» → {step}')
+        self.assertEqual(items.mapped('price_origin'), ['combo_pricelist'] * 3)
+        self.assertEqual(items[0].price_origin_label, f'Parte del combo «Paquete Pintor»: Pintura → {step}')
+        snapshot = items[0].combo_price_snapshot
+        self.assertEqual(snapshot['package_origin_key'], 'combo_pricelist')
+        self.assertEqual(snapshot['pricelist_rule_name'], rule.name)
+        self.assertFalse(snapshot['agreement_label'])
+
+    def test_same_price_origin_as_pos(self):
+        """Mismos datos y misma leyenda que «paridad con Ventas» en
+        `static/tests/unit/combo_rules.test.js`: paquete de 500 con dos grupos y una regla de
+        tarifa de -10 %."""
+        package = self.env['product.product'].create({
+            'name': 'Paquete Paridad', 'type': 'combo', 'list_price': 500.0, 'taxes_id': [(5, 0, 0)],
+            'combo_ids': [Command.set(self.combos[:2].ids)],
+        })
+        pricelist = self.env['product.pricelist'].create({
+            'name': 'Tarifa Paridad',
+            'item_ids': [Command.create({
+                'applied_on': '1_product', 'product_tmpl_id': package.product_tmpl_id.id,
+                'compute_price': 'percentage', 'percent_price': 10.0,
+            })],
+        })
+        order = self.env['sale.order'].create({'partner_id': self.partner.id, 'pricelist_id': pricelist.id})
+        package_line = self.env['sale.order.line'].create({
+            'order_id': order.id, 'product_id': package.id, 'product_uom_qty': 1.0,
+        })
+        item = self.env['sale.order.line'].create({
+            'order_id': order.id, 'product_id': self.vinilica.id, 'product_uom_qty': 1.0,
+            'combo_item_id': self._item(self.combos[0], self.vinilica).id, 'linked_line_id': package_line.id,
+        })
+
+        self.assertEqual(pricelist.item_ids.name, 'Paquete Paridad')
+        step = 'Tarifa «Tarifa Paridad», regla «Paquete Paridad»: $ 450.00'
+        self.assertEqual((package_line.price_origin, item.price_origin), ('combo_pricelist', 'combo_pricelist'))
+        self.assertEqual(_without_spaces(package_line.price_origin_label),
+                         _without_spaces(f'Combo «Paquete Paridad» → {step}'))
+        self.assertEqual(_without_spaces(item.price_origin_label),
+                         _without_spaces(f'Parte del combo «Paquete Paridad»: Pintura → {step}'))

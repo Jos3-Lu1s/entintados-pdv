@@ -3,6 +3,8 @@
 from odoo import Command, api, fields, models
 from odoo.fields import Domain
 
+from .product_pricelist_item import TINT_APPLIED_ON
+
 
 class ProductPricelist(models.Model):
     _inherit = 'product.pricelist'
@@ -45,6 +47,36 @@ class ProductPricelist(models.Model):
                 'default_pricelist_id': self.id,
             },
         }
+
+    def _get_tint_rule(self, base, containers, date, color):
+        """Regla «Entintado» vigente que aplica; con varias, la más específica
+        (`_tint_specificity`), después la de mayor cantidad mínima y después la más reciente."""
+        self.ensure_one()
+        rules = self.item_ids.filtered(lambda rule: (
+            rule.display_applied_on == TINT_APPLIED_ON
+            and (not rule.date_start or rule.date_start <= date)
+            and (not rule.date_end or rule.date_end >= date)
+            and rule._is_applicable_for_tint(base, containers, color)
+        ))
+        return rules.sorted(lambda rule: (rule._tint_specificity(), rule.min_quantity, rule.id), reverse=True)[:1]
+
+    def _get_tint_price(self, base, containers, list_price, date, color):
+        """Precio de un entintado según esta tarifa, en su moneda, y la regla usada.
+
+        `list_price` es el precio de lista del entintado (base más colorantes) en la moneda
+        de la compañía; `color` es el de su fórmula. Sin regla que aplique, el
+        entintado vale su precio de lista.
+        """
+        self.ensure_one()
+        rule = self._get_tint_rule(base, containers, date, color)
+        if not rule:
+            company = self.env.company
+            return company.currency_id._convert(list_price, self.currency_id, company, date, round=False), rule
+        price = rule._compute_price(
+            base, containers, base.uom_id, date, currency=self.currency_id,
+            tint={'base': base, 'containers': containers, 'list_price': list_price, 'color': color},
+        )
+        return price, rule
 
     def _add_to_pos_configs(self):
         for pricelist in self:

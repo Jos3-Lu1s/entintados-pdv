@@ -8,6 +8,7 @@ import {
     formulaDoses,
     resolvePresentationRange,
     computeTintedPriceDetails,
+    orderPricelist,
 } from "@entintados_pdv/app/utils/tint_order";
 import { TintCreateColorPopup } from "@entintados_pdv/app/components/tint_create_color_popup/tint_create_color_popup";
 
@@ -23,6 +24,7 @@ export class TintFormulaPopup extends Component {
         baseTypeId: { optional: true },
         sizeId: { optional: true },
         initialColorId: { optional: true },
+        containers: { type: Number, optional: true },
         onBack: { type: Function, optional: true },
         getPayload: { type: Function, optional: true },
         close: Function,
@@ -33,6 +35,7 @@ export class TintFormulaPopup extends Component {
         baseTypeId: false,
         sizeId: false,
         initialColorId: false,
+        containers: 1,
     };
 
     setup() {
@@ -269,9 +272,60 @@ export class TintFormulaPopup extends Component {
         if (!this.selectedFormula || !this.props.baseProduct) {
             return null;
         }
+        const order = this.pos.getOrder();
         return computeTintedPriceDetails(
-            this.pos, this.props.baseProduct, this.selectedFormula, this.pos.getOrder()?.getPartner()
+            this.pos,
+            this.props.baseProduct,
+            this.selectedFormula,
+            order?.getPartner(),
+            undefined,
+            { pricelist: orderPricelist(order), containers: this.props.containers }
         );
+    }
+
+    get listPrice() {
+        return this.tintedPriceDetails?.listPrice ?? this.basePrice + this.colorantsPrice;
+    }
+
+    get isFixedAgreement() {
+        return Boolean(this.tintedPriceDetails?.isFixedPrice);
+    }
+
+    /** Renglón de la regla de tarifa: «Tarifa «X»: <regla>» y su efecto sobre el precio de lista. */
+    get pricelistRow() {
+        const rule = this.tintedPriceDetails?.pricelistRule;
+        if (!rule) {
+            return null;
+        }
+        return {
+            label: _t("Tarifa «%(pricelist)s»: %(rule)s", {
+                pricelist: orderPricelist(this.pos.getOrder())?.name || "",
+                rule: rule.name || "",
+            }),
+            difference: this.tintedPriceDetails.theoreticalPrice - this.listPrice,
+        };
+    }
+
+    /**
+     * Renglón del acuerdo de descuento del cliente para la base y el color: «Acuerdo Entintado
+     * · 10%», lo que descuenta por envase y el precio neto. Va aparte del precio a cobrar, como el descuento
+     * de la línea.
+     */
+    get agreementDiscountRow() {
+        const agreement = this.tintedPriceDetails?.agreement;
+        if (agreement?.type !== "discount") {
+            return null;
+        }
+        const amount = (this.finalPrice * Number(agreement.discount || 0)) / 100;
+        return {
+            label: _t("Acuerdo %(agreement)s", { agreement: agreement.originLabel }),
+            amount,
+            netPrice: this.finalPrice - amount,
+        };
+    }
+
+    get isPricelistFixed() {
+        return this.priceStatus === "pricelist_fixed";
     }
 
     get basePrice() {

@@ -172,9 +172,11 @@ class ResPartner(models.Model):
         if not product:
             return _pricing_result('none', 'none')
 
+        # Un acuerdo de producto con color es el del entintado: no aplica al producto vendido solo.
         def first_rule(rule_type, applied_on, field, target):
             return self.discount_rule_ids.filtered(
                 lambda r: r.rule_type == rule_type and r.applied_on == applied_on and r[field] == target
+                and not r.tint_color_id
             )[:1]
 
         fixed_rule = first_rule('fixed_price', '0_product', 'product_id', product)
@@ -203,6 +205,31 @@ class ResPartner(models.Model):
             )
 
         return _pricing_result('none', 'none')
+
+    def _get_partner_tint_rule(self, base, color):
+        """Acuerdo del cliente para el entintado de `base` con `color`.
+
+        Solo cuenta el acuerdo de producto de la base con ese color: los de producto sin color,
+        línea, esquema y el descuento global no aplican a un entintado.
+
+        :param base: recordset de product.product (la base del entintado)
+        :param color: recordset de tint.color; vacío si no se conoce
+        :return: el mismo dict que ``_get_partner_pricing_rule``; el descuento lleva
+            ``origin_type`` 'tint' y el precio fijo, 'fixed_price'
+        """
+        self.ensure_one()
+        if not base or not color:
+            return _pricing_result('none', 'none')
+        rule = self.discount_rule_ids.filtered(
+            lambda r: r.applied_on == '0_product' and r.product_id == base and r.tint_color_id == color
+        )[:1]
+        if not rule:
+            return _pricing_result('none', 'none')
+        if rule.rule_type == 'fixed_price':
+            return _pricing_result(
+                'fixed_price', 'fixed_price', FIXED_PRICE_LABEL, price=rule.fixed_price, rule=rule,
+            )
+        return _discount_result('tint', 'Entintado', rule)
 
     @api.depends('is_customer', 'is_distributor')
     def _compute_is_sales_contact(self):

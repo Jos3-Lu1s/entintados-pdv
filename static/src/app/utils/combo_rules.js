@@ -6,7 +6,9 @@
  * Funciones puras: leen las líneas como los modelos del PDV y no escriben nada.
  */
 
+import { _t } from "@web/core/l10n/translation";
 import { COMBO_ORIGIN_PREFIX } from "@entintados_pdv/app/utils/origin_badge";
+import { comboOriginKey } from "@entintados_pdv/common/price_origin_display";
 
 /** Línea del paquete de un combo. La base entintada también tiene hijos, pero no es combo. */
 export function isComboPackage(line) {
@@ -139,11 +141,46 @@ export function comboItemAgreementValues(packageLine) {
     };
 }
 
-/** Leyenda del origen del precio de un producto del combo, la misma que en Ventas. */
-export function comboItemPriceLabel(packageLine, itemLine) {
+/**
+ * Origen del precio que reparte el paquete y la cadena de su cálculo, igual que
+ * `sale.order.line._combo_price_origin`. Con `itemLine` es la leyenda de ese producto del
+ * combo; sin él, la del paquete.
+ *
+ * @param {Object} params
+ * @param {Object} params.packageLine - Línea del paquete
+ * @param {Object} [params.itemLine] - Producto del combo
+ * @param {number} params.total - Precio de un paquete que se reparte
+ * @param {Object|null} [params.rule] - Regla de tarifa del paquete
+ * @param {Object|false} [params.pricelist] - Tarifa del pedido
+ * @param {{ originLabel: string }|null} [params.agreement] - Acuerdo de precio fijo del paquete
+ * @param {(amount: number) => string} params.formatMoney
+ * @returns {{ key: string, label: string }}
+ */
+export function comboPriceOrigin({ packageLine, itemLine = null, total, rule = null, pricelist = false, agreement = null, formatMoney }) {
+    const price = formatMoney(Number(total) || 0);
+    let step;
+    if (agreement) {
+        step = _t("%(agreement)s: %(price)s", { agreement: agreement.originLabel || "", price });
+    } else if (rule) {
+        step = _t("Tarifa «%(pricelist)s», regla «%(rule)s»: %(price)s", {
+            pricelist: pricelist?.name || "",
+            rule: rule.name || "",
+            price,
+        });
+    } else {
+        step = _t("Precio de venta del paquete: %(price)s", { price });
+    }
     const packageName = packageLine.product_id?.name || packageLine.product_id?.display_name || "";
-    const comboName = itemLine.combo_item_id?.combo_id?.name || "";
-    return `Parte del combo «${packageName}»: ${comboName}`;
+    const head = itemLine
+        ? _t("Parte del combo «%(package)s»: %(group)s", {
+              package: packageName,
+              group: itemLine.combo_item_id?.combo_id?.name || "",
+          })
+        : _t("Combo «%(package)s»", { package: packageName });
+    return {
+        key: comboOriginKey({ hasPricelistRule: Boolean(rule), hasAgreement: Boolean(agreement) }),
+        label: [head, step].join(" → "),
+    };
 }
 
 /** La opción más barata del grupo, la que Ventas toma como referencia. */

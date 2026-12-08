@@ -91,6 +91,7 @@ Catálogo de entintado
             # Módulos comunes con Ventas
             "entintados_pdv/static/src/common/promo_hint_rows.js",
             "entintados_pdv/static/src/common/price_origin_display.js",
+            "entintados_pdv/static/src/common/price_origin_display.scss",
             # Utilidades
             "entintados_pdv/static/src/app/utils/tint_points.js",
             "entintados_pdv/static/src/app/utils/pos_stock.js",
@@ -186,6 +187,7 @@ Catálogo de entintado
             # Módulos comunes con la caja
             "entintados_pdv/static/src/common/promo_hint_rows.js",
             "entintados_pdv/static/src/common/price_origin_display.js",
+            "entintados_pdv/static/src/common/price_origin_display.scss",
             # Desglose del reparto del precio de un combo en las líneas de venta
             "entintados_pdv/static/src/fields/combo_breakdown/combo_breakdown_popover.js",
             "entintados_pdv/static/src/fields/combo_breakdown/combo_breakdown_popover.xml",

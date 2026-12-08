@@ -19,7 +19,14 @@ import {
     snapshotDoses,
     tintColorantChildValues,
 } from "@entintados_pdv/app/utils/sale_order_import";
-import { computeTintedPriceDetails, isTintedBase } from "@entintados_pdv/app/utils/tint_order";
+import {
+    applyTintPriceOrigin,
+    computeTintedPriceDetails,
+    isTintedBase,
+    orderMoneyFormatter,
+    orderPricelist,
+    syncTintColorantsOrigin,
+} from "@entintados_pdv/app/utils/tint_order";
 import { printableQuotations, quotationDraftSignature } from "@entintados_pdv/app/utils/quotation_print";
 
 patch(ProductScreen.prototype, {
@@ -195,6 +202,7 @@ patch(PosStore.prototype, {
         for (const line of keptQuotedPrice) {
             line.price_origin = "manual";
             line.price_origin_label = _t("Precio de la cotización: falta un colorante en la caja");
+            syncTintColorantsOrigin(line);
         }
         // The quotation promotions are not copied: the POS engine decides them.
         this._refreshLinePromotions(order);
@@ -248,10 +256,19 @@ patch(PosStore.prototype, {
             Object.assign(line, { price_type: "manual" });
             return false;
         }
-        const { finalPrice } = computeTintedPriceDetails(this, line.product_id, null, order.getPartner(), doses);
+        const saleLine = line.sale_order_line_id;
+        const details = computeTintedPriceDetails(
+            this, line.product_id, null, order.getPartner(), doses, {
+                pricelist: orderPricelist(order),
+                containers: saleLine?.tint_container_qty || line.getQuantity?.() || line.qty || 1,
+                colorId: saleLine?.tint_snapshot?.color_id || false,
+            });
         Object.assign(line, currentRulesResetValues(), { price_type: "manual" });
-        order._writeLinePrice(line, finalPrice);
-        line.price_origin = "tint";
+        order._writeLinePrice(line, details.finalPrice);
+        applyTintPriceOrigin(line, details, {
+            formatMoney: orderMoneyFormatter(order),
+            pricelist: orderPricelist(order),
+        });
         return true;
     },
 
@@ -278,6 +295,7 @@ patch(PosStore.prototype, {
             // Colorant children only show the formula; its stock comes from the frozen recipe.
             colorants = tintColorantChildValues(snapshotDoses(this.models, recipe), values.qty);
             values = { ...values, is_tinted_base: true, tint_color_code: recipe.color_code || false,
+                       tint_color_id: this.models["tint.color"]?.get(recipe.color_id) || false,
                        customer_note: saleLine.name,
                        combo_line_ids: colorants.map((child) => ["create", {
                            ...child,

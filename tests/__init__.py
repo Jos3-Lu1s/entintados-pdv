@@ -52,6 +52,7 @@ from . import test_pos_bank_payments
 from . import test_distributed_credit_report
 from . import test_line_scheme_unlink
 from . import test_pricelist_item_esquema
+from . import test_pricelist_item_tint
 from . import test_sale_discount_amount
 from . import test_sale_line_promotion
 from . import test_pos_order_views
@@ -72,3 +73,4 @@ from . import test_pos_pricing_persistence
 from . import test_loyalty_program_unlink
 from . import test_pos_line_promotion_tour
 from . import test_osel_operation_controls
+from . import test_partner_tint_agreements

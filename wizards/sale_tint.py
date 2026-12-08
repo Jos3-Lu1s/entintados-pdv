@@ -36,7 +36,8 @@ class SaleTintWizard(models.TransientModel):
 
     @api.depends('formula_id.active', 'formula_id.color_id.active', 'formula_id.line_ids',
                  'formula_id.fits', 'stock_filter', 'order_id.partner_id', 'order_id.company_id',
-                 'order_id.fiscal_position_id', 'order_id.currency_id', 'warehouse_id')
+                 'order_id.fiscal_position_id', 'order_id.currency_id', 'order_id.pricelist_id',
+                 'quantity', 'warehouse_id')
     def _compute_base_choices(self):
         for wizard in self:
             bases = wizard._compatible_bases()
@@ -50,7 +51,7 @@ class SaleTintWizard(models.TransientModel):
                 continue
             rows = []
             for base in bases:
-                details = wizard.order_id._tint_price_details(wizard.formula_id, base)
+                details = wizard.order_id._tint_price_details(wizard.formula_id, base, wizard._containers())
                 rows.append((
                     base.display_name, base.scheme_id.display_name or '—', base.lines_product_id.display_name or '—',
                     formatLang(wizard.env, stock[base.id], digits=2) if base.id in stock else '—',
@@ -76,6 +77,11 @@ class SaleTintWizard(models.TransientModel):
         )
         return {product.id: product.free_qty for product in products}
 
+    def _containers(self):
+        """Envases con los que se evalúa la cantidad mínima de la tarifa."""
+        self.ensure_one()
+        return max(self.quantity, 1)
+
     def _money(self, amount):
         return formatLang(self.env, amount, currency_obj=self.currency_id)
 
@@ -99,7 +105,7 @@ class SaleTintWizard(models.TransientModel):
                       '<thead>%s</thead><tbody>%s</tbody></table></div>') % (head, body)
 
     @api.depends('formula_id', 'base_id', 'quantity', 'warehouse_id', 'order_id.partner_id',
-                 'order_id.fiscal_position_id', 'order_id.currency_id')
+                 'order_id.fiscal_position_id', 'order_id.currency_id', 'order_id.pricelist_id')
     def _compute_price(self):
         point = self.env.ref('entintados_pdv.uom_tint_point')
         for wizard in self:
@@ -115,7 +121,7 @@ class SaleTintWizard(models.TransientModel):
             rows = []
             quantity = max(wizard.quantity, 0)
             order = wizard.order_id
-            details = order._tint_price_details(wizard.formula_id, wizard.base_id)
+            details = order._tint_price_details(wizard.formula_id, wizard.base_id, wizard._containers())
             base_taxes = wizard._sale_taxes(wizard.base_id)
             for product, uom, per_container in items:
                 is_base = product == wizard.base_id
@@ -130,7 +136,9 @@ class SaleTintWizard(models.TransientModel):
                     product.display_name, '%s %s' % (formatLang(wizard.env, total_qty, digits=4), uom.display_name),
                     available, wizard._money(price), wizard._money(amounts['total_excluded']),
                 ))
-            charged = base_taxes.compute_all(details['price'], wizard.currency_id, quantity,
+            # El descuento del acuerdo va en la línea: el total es el que tendrá el pedido.
+            net_price = details['price'] - wizard._agreement_discount_amount(details)
+            charged = base_taxes.compute_all(net_price, wizard.currency_id, quantity,
                                              product=wizard.base_id, partner=order.partner_id)
             wizard.unit_price = details['price']
             wizard.amount_untaxed = charged['total_excluded']
@@ -138,18 +146,65 @@ class SaleTintWizard(models.TransientModel):
             wizard.amount_tax = charged['total_included'] - charged['total_excluded']
             headings = (_('Producto'), _('Cantidad total'), _('Disponible'), _('Precio unitario'),
                         _('Subtotal de referencia'))
-            wizard.preview_html = self._html_table(headings, rows, numeric_from=1)
+            wizard.preview_html = (Markup('<h4 class="h6">%s</h4>') % _('Precio por envase')
+                                   + self._html_table((_('Concepto'), _('Por envase')),
+                                                      wizard._price_breakdown(details), numeric_from=1)
+                                   + Markup('<h4 class="h6 mt-3">%s</h4>') % _('Componentes')
+                                   + self._html_table(headings, rows, numeric_from=1))
             status = {
                 'min': _('Ajustado al mínimo'),
                 'max': _('Ajustado al máximo'),
-                'fixed': _('Precio fijo acordado para la base'),
+                'fixed': _('Precio fijo de acuerdo del entintado'),
+                'pricelist_fixed': _('Precio fijo de la tarifa'),
             }.get(details['status'])
-            limits = [status] if status else []
+            limits = [label for label in (wizard._pricelist_rule_label(details), status,
+                                          wizard._agreement_discount_label(details)) if label]
             if details['minimum']:
                 limits.append(_('Mínimo %(price)s', price=wizard._money(details['minimum'])))
             if details['maximum']:
                 limits.append(_('Máximo %(price)s', price=wizard._money(details['maximum'])))
             wizard.price_notice = ' · '.join(limits)
+
+    def _pricelist_rule_label(self, details):
+        rule = self.env['product.pricelist.item'].browse(details['pricelist_rule_id'])
+        if not rule:
+            return False
+        return _('Tarifa «%(pricelist)s»: %(rule)s', pricelist=self.order_id.pricelist_id.name, rule=rule.name)
+
+    def _agreement_discount_label(self, details):
+        """Texto del acuerdo «Entintado» de descuento del cliente, o falso si no tiene."""
+        agreement = details['agreement']
+        if agreement['type'] != 'discount':
+            return False
+        return _('Acuerdo %(agreement)s', agreement=agreement['origin_label'])
+
+    def _agreement_discount_amount(self, details):
+        """Importe por envase que descuenta el acuerdo «Entintado» del cliente."""
+        if details['agreement']['type'] != 'discount':
+            return 0.0
+        return details['price'] * details['agreement']['discount'] / 100
+
+    def _price_breakdown(self, details):
+        """Renglones del precio por envase: lista, tarifa, ajuste al rango, precio unitario y el
+        descuento del acuerdo con el precio neto."""
+        self.ensure_one()
+        if details['status'] == 'fixed':
+            return [(_('Precio fijo de acuerdo'), self._money(details['price']))]
+        rows = [(_('Precio de lista (base más colorantes)'), self._money(details['list_price']))]
+        rule_label = self._pricelist_rule_label(details)
+        if rule_label:
+            rows.append((rule_label, self._money(details['pricelist_price'] - details['list_price'])))
+        adjustment = {'min': _('Ajuste al mínimo de la presentación'),
+                      'max': _('Ajuste al máximo de la presentación')}.get(details['status'])
+        if adjustment:
+            rows.append((adjustment, self._money(details['price'] - details['pricelist_price'])))
+        rows.append((_('Precio por envase'), self._money(details['price'])))
+        agreement_label = self._agreement_discount_label(details)
+        if agreement_label:
+            discount = self._agreement_discount_amount(details)
+            rows.append((agreement_label, self._money(-discount)))
+            rows.append((_('Precio neto por envase'), self._money(details['price'] - discount)))
+        return rows
 
     @api.depends('formula_id')
     def _compute_recipe(self):

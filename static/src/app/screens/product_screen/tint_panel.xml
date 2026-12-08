@@ -319,6 +319,7 @@
                                         <t t-elif="card.priceStatus === 'adjusted_max'">
                                             <span class="badge rounded-pill bg-info-subtle text-info-emphasis border ms-1 text-xxs px-1" title="Ajustado al precio máximo de la línea">Máx</span>
                                         </t>
+                                        <span t-if="card.pricelistLabel" class="badge rounded-pill bg-secondary-subtle text-secondary-emphasis border ms-1 text-xxs px-1" t-att-title="card.pricelistLabel">Tarifa</span>
                                         <div t-if="card.range.hasRange" class="small text-muted fw-normal">
                                             <span t-if="card.range.priceMin">Mínimo <t t-esc="formatPrice(card.range.priceMin)"/></span>
                                             <span t-if="card.range.priceMin and card.range.priceMax"> · </span>

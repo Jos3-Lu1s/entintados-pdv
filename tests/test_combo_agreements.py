@@ -9,6 +9,7 @@ from odoo import Command, fields
 from odoo.exceptions import ValidationError
 from odoo.tests import Form
 from odoo.tests.common import TransactionCase, tagged
+from odoo.tools import format_amount
 
 
 @tagged('post_install', '-at_install')
@@ -140,6 +141,17 @@ class TestComboAgreements(TransactionCase):
         self.assertEqual(snapshot['pricelist_price'], 1000.0)
         self.assertEqual(snapshot['agreement']['price'], 200.0)
         self.assertEqual(snapshot['package_price'], 200.0)
+        self.assertEqual(snapshot['package_origin_key'], 'combo_fixed_price')
+        self.assertEqual(snapshot['agreement_label'], 'Precio fijo')
+
+        price = format_amount(self.env, 200.0, package_line.currency_id)
+        self.assertEqual(package_line.price_origin, 'combo_fixed_price')
+        self.assertEqual(package_line.price_origin_label, f'Combo «{self.package.name}» → Precio fijo: {price}')
+        self.assertEqual(items.mapped('price_origin'), ['combo_fixed_price'] * 3)
+        self.assertEqual(
+            items[0].price_origin_label,
+            f'Parte del combo «{self.package.name}»: {self.combos[0].name} → Precio fijo: {price}',
+        )
 
     def test_fixed_price_invoice_matches_order(self):
         self._fixed_price_rule(self.package, 200.0)
@@ -255,6 +267,8 @@ class TestComboAgreements(TransactionCase):
         self.assertEqual(package_line.combo_package_price, 200.0)
         self.assertEqual([round(price, 2) for price in items.mapped('price_unit')], [142.86, 42.86, 14.28])
         self.assertEqual(package_line.price_unit, 0.0)
+        self.assertEqual((package_line | items).mapped('price_origin'), ['combo_fixed_price'] * 4)
+        self.assertIn(format_amount(self.env, 200.0, package_line.currency_id), package_line.price_origin_label)
 
         order.action_update_prices()
         self.assertEqual(package_line.combo_package_price, 250.0)

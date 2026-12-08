@@ -269,6 +269,7 @@ class SaleOrder(models.Model):
                     'discount': discount,
                     'technical_discount': discount,
                 })
+        self._reprice_tints()
         self._reevaluate_line_promotions()
         return res
 
@@ -287,6 +288,7 @@ class SaleOrder(models.Model):
                 lines_to_update._reset_price_unit()
                 lines_to_update._compute_price_unit()
                 lines_to_update._compute_discount()
+            order._reprice_tints()
 
     def _sync_opportunity_stage(self):
         """Al crear/vincular una cotización, mueve la oportunidad a la etapa de Cotización."""

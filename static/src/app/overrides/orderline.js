@@ -112,6 +112,7 @@ patch(Orderline.prototype, {
             if (originData) {
                 values.priceOriginIcon = originData.icon;
                 values.priceOriginColor = originData.color;
+                values.priceOriginOverlay = originData.overlay || null;
                 values.priceOriginTitle = originData.title;
                 values.priceOriginDetail = originData.detail;
             }
