@@ -9,7 +9,10 @@
               t-att-aria-label="title"
               t-att-title="title"
               t-on-click.stop="onClick">
-            <i role="img" t-attf-class="fa fa-fw {{origin.icon}} {{origin.color}}"/>
+            <span class="o_price_origin_stack">
+                <i role="img" t-attf-class="fa fa-fw {{origin.icon}} {{origin.color}}"/>
+                <i t-if="origin.overlay" t-attf-class="o_price_origin_overlay bg-view fa {{origin.overlay.icon}} {{origin.overlay.color}}"/>
+            </span>
         </span>
     </t>
 

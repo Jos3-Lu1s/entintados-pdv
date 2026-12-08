@@ -340,13 +340,11 @@ class SaleOrderLine(models.Model):
                 line.price_origin = False
                 line.price_origin_label = False
                 continue
-            combo_line = line.combo_item_id and line._get_linked_line()
-            if combo_line:
-                # La tarifa se aplica al paquete, no a este producto.
-                line.price_origin = 'combo'
-                line.price_origin_label = (
-                    f"Parte del combo «{combo_line.product_id.name}»: {line.combo_item_id.combo_id.name}"
-                )
+            package = line if line.product_type == 'combo' else line.combo_item_id and line._get_linked_line()
+            if package:
+                # La tarifa y el acuerdo se aplican al paquete: sus productos llevan su mismo origen.
+                line.price_origin, line.price_origin_label = package._combo_price_origin(
+                    package._get_combo_package_pricing(), line.combo_item_id.combo_id.name)
                 continue
             # La misma regla con la que se calculó el precio.
             pricelist = line.order_id.pricelist_id
@@ -836,6 +834,33 @@ class SaleOrderLine(models.Model):
             'agreement': {'type': 'fixed_price', 'label': label, 'price': price},
         }
 
+    def _combo_price_origin(self, pricing, group_name=False):
+        """Origen del precio que reparte la línea del paquete y la cadena de su cálculo.
+
+        `pricing` es el de `_get_combo_package_pricing`. Con `group_name` la leyenda es la de un
+        producto de ese grupo del combo; sin él, la del paquete.
+        Devuelve `(clave de PRICE_ORIGINS, leyenda)`.
+        """
+        self.ensure_one()
+        price = format_amount(self.env, pricing['price'], self.currency_id)
+        agreement = pricing['agreement']
+        rule = self.pricelist_item_id
+        if agreement:
+            key = 'combo_fixed_price'
+            step = _('%(agreement)s: %(price)s', agreement=agreement['label'], price=price)
+        elif rule:
+            key = 'combo_pricelist'
+            step = _('Tarifa «%(pricelist)s», regla «%(rule)s»: %(price)s',
+                     pricelist=self.order_id.pricelist_id.name, rule=rule.name, price=price)
+        else:
+            key = 'combo'
+            step = _('Precio de venta del paquete: %(price)s', price=price)
+        if group_name:
+            head = _('Parte del combo «%(package)s»: %(group)s', package=self.product_id.name, group=group_name)
+        else:
+            head = _('Combo «%(package)s»', package=self.product_id.name)
+        return key, ' → '.join([head, step])
+
     def _get_combo_price_breakdown(self):
         """Foto del reparto del precio del paquete con la fórmula de `_get_combo_item_display_price`.
 
@@ -892,6 +917,7 @@ class SaleOrderLine(models.Model):
             self.product_no_variant_attribute_value_ids
         )
         share_rounded = rounded.get(own_combo.id, 0.0)
+        agreement = pricing['agreement']
         return {
             'pricelist_price': pricing['pricelist_price'],
             'agreement': pricing['agreement'],
@@ -900,6 +926,9 @@ class SaleOrderLine(models.Model):
                 f"Tarifa: {combo_line.order_id.pricelist_id.name}"
                 if combo_line.pricelist_item_id else 'Precio de venta'
             ),
+            'package_origin_key': combo_line._combo_price_origin(pricing)[0],
+            'pricelist_rule_name': combo_line.pricelist_item_id.name or False,
+            'agreement_label': agreement['label'] if agreement else False,
             'currency_id': currency.id,
             'total_reference': total_reference,
             'groups': groups,

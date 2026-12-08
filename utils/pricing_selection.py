@@ -22,5 +22,12 @@ PRICE_ORIGINS = [
     ('fixed_price', 'Precio fijo de acuerdo'),
     ('manual', 'Manual'),
     ('combo', 'Parte de combo'),
+    ('combo_pricelist', 'Combo con tarifa'),
+    ('combo_fixed_price', 'Combo con precio fijo de acuerdo'),
     ('tint', 'Entintado'),
+    ('tint_pricelist', 'Entintado con tarifa'),
+    ('tint_fixed_price', 'Entintado con precio fijo de acuerdo'),
 ]
+
+TINT_PRICE_ORIGINS = frozenset({'tint', 'tint_pricelist', 'tint_fixed_price'})
+

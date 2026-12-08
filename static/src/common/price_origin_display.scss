@@ -1,0 +1,16 @@
+// Icono doble del origen del precio: el del tipo de línea y, abajo a la derecha, el de lo que
+// se le aplicó encima (tarifa o acuerdo de precio fijo).
+.o_price_origin_stack {
+    position: relative;
+    display: inline-block;
+    line-height: 1;
+}
+
+.o_price_origin_overlay {
+    position: absolute;
+    right: -0.35em;
+    bottom: -0.3em;
+    font-size: 0.6em;
+    padding: 0.05em;
+    border-radius: 50%;
+}

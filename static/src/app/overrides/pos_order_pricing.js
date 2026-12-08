@@ -7,16 +7,19 @@ import { _t } from "@web/core/l10n/translation";
 import { resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
 import { findPricelistRule, pricelistOriginLabel } from "@entintados_pdv/app/utils/pricelist_rules";
 import {
+    applyTintPriceOrigin,
     hasTypedPrice,
     isTintColorant,
     isTintedBase,
+    orderMoneyFormatter,
+    orderPricelist,
     refreshTintedBaseOrigin,
     repriceTintedBase,
     TINT_PRICE_LABEL,
 } from "@entintados_pdv/app/utils/tint_order";
 import {
     comboItemAgreementValues,
-    comboItemPriceLabel,
+    comboPriceOrigin,
     distributeComboPrice,
     isComboItem,
     isComboPackage,
@@ -122,9 +125,11 @@ patch(PosOrder.prototype, {
             return;
         }
         if (isTintColorant(line)) {
+            // Muestra el origen de su base; la base lo vuelve a copiar al refrescarse.
             clearAgreement(line);
-            line.price_origin = "tint";
-            line.price_origin_label = TINT_PRICE_LABEL;
+            const base = line.combo_parent_id;
+            line.price_origin = base?.price_origin || "tint";
+            line.price_origin_label = base?.price_origin_label || TINT_PRICE_LABEL;
             return;
         }
 
@@ -137,8 +142,10 @@ patch(PosOrder.prototype, {
             if (details) {
                 this._writeLinePrice(line, details.finalPrice);
                 line.price_type = "manual";
-                line.price_origin = "tint";
-                line.price_origin_label = details.pricelistLabel || TINT_PRICE_LABEL;
+                applyTintPriceOrigin(line, details, {
+                    formatMoney: orderMoneyFormatter(this),
+                    pricelist: orderPricelist(this),
+                });
             }
             refreshTintedBaseOrigin(line);
             this._refreshTintedBaseAgreement(line, agreement);
@@ -174,25 +181,27 @@ patch(PosOrder.prototype, {
      */
     _refreshComboPricing(packageLine, partner, partnerChanged) {
         const product = packageLine.product_id;
+        const pricelist = this.pricelist_id;
         const agreement = resolveAgreement(this.models, partner, product, { currency: this.currency });
+        const origin = { packageLine, pricelist, formatMoney: orderMoneyFormatter(this) };
         let total;
         packageLine.price_unit = 0;
         if (agreement.type === "fixed_price" && (partnerChanged || !hasManualPricing(packageLine))) {
             writeFixedPriceAgreement(packageLine, agreement);
-            packageLine.price_origin = "fixed_price";
-            packageLine.price_origin_label = agreement.originLabel;
             total = agreement.price;
+            origin.agreement = agreement;
         } else {
-            const pricelist = this.pricelist_id;
             packageLine.fixed_price_locked = false;
             total = product.product_tmpl_id.getPrice(pricelist, 1, 0, false, product);
-            const rule = findPricelistRule(pricelist, product, 1);
-            packageLine.price_origin = rule ? "pricelist" : "list";
-            packageLine.price_origin_label = pricelistOriginLabel(pricelist, rule);
+            origin.rule = findPricelistRule(pricelist, product, 1);
             if (!packageLine.promo_reward_id && packageLine.pricing_rule_type !== "manual") {
                 writeDiscountAgreement(packageLine, agreement);
             }
         }
+        origin.total = total;
+        const packageOrigin = comboPriceOrigin(origin);
+        packageLine.price_origin = packageOrigin.key;
+        packageLine.price_origin_label = packageOrigin.label;
 
         const { freeLines, extraLines, packageQty } = splitComboLines(packageLine);
         const prices = distributeComboPrice({
@@ -204,8 +213,9 @@ patch(PosOrder.prototype, {
         });
         for (const [itemLine, price] of prices) {
             this._writeLinePrice(itemLine, price);
-            itemLine.price_origin = "combo";
-            itemLine.price_origin_label = comboItemPriceLabel(packageLine, itemLine);
+            const itemOrigin = comboPriceOrigin({ ...origin, itemLine });
+            itemLine.price_origin = itemOrigin.key;
+            itemLine.price_origin_label = itemOrigin.label;
         }
         this.syncComboItems(packageLine);
     },

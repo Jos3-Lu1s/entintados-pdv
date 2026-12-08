@@ -2,7 +2,7 @@ import { describe, expect, test } from "@odoo/hoot";
 import {
     comboBreakdown,
     comboItemAgreementValues,
-    comboItemPriceLabel,
+    comboPriceOrigin,
     distributeComboPrice,
     isComboItem,
     isComboPackage,
@@ -154,11 +154,76 @@ describe("entintados_pdv: combo_rules", () => {
         });
     });
 
-    test("la leyenda del producto nombra el paquete y su combo", () => {
+    test("origen del combo a precio de venta: paquete y producto", () => {
         const paint = item(PAINT);
-        expect(comboItemPriceLabel(comboPackage(1, [paint]), paint)).toBe(
-            "Parte del combo «Paquete Pintor»: Pintura"
+        const packageLine = comboPackage(1, [paint]);
+        const params = { packageLine, total: 1000, formatMoney: money };
+        expect(comboPriceOrigin(params)).toEqual({
+            key: "combo",
+            label: "Combo «Paquete Pintor» → Precio de venta del paquete: $ 1000.00",
+        });
+        expect(comboPriceOrigin({ ...params, itemLine: paint })).toEqual({
+            key: "combo",
+            label: "Parte del combo «Paquete Pintor»: Pintura → Precio de venta del paquete: $ 1000.00",
+        });
+    });
+
+    test("origen del combo con regla de la tarifa", () => {
+        const paint = item(PAINT);
+        const origin = comboPriceOrigin({
+            packageLine: comboPackage(1, [paint]),
+            itemLine: paint,
+            total: 900,
+            rule: { id: 3, name: "Paquete Pintor -10 %" },
+            pricelist: { id: 7, name: "Mayoreo" },
+            formatMoney: money,
+        });
+        expect(origin).toEqual({
+            key: "combo_pricelist",
+            label: "Parte del combo «Paquete Pintor»: Pintura → Tarifa «Mayoreo», regla «Paquete Pintor -10 %»: $ 900.00",
+        });
+    });
+
+    test("paridad con Ventas: misma clave y misma leyenda", () => {
+        // `TestComboPriceBreakdown.test_same_price_origin_as_pos` en Python: paquete de 500
+        // con dos grupos y una regla de -10 %. Se compara sin espacios.
+        const withoutSpaces = (text) => text.replace(/\s/g, "");
+        const paint = item(PAINT);
+        const packageLine = {
+            product_id: { id: 2, name: "Paquete Paridad", type: "combo" },
+            qty: 1,
+            combo_line_ids: [paint, item(ROLLER)],
+        };
+        const params = {
+            packageLine,
+            total: 450,
+            rule: { id: 4, name: "Paquete Paridad" },
+            pricelist: { id: 8, name: "Tarifa Paridad" },
+            formatMoney: (amount) => `$\u00a0${amount.toFixed(2)}`,
+        };
+        const step = "Tarifa «Tarifa Paridad», regla «Paquete Paridad»: $ 450.00";
+        const packageOrigin = comboPriceOrigin(params);
+        const itemOrigin = comboPriceOrigin({ ...params, itemLine: paint });
+        expect([packageOrigin.key, itemOrigin.key]).toEqual(["combo_pricelist", "combo_pricelist"]);
+        expect(withoutSpaces(packageOrigin.label)).toBe(withoutSpaces(`Combo «Paquete Paridad» → ${step}`));
+        expect(withoutSpaces(itemOrigin.label)).toBe(
+            withoutSpaces(`Parte del combo «Paquete Paridad»: Pintura → ${step}`)
         );
+    });
+
+    test("origen del combo con acuerdo de precio fijo: gana sobre la regla", () => {
+        const paint = item(PAINT);
+        const origin = comboPriceOrigin({
+            packageLine: comboPackage(1, [paint]),
+            total: 200,
+            rule: { id: 3, name: "Regla" },
+            agreement: { originLabel: "Precio fijo" },
+            formatMoney: money,
+        });
+        expect(origin).toEqual({
+            key: "combo_fixed_price",
+            label: "Combo «Paquete Pintor» → Precio fijo: $ 200.00",
+        });
     });
 
     test("la base entintada y sus colorantes no son combo", () => {

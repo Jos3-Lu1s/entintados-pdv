@@ -122,6 +122,18 @@ class TestPosSaleQuotation(TransactionCase):
         self.assertEqual(regular.price_origin, 'manual')
         self.assertEqual(regular.price_origin_label, 'Precio conservado del Punto de Venta')
 
+    def test_pos_ticket_tint_keeps_cashier_price_origin(self):
+        ticket = self._ticket(tinted=True)
+        label = 'Base $200.00 + colorantes $24.00 = $224.00 → Tarifa «Caja», regla «Entintado»: $224.00'
+        ticket.lines.filtered('tint_color_code').write({
+            'price_origin': 'tint_pricelist', 'price_origin_label': label,
+        })
+        ticket.action_create_sale_quotation()
+        tinted = ticket.generated_quotation_id.order_line
+        self.assertEqual(tinted.price_origin, 'tint_pricelist')
+        self.assertEqual(tinted.price_origin_label, label)
+        self.assertEqual(tinted.tint_snapshot['price_origin'], 'tint_pricelist')
+
     def test_tint_quote_keeps_pos_points_for_colorant_stocked_in_ounces(self):
         self.colorant.uom_id = self.env.ref('entintados_pdv.uom_tint_ounce')
         ticket = self._ticket(tinted=True)

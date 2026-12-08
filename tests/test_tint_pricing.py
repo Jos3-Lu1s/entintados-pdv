@@ -212,6 +212,12 @@ class TestTintPricing(TransactionCase):
 
 
 
+def _without_spaces(text):
+    """Leyenda sin espacios ni espacios duros: Python y la caja separan distinto el símbolo
+    de la moneda del monto."""
+    return ''.join(text.split())
+
+
 @tagged('post_install', '-at_install')
 class TestTintPricelistPrice(TransactionCase):
     """Precio del entintado en Ventas con las reglas «Entintado» de la tarifa del pedido.
@@ -474,6 +480,30 @@ class TestTintPricelistPrice(TransactionCase):
         details = self._details()
         self.assertEqual(details['list_price'], 280)
         self.assertEqual((details['price'], details['status']), (252, 'normal'))
+
+    def test_same_price_origin_as_pos(self):
+        """Mismos datos y misma leyenda que «paridad con Ventas» en
+        `static/tests/unit/tint_order.test.js`; se comparan sin espacios porque cada lado
+        formatea la moneda con su propia utilería."""
+        second = self.env['product.product'].create({
+            'name': 'Colorante tarifa 4', 'default_code': 'TINT-PL-COL4',
+            'tint_role': 'colorant', 'uom_id': self.point.id, 'list_price': 1.5,
+            'taxes_id': [Command.clear()], 'is_storable': True,
+        })
+        self.formula.line_ids = [Command.clear(),
+                                 Command.create({'colorant_id': self.colorant.id, 'points': 25, 'sequence': 1}),
+                                 Command.create({'colorant_id': second.id, 'points': 20, 'sequence': 2})]
+        self.range.write({'price_min': 150, 'price_max': 260})
+        rule = self._rule(percent_price=10, linea_id=self.line.id, tint_size_id=self.gallon.id)
+
+        line = self._order()._apply_tint(self.formula, self.base, 1)
+        self.assertEqual(rule.name, 'Entintado: Vinílica tarifa · Galón')
+        self.assertEqual((line.price_unit, line.price_origin), (252, 'tint_pricelist'))
+        self.assertEqual(
+            _without_spaces(line.price_origin_label),
+            _without_spaces('Base $ 200.00 + colorantes $ 80.00 = $ 280.00 → Tarifa «Sucursal tarifa entintado», '
+                            'regla «Entintado: Vinílica tarifa · Galón»: $ 252.00'),
+        )
 
     def test_same_reprice_as_pos(self):
         """Mismos datos que «la base entintada del ticket sigue a la tarifa del pedido» en

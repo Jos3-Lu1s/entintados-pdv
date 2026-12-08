@@ -5,6 +5,7 @@ from odoo import api, Command, fields, models, _
 from odoo.exceptions import AccessError, UserError
 from odoo.fields import Domain
 
+from ..utils.pricing_selection import TINT_PRICE_ORIGINS
 from .sale_tint import _TINT_OPERATION
 
 _QUOTATION_OPERATION = object()
@@ -302,7 +303,10 @@ class PosOrderQuotation(models.Model):
                 description = (quotation._tint_base_description(snapshot) if snapshot
                                else '\n'.join(filter(None, [line.full_product_name or line.product_id.display_name,
                                                             line.customer_note])))
-                if snapshot:
+                if snapshot and line.price_origin in TINT_PRICE_ORIGINS and line.price_origin_label:
+                    origin, origin_label = line.price_origin, line.price_origin_label
+                    snapshot.update(price_origin=origin, price_origin_label=origin_label)
+                elif snapshot:
                     origin, origin_label = 'tint', _('Precio del entintado: base más colorantes')
                 else:
                     origin = line.price_origin or 'manual'

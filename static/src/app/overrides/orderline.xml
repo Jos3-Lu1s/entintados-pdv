@@ -48,7 +48,10 @@
                   t-att-title="vals.priceOriginTitle + (vals.priceOriginDetail ? ' — ' + vals.priceOriginDetail : '')"
                   t-att-aria-label="vals.priceOriginTitle"
                   t-on-click.stop="(ev) => this.onPriceOriginClick(ev, props.line)">
-                <i role="img" t-attf-class="fa fa-fw {{vals.priceOriginIcon}} {{vals.priceOriginColor}}"/>
+                <span class="o_price_origin_stack">
+                    <i role="img" t-attf-class="fa fa-fw {{vals.priceOriginIcon}} {{vals.priceOriginColor}}"/>
+                    <i t-if="vals.priceOriginOverlay" t-attf-class="o_price_origin_overlay bg-view fa {{vals.priceOriginOverlay.icon}} {{vals.priceOriginOverlay.color}}"/>
+                </span>
             </span>
         </xpath>
     </t>

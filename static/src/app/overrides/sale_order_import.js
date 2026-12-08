@@ -20,10 +20,12 @@ import {
     tintColorantChildValues,
 } from "@entintados_pdv/app/utils/sale_order_import";
 import {
+    applyTintPriceOrigin,
     computeTintedPriceDetails,
     isTintedBase,
+    orderMoneyFormatter,
     orderPricelist,
-    TINT_PRICE_LABEL,
+    syncTintColorantsOrigin,
 } from "@entintados_pdv/app/utils/tint_order";
 import { printableQuotations, quotationDraftSignature } from "@entintados_pdv/app/utils/quotation_print";
 
@@ -200,6 +202,7 @@ patch(PosStore.prototype, {
         for (const line of keptQuotedPrice) {
             line.price_origin = "manual";
             line.price_origin_label = _t("Precio de la cotización: falta un colorante en la caja");
+            syncTintColorantsOrigin(line);
         }
         // The quotation promotions are not copied: the POS engine decides them.
         this._refreshLinePromotions(order);
@@ -254,7 +257,7 @@ patch(PosStore.prototype, {
             return false;
         }
         const saleLine = line.sale_order_line_id;
-        const { finalPrice, pricelistLabel } = computeTintedPriceDetails(
+        const details = computeTintedPriceDetails(
             this, line.product_id, null, order.getPartner(), doses, {
                 pricelist: orderPricelist(order),
                 containers: saleLine?.tint_container_qty || line.getQuantity?.() || line.qty || 1,
@@ -262,9 +265,11 @@ patch(PosStore.prototype, {
                 colorId: saleLine?.tint_snapshot?.color_id || false,
             });
         Object.assign(line, currentRulesResetValues(), { price_type: "manual" });
-        order._writeLinePrice(line, finalPrice);
-        line.price_origin = "tint";
-        line.price_origin_label = pricelistLabel || TINT_PRICE_LABEL;
+        order._writeLinePrice(line, details.finalPrice);
+        applyTintPriceOrigin(line, details, {
+            formatMoney: orderMoneyFormatter(order),
+            pricelist: orderPricelist(order),
+        });
         return true;
     },
 

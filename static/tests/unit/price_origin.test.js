@@ -19,6 +19,10 @@ function data(values) {
     return [origin.key, origin.icon, origin.color, origin.title, origin.detail];
 }
 
+function overlay(values) {
+    return priceOriginData(line(values)).overlay || null;
+}
+
 describe("entintados_pdv: price_origin", () => {
     test("sin línea", () => {
         expect(priceOriginData(null)).toBe(null);
@@ -69,13 +73,37 @@ describe("entintados_pdv: price_origin", () => {
         ]);
     });
 
-    test("paquete de combo: abre el desglose", () => {
-        const origin = priceOriginData(
-            line({ price_origin: "pricelist", product_id: { ...product, type: "combo" } })
-        );
+    test("paquete de combo: el icono de su origen y abre el desglose", () => {
+        const combo = { ...product, type: "combo" };
+        const origin = priceOriginData(line({ price_origin: "combo_pricelist", product_id: combo }));
         expect([origin.key, origin.icon, origin.title, origin.detail]).toEqual([
-            "combo", "fa-cubes", "Desglose del combo", false,
+            "combo_pricelist", "fa-cubes", "Desglose del combo", false,
         ]);
+        expect(origin.overlay).toEqual({ icon: "fa-list-alt", color: "text-info" });
+        expect(priceOriginData(line({ price_origin: "combo_fixed_price", product_id: combo })).overlay)
+            .toEqual({ icon: "fa-lock", color: "text-success" });
+        // Un paquete sin clave de combo sigue con los cubos.
+        expect(priceOriginData(line({ price_origin: "pricelist", product_id: combo })).key).toBe("combo");
+    });
+
+    test("producto de un combo con tarifa o con acuerdo", () => {
+        expect(data({ price_origin: "combo_pricelist", price_origin_label: "Cadena" })).toEqual([
+            "combo_pricelist", "fa-cubes", "text-primary", "Combo con tarifa", "Cadena",
+        ]);
+        expect(overlay({ price_origin: "combo_pricelist" })).toEqual({ icon: "fa-list-alt", color: "text-info" });
+        expect(data({ price_origin: "combo_fixed_price" })).toEqual([
+            "combo_fixed_price", "fa-cubes", "text-primary", "Combo con precio fijo de acuerdo",
+            "Combo con precio fijo de acuerdo",
+        ]);
+        expect(overlay({ price_origin: "combo" })).toBe(null);
+    });
+
+    test("entintado con tarifa o con acuerdo", () => {
+        expect(data({ price_origin: "tint_pricelist", price_origin_label: "Cadena" })).toEqual([
+            "tint_pricelist", "fa-tint", "text-info", "Entintado con tarifa", "Cadena",
+        ]);
+        expect(overlay({ price_origin: "tint_fixed_price" })).toEqual({ icon: "fa-lock", color: "text-success" });
+        expect(overlay({ price_origin: "tint" })).toBe(null);
     });
 
     test("sin origen: precio fijo si está bloqueada, si no precio de venta", () => {
