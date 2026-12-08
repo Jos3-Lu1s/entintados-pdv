@@ -94,6 +94,7 @@ Catálogo de entintado
             "entintados_pdv/static/src/common/price_origin_display.scss",
             # Utilidades
             "entintados_pdv/static/src/app/utils/tint_points.js",
+            "entintados_pdv/static/src/app/utils/tint_catalog.js",
             "entintados_pdv/static/src/app/utils/pos_stock.js",
             "entintados_pdv/static/src/app/utils/pricing_rules.js",
             "entintados_pdv/static/src/app/utils/agreement_rules.js",

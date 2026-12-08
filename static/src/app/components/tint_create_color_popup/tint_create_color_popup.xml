@@ -10,10 +10,6 @@
                     <i class="fa fa-exclamation-circle fs-5 flex-shrink-0" role="img"/>
                     <div class="small fw-semibold"><t t-esc="state.createColorError"/></div>
                 </div>
-                <div t-if="state.createColorSuccess" class="alert alert-success d-flex align-items-center gap-2 py-2 px-3 mb-3 rounded-3 shadow-sm" role="alert">
-                    <i class="fa fa-check-circle fs-5 flex-shrink-0" role="img"/>
-                    <div class="small fw-semibold"><t t-esc="state.createColorSuccess"/></div>
-                </div>
 
                 <!-- Sección 1: Ficha básica del color -->
                 <div class="o-tint-card mb-3">

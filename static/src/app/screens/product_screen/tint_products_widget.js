@@ -6,6 +6,7 @@ import { TintPanel } from "@entintados_pdv/app/screens/product_screen/tint_panel
 import { TintTable } from "@entintados_pdv/app/components/tint_table/tint_table";
 import { TintCreateColorPopup } from "@entintados_pdv/app/components/tint_create_color_popup/tint_create_color_popup";
 import { requiresPosStock } from "@entintados_pdv/app/utils/pos_stock";
+import { galleryColorIds } from "@entintados_pdv/app/utils/tint_catalog";
 
 // Registro de subcomponentes TintPanel y TintTable en ProductScreen.
 ProductScreen.components = { ...ProductScreen.components, TintPanel, TintTable };
@@ -30,6 +31,7 @@ patch(ProductScreen.prototype, {
             formulasVersion: 0,
             loadingFormulas: false,
             addingProduct: false,
+            stockFilter: null,
         });
         // La cámara se dibuja dentro de la zona de productos, que la pestaña Entintados oculta.
         useEffect(
@@ -40,10 +42,6 @@ patch(ProductScreen.prototype, {
             },
             () => [this.pos.scanning]
         );
-    },
-
-    get isTintEnabled() {
-        return !this.pos.config.module_pos_restaurant;
     },
 
     setTintTab(tab) {
@@ -60,28 +58,6 @@ patch(ProductScreen.prototype, {
         this.tintUi.viewMode = mode;
     },
 
-    /** Galería seleccionada actualmente. */
-    get tintSelectedGallery() {
-        return this.isTintEnabled && this.tintUi.galleryId
-            ? this.pos.models["tint.gallery"]?.get?.(this.tintUi.galleryId)
-            : null;
-    },
-
-    /** Reinicia la selección de galería y filtros de entintado. */
-    changeTintGallery() {
-        if (!this.isTintEnabled) {
-            return;
-        }
-        Object.assign(this.tintUi, {
-            galleryId: null,
-            colorId: null,
-            sizeIds: [],
-            baseTypeIds: [],
-            galleryColorIds: [],
-        });
-        this.pos.searchProductWord = "";
-    },
-
     /** Abre el diálogo para crear color desde la pestaña de Entintados */
     async onClickCreateColorFromTab() {
         if (!this.pos.requireCustomer()) {
@@ -91,12 +67,7 @@ patch(ProductScreen.prototype, {
         if (payload?.colorId) {
             if (payload.galleryId) {
                 this.tintUi.galleryId = payload.galleryId;
-                const ids = await this.pos.data.call(
-                    "tint.color.formula",
-                    "get_color_ids_for_gallery",
-                    [this.tintUi.galleryId]
-                );
-                this.tintUi.galleryColorIds = ids || [];
+                this.tintUi.galleryColorIds = await galleryColorIds(this.pos, payload.galleryId);
                 if (!this.tintUi.galleryColorIds.includes(payload.colorId)) {
                     this.tintUi.galleryColorIds.push(payload.colorId);
                 }
@@ -116,17 +87,10 @@ patch(ProductScreen.prototype, {
         ];
     },
 
-    /** Precio de venta del producto según la lista de precios activa. */
-    tintRowPrice(product) {
-        const order = this.pos.getOrder();
-        return product.getPrice(order?.pricelist_id || false, 1);
-    },
-
+    /** Precio de venta del producto según la lista de precios activa, con formato de moneda. */
     tintRowPriceFormatted(product) {
-        const price = this.tintRowPrice(product);
-        return this.env.utils?.formatCurrency
-            ? this.env.utils.formatCurrency(price)
-            : String(price);
+        const price = product.getPrice(this.pos.getOrder()?.pricelist_id || false, 1);
+        return this.env.utils.formatCurrency(price);
     },
 
     getAvailableQty(product) {
@@ -157,7 +121,8 @@ patch(ProductScreen.prototype, {
             this.tintUi.addingProduct = false;
         }
     },
-      toggleStockFilter(mode) {
+
+    toggleStockFilter(mode) {
         this.tintUi.stockFilter = this.tintUi.stockFilter === mode ? null : mode;
     },
 
