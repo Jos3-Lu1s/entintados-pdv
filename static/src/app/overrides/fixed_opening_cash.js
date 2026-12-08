@@ -5,14 +5,19 @@ patch(OpeningControlPopup.prototype, {
     setup() {
         super.setup();
         if (this.cashMethodCount) {
-            this.state.openingCash = this.env.utils.formatCurrency(this.pos.session.fixed_opening_cash, false);
+            this.state.openingCash = this.env.utils.formatCurrency(this.fixedOpeningCash, false);
         }
     },
 
     async confirm() {
         await super.confirm(...arguments);
         if (this.cashMethodCount && this.pos.session.state === "opened") {
-            this.pos.session.cash_register_balance_start = this.pos.session.fixed_opening_cash;
+            this.pos.session.cash_register_balance_start = this.fixedOpeningCash;
         }
+    },
+
+    get fixedOpeningCash() {
+        const amount = this.pos.session.fixed_opening_cash;
+        return Number.isFinite(amount) && amount > 0 ? amount : 2000;
     },
 });

@@ -6,6 +6,22 @@ import { SelectionPopup } from "@point_of_sale/app/components/popups/selection_p
 import { makeAwaitable } from "@point_of_sale/app/utils/make_awaitable_dialog";
 
 patch(ClosePosPopup.prototype, {
+    get openingCashBreakdown() {
+        const cash = this.props.default_cash_details;
+        if (!cash || !Number.isFinite(cash.opening)) {
+            return null;
+        }
+        const utils = this.env.utils;
+        const counted = this.state.payments[cash.id]?.counted;
+        const total = counted != null && utils.isValidFloat(counted) ? utils.parseValidFloat(counted) : NaN;
+        const valid = Number.isFinite(total);
+        return {
+            total: valid ? utils.formatCurrency(total) : "—",
+            opening: utils.formatCurrency(cash.opening),
+            net: valid ? utils.formatCurrency(total - cash.opening) : "—",
+        };
+    },
+
     async downloadDailyCashCut() {
         const kind = await makeAwaitable(this.dialog, SelectionPopup, {
             title: _t("Venta diaria"),
