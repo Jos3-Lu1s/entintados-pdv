@@ -1,4 +1,5 @@
-import { describe, expect, test } from "@odoo/hoot";
+import { beforeEach, describe, expect, test } from "@odoo/hoot";
+import { allowTranslations } from "@web/../tests/web_test_helpers";
 import {
     comboBreakdown,
     comboItemAgreementValues,
@@ -72,6 +73,9 @@ function breakdown(packageLine, context = {}) {
 }
 
 describe("entintados_pdv: combo_rules", () => {
+    // Sin entorno las traducciones no se cargan y los textos de `_t` no se pueden leer.
+    beforeEach(allowTranslations);
+
     test("reparte el precio de tarifa como el core", () => {
         const packageLine = comboPackage(1, [item(PAINT), item(ROLLER), item(BRUSH)]);
         expect(distribute(packageLine, 1000)).toEqual([714.29, 214.29, 71.42]);

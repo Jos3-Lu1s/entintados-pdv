@@ -1,4 +1,5 @@
-import { describe, expect, test } from "@odoo/hoot";
+import { beforeEach, describe, expect, test } from "@odoo/hoot";
+import { allowTranslations } from "@web/../tests/web_test_helpers";
 import {
     applyTintPriceOrigin,
     computeTintedPriceDetails,
@@ -58,6 +59,9 @@ function pricelist(items) {
 }
 
 describe("entintados_pdv: precio del entintado en la caja", () => {
+    // Sin entorno las traducciones no se cargan y los textos de `_t` no se pueden leer.
+    beforeEach(allowTranslations);
+
     test("mismo precio que Ventas con la regla de la tarifa", () => {
         const list = pricelist([
             { id: 1, name: "Entintado: base + Azul", compute_price: "percentage", percent_price: 10 },

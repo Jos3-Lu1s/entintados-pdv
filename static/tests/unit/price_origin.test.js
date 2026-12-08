@@ -1,4 +1,5 @@
-import { describe, expect, test } from "@odoo/hoot";
+import { beforeEach, describe, expect, test } from "@odoo/hoot";
+import { allowTranslations } from "@web/../tests/web_test_helpers";
 import { priceOriginData } from "@entintados_pdv/app/utils/price_origin";
 
 // Datos planos con la forma de las líneas del PDV.
@@ -14,9 +15,14 @@ function line(values = {}) {
     return { product_id: product, qty: 1, getQuantity: () => 1, ...values };
 }
 
+// Los textos de `_t` definidos al importar el módulo son `TranslatedString`: se comparan como texto.
+function text(value) {
+    return value instanceof String ? String(value) : value;
+}
+
 function data(values) {
     const origin = priceOriginData(line(values));
-    return [origin.key, origin.icon, origin.color, origin.title, origin.detail];
+    return [origin.key, origin.icon, origin.color, text(origin.title), text(origin.detail)];
 }
 
 function overlay(values) {
@@ -24,6 +30,9 @@ function overlay(values) {
 }
 
 describe("entintados_pdv: price_origin", () => {
+    // Sin entorno las traducciones no se cargan y los textos de `_t` no se pueden leer.
+    beforeEach(allowTranslations);
+
     test("sin línea", () => {
         expect(priceOriginData(null)).toBe(null);
     });
@@ -76,7 +85,7 @@ describe("entintados_pdv: price_origin", () => {
     test("paquete de combo: el icono de su origen y abre el desglose", () => {
         const combo = { ...product, type: "combo" };
         const origin = priceOriginData(line({ price_origin: "combo_pricelist", product_id: combo }));
-        expect([origin.key, origin.icon, origin.title, origin.detail]).toEqual([
+        expect([origin.key, origin.icon, text(origin.title), origin.detail]).toEqual([
             "combo_pricelist", "fa-cubes", "Desglose del combo", false,
         ]);
         expect(origin.overlay).toEqual({ icon: "fa-list-alt", color: "text-info" });
