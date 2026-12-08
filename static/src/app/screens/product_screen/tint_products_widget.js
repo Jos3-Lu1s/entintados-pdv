@@ -2,7 +2,6 @@ import { useEffect, useState } from "@odoo/owl";
 import { ProductScreen } from "@point_of_sale/app/screens/product_screen/product_screen";
 import { patch } from "@web/core/utils/patch";
 import { makeAwaitable } from "@point_of_sale/app/utils/make_awaitable_dialog";
-import { runTintFlow } from "@entintados_pdv/app/utils/tint_flow";
 import { TintPanel } from "@entintados_pdv/app/screens/product_screen/tint_panel";
 import { TintTable } from "@entintados_pdv/app/components/tint_table/tint_table";
 import { TintCreateColorPopup } from "@entintados_pdv/app/components/tint_create_color_popup/tint_create_color_popup";
@@ -13,7 +12,7 @@ ProductScreen.components = { ...ProductScreen.components, TintPanel, TintTable }
 
 /**
  * Extensión de ProductScreen para soportar vista cuadrícula/lista y
- * el flujo de entintado al seleccionar una base con color activo.
+ * el panel de entintado.
  */
 patch(ProductScreen.prototype, {
     setup() {
@@ -153,27 +152,9 @@ patch(ProductScreen.prototype, {
             if (!this.pos.requireCustomer()) {
                 return;
             }
-            const order = this.pos.getOrder();
-            const selectedColor = order?.uiState?.selectedTintColor;
-            const baseProduct = productTmpl?.product_variant_ids?.[0];
-
-            if (!this.isTintEnabled || !selectedColor || productTmpl?.tint_role !== "base" || !baseProduct) {
-                return await super.addProductToOrder(productTmpl);
-            }
-            const line = await runTintFlow(this, { baseProduct, initialColorId: selectedColor.id });
-            if (line && order === this.pos.getOrder()) {
-                this.clearSelectedTintColor();
-            }
+            return await super.addProductToOrder(productTmpl);
         } finally {
             this.tintUi.addingProduct = false;
-        }
-    },
-
-    clearSelectedTintColor() {
-        const order = this.pos.getOrder();
-        if (order?.uiState) {
-            order.uiState.selectedTintColor = null;
-            order.uiState.selectedTintColorId = null;
         }
     },
       toggleStockFilter(mode) {

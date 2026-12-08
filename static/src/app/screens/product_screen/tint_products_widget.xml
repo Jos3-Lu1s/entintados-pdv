@@ -134,34 +134,4 @@
 
     </t>
 
-    <!-- Banner indicador del color activo seleccionado -->
-    <t t-name="entintados_pdv.ProductScreenActiveTintBanner" t-inherit="point_of_sale.ProductScreen" t-inherit-mode="extension">
-        <xpath expr="//ControlButtons" position="before">
-            <t t-set="activeOrder" t-value="pos.getOrder()"/>
-            <div t-if="!pos.config.module_pos_restaurant and activeOrder and activeOrder.uiState and activeOrder.uiState.selectedTintColor"
-                 class="o-active-tint-banner d-flex align-items-center justify-content-between flex-wrap gap-2">
-                <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
-                    <i class="fa fa-paint-brush text-white fs-5 flex-shrink-0" role="img"/>
-                    <div class="min-w-0">
-                        <div class="d-flex align-items-center gap-1 flex-wrap">
-                            <strong class="text-white text-nowrap">Color seleccionado:</strong>
-                            <span class="fw-bold text-white text-truncate">
-                                <t t-esc="activeOrder.uiState.selectedTintColor.code ? '[' + activeOrder.uiState.selectedTintColor.code + '] ' : ''"/>
-                                <t t-esc="activeOrder.uiState.selectedTintColor.name"/>
-                            </span>
-                        </div>
-                        <small class="text-warning d-block">
-                            (Selecciona ahora un producto base de pintura)
-                        </small>
-                    </div>
-                </div>
-                <button class="btn btn-sm btn-outline-light flex-shrink-0 ms-auto"
-                        t-on-click="() => this.clearSelectedTintColor()"
-                        title="Cancelar selección de color">
-                    <i class="fa fa-times me-1"/> Cancelar
-                </button>
-            </div>
-        </xpath>
-    </t>
-
 </templates>
