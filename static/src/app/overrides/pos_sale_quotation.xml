@@ -1,11 +1,11 @@
 <templates xml:space="preserve">
     <t t-name="entintados_pdv.CreateSaleQuotation" t-inherit="point_of_sale.ControlButtons" t-inherit-mode="extension">
-        <xpath expr="//button[contains(@t-on-click, 'onCancelOrder')]" position="after">
+        <xpath expr="//button[contains(@t-on-click, 'pos.onDeleteOrder')]" position="after">
             <button t-if="canLeaveImportedQuotation" t-att-class="buttonClass" t-on-click="leaveImportedQuotation">
                 <i class="fa fa-sign-out me-1" aria-hidden="true"/>Salir de la cotización
             </button>
         </xpath>
-        <xpath expr="//button[contains(@t-on-click, 'onCancelOrder')]" position="attributes">
+        <xpath expr="//button[contains(@t-on-click, 'pos.onDeleteOrder')]" position="attributes">
             <attribute name="t-if" add="!canLeaveImportedQuotation" separator=" and "/>
         </xpath>
         <xpath expr="//div[hasclass('control-buttons-modal')]" position="inside">
@@ -41,10 +41,10 @@
         </xpath>
     </t>
     <t t-name="entintados_pdv.TicketQuotationDownload" t-inherit="point_of_sale.TicketScreen" t-inherit-mode="extension">
-        <xpath expr="//td[hasclass('order-name')]//t[@t-esc='order.pos_reference']" position="attributes">
+        <xpath expr="//tr[hasclass('order-row')]//t[@t-esc='order.pos_reference']" position="attributes">
             <attribute name="t-esc">getOrderOriginReference(order)</attribute>
         </xpath>
-        <xpath expr="//div[hasclass('mobileOrderList')]//div[hasclass('order-name')]//t[@t-esc='order.pos_reference']" position="attributes">
+        <xpath expr="//div[hasclass('mobileOrderList')]//t[@t-esc='order.pos_reference']" position="attributes">
             <attribute name="t-esc">getOrderOriginReference(order)</attribute>
         </xpath>
         <xpath expr="//tr[hasclass('order-row')]/td[.//t[@t-esc='getTotal(order)']]" position="after">

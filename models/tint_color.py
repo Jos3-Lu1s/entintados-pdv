@@ -45,34 +45,6 @@ class TintColor(models.Model):
         string="Número de fórmulas", compute='_compute_formula_count',
         help="Número de fórmulas registradas para este color.")
     sold_quantity = fields.Float(string='Vendido', compute='_compute_sold_quantity')
-
-    def _compute_sold_quantity(self):
-        report = self.env['tint.sales.report']
-        totals = {}
-        if report.has_access('read'):
-            totals = {
-                color.id: quantity for color, quantity in report._read_group(
-                    [('color_id', 'in', self.ids), '|',
-                     ('sale_order_id.state', '=', 'sale'), ('pos_order_id', '!=', False)],
-                    ['color_id'], ['quantity:sum'])
-            }
-        for color in self:
-            color.sold_quantity = totals.get(color.id, 0)
-
-    def action_open_sold_tints(self):
-        self.ensure_one()
-        return {
-            'type': 'ir.actions.act_window',
-            'name': _('Entintados vendidos · %s', self.display_name),
-            'res_model': 'tint.sales.report',
-            'view_mode': 'list,pivot',
-            'views': [(self.env.ref('entintados_pdv.view_tint_color_sales_list').id, 'list'),
-                      (False, 'pivot')],
-            'search_view_id': self.env.ref('entintados_pdv.view_tint_sales_report_search').id,
-            'domain': [('color_id', '=', self.id), '|',
-                       ('sale_order_id.state', '=', 'sale'), ('pos_order_id', '!=', False)],
-            'context': {'group_by': 'date_order:month'},
-        }
     has_formula = fields.Boolean(
         string="Tiene fórmula", compute='_compute_has_formula', store=True,
         help="Indica si el color tiene al menos una fórmula registrada.")
@@ -117,7 +89,6 @@ class TintColor(models.Model):
     @api.depends('formula_ids.base_type_id', 'formula_ids.active')
     def _compute_base_type_summary(self):
         for color in self:
-            # base_type_ids ya viene ordenado por secuencia del tipo de base.
             active_formulas = color.formula_ids.filtered('active')
             names = active_formulas.base_type_id.mapped('name')
             color.base_type_summary = " · ".join(dict.fromkeys(names))
@@ -129,6 +100,37 @@ class TintColor(models.Model):
                 "[%s] %s" % (color.code, color.name) if color.code else color.name
             )
 
+    # --- Entintados vendidos --------------------------------------------
+
+    def _sold_domain(self):
+        return [('color_id', 'in', self.ids), '|',
+                ('sale_order_id.state', '=', 'sale'), ('pos_order_id', '!=', False)]
+
+    def _compute_sold_quantity(self):
+        report = self.env['tint.sales.report']
+        totals = {}
+        if report.has_access('read'):
+            totals = dict(report._read_group(
+                self._sold_domain(), ['color_id'], ['quantity:sum']))
+        for color in self:
+            color.sold_quantity = totals.get(color, 0)
+
+    def action_open_sold_tints(self):
+        self.ensure_one()
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _('Entintados vendidos · %s', self.display_name),
+            'res_model': 'tint.sales.report',
+            'view_mode': 'list,pivot',
+            'views': [(self.env.ref('entintados_pdv.view_tint_color_sales_list').id, 'list'),
+                      (False, 'pivot')],
+            'search_view_id': self.env.ref('entintados_pdv.view_tint_sales_report_search').id,
+            'domain': self._sold_domain(),
+            'context': {'group_by': 'date_order:month'},
+        }
+
+    # --- Fórmulas -------------------------------------------------------
+
     def formula_for(self, base_type, size, gallery=None):
         """Fórmula de este color para esa base y presentación.
 
@@ -136,12 +138,8 @@ class TintColor(models.Model):
         recetas de distinto origen. Sin acotar la galería se devuelve la
         primera que aparezca, que no tiene por qué ser la deseada.
         """
-        self.ensure_one()
-        return self.formula_ids.filtered(
-            lambda f: f.base_type_id == base_type
-            and f.size_id == size
-            and (not gallery or f.gallery_id == gallery)
-        )[:1]
+        return self.formulas_for_size(size, gallery).filtered(
+            lambda f: f.base_type_id == base_type)[:1]
 
     def formulas_for_size(self, size, gallery=None):
         self.ensure_one()
@@ -199,6 +197,10 @@ class TintColor(models.Model):
         Un código explícito se respeta; si no, manda el número capturado y,
         sin número, la secuencia de la galería.
         """
+        if not gallery:
+            raise ValidationError(_(
+                "El color «%s» necesita una galería.", self.name or vals.get('name') or "",
+            ))
         prefix = gallery.code_prefix or ''
         if vals.get('code'):
             code = self._normalize_code(vals['code'])
@@ -207,51 +209,44 @@ class TintColor(models.Model):
                 'code': code,
                 'code_number': number if number.isascii() and number.isdigit() else False,
             }
-        if vals.get('code_number'):
-            number = self._clean_code_number(vals['code_number'])
-            code = gallery._compose_color_code(number)
-            taken = self.sudo().with_context(active_test=False).search(
-                [('code', '=', code), ('id', 'not in', self.ids)], limit=1)
-            if taken:
-                raise ValidationError(_(
-                    "El código «%(code)s» ya lo tiene el color «%(color)s».",
-                    code=code, color=taken.name,
-                ))
-        else:
+        if not vals.get('code_number'):
             number = gallery._next_color_number()
-        return {'code': gallery._compose_color_code(number), 'code_number': number}
+            return {'code': gallery._compose_color_code(number), 'code_number': number}
+        number = self._clean_code_number(vals['code_number'])
+        code = gallery._compose_color_code(number)
+        # La restricción única también lo impide, pero sin nombrar al color que lo ocupa.
+        taken = self.sudo().with_context(active_test=False).search(
+            [('code', '=', code), ('id', 'not in', self.ids)], limit=1)
+        if taken:
+            raise ValidationError(_(
+                "El código «%(code)s» ya lo tiene el color «%(color)s».",
+                code=code, color=taken.name,
+            ))
+        return {'code': code, 'code_number': number}
 
     @api.model_create_multi
     def create(self, vals_list):
         for vals in vals_list:
             gallery = self.env['tint.gallery'].browse(vals.get('gallery_id'))
-            if not gallery:
-                raise ValidationError(_(
-                    "El color «%s» necesita una galería.", vals.get('name') or "",
-                ))
             vals.update(self._code_vals(gallery, vals))
         return super().create(vals_list)
 
     def write(self, vals):
         if not {'code', 'code_number', 'gallery_id'} & vals.keys():
             return super().write(vals)
-        # El código depende de la galería y el número de cada color.
+        # Un código explícito manda sobre el número; sin ninguno, se numera de nuevo.
+        if 'code' in vals:
+            code_input = {'code': vals['code']}
+        elif 'code_number' in vals:
+            code_input = {'code_number': vals['code_number']}
+        else:
+            code_input = {}
+        new_gallery = (self.env['tint.gallery'].browse(vals['gallery_id'])
+                       if 'gallery_id' in vals else None)
         for color in self:
-            gallery = (
-                self.env['tint.gallery'].browse(vals['gallery_id'])
-                if 'gallery_id' in vals else color.gallery_id
-            )
-            if not gallery:
-                raise ValidationError(_(
-                    "El color «%s» necesita una galería.", color.name,
-                ))
+            gallery = color.gallery_id if new_gallery is None else new_gallery
             color_vals = dict(vals)
-            if 'code' in vals:
-                color_vals.update(color._code_vals(gallery, {'code': vals['code']}))
-            elif 'code_number' in vals:
-                color_vals.update(color._code_vals(
-                    gallery, {'code_number': vals['code_number']}))
-            elif gallery != color.gallery_id:
-                color_vals.update(color._code_vals(gallery, {}))
+            if code_input or gallery != color.gallery_id:
+                color_vals.update(color._code_vals(gallery, code_input))
             super(TintColor, color).write(color_vals)
         return True

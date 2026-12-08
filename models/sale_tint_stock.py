@@ -152,22 +152,6 @@ class StockMove(models.Model):
                      if move.sale_line_id and move.sale_line_id._tint_recipe().get('base_only')),
                     self.env['sale.order.line'])
 
-    @api.model
-    def _setup_tint_delivery_components(self):
-        bases = self.search([
-            ('sale_line_id.tint_snapshot', '!=', False),
-            ('state', 'not in', ['draft', 'done', 'cancel']),
-            ('picking_id', '!=', False), ('location_dest_id.usage', '=', 'customer'),
-        ]).filtered(lambda move: move._tint_sale_line())
-        self.env['res.company']._with_locked_records(bases.sorted('id'))
-        bases._compute_description_picking()
-        bases._prepare_tint_colorant_moves()
-        # Reuse historical consumptions; do not move or deduct stock again.
-        for component in self.search([
-                ('tint_base_move_id.picking_id', '!=', False), ('picking_id', '=', False),
-                ('state', '=', 'done')]):
-            component.picking_id = component.tint_base_move_id.picking_id
-
     def _is_tint_consumption(self):
         return any(move.tint_base_move_id for move in self._tint_return_chain())
 

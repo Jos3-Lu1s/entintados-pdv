@@ -62,7 +62,6 @@ if __name__ == '__main__':
     registry = Registry(DATABASE)
     with registry.cursor() as cr:
         root = api.Environment(cr, SUPERUSER_ID, {})
-        root['vendor.credit.group']._migrate_reason_catalog()
         user = get(root, 'user')
         env = api.Environment(cr, user.id, {'tz': 'America/Mexico_City', 'mail_notify_force_send': False,
                                          'mail_create_nosubscribe': True})

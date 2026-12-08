@@ -42,11 +42,12 @@ class TintSalesReport(models.Model):
 
     @api.depends('sale_order_id', 'pos_order_id')
     def _compute_document(self):
+        base_url = self[:1].get_base_url()
         for row in self:
             document = row.sale_order_id or row.pos_order_id
             row.document_id = document
             row.document_url = (
-                f'{row.get_base_url()}/web#id={document.id}&model={document._name}&view_type=form'
+                f'{base_url}/web#id={document.id}&model={document._name}&view_type=form'
                 if document else False)
 
     def action_open_document(self):
@@ -54,15 +55,7 @@ class TintSalesReport(models.Model):
         self.check_access('read')
         document = self.sale_order_id or self.pos_order_id
         document.check_access('read')
-        return {
-            'type': 'ir.actions.act_window',
-            'name': document.display_name,
-            'res_model': document._name,
-            'res_id': document.id,
-            'view_mode': 'form',
-            'views': [(False, 'form')],
-            'target': 'current',
-        }
+        return document.get_formview_action()
 
     def _export_selection(self, extension):
         self.check_access('read')
@@ -123,20 +116,21 @@ class TintSalesReport(models.Model):
                    AND item.display_type = 'product'
                  GROUP BY documents.order_id, item.product_id
             ), pos_product_lines AS (
-                SELECT line.*, SUM(ABS(line.price_subtotal)) OVER product_lines AS product_subtotal,
-                       SUM(ABS(line.qty)) OVER product_lines AS product_quantity
+                SELECT line.id, line.order_id, line.product_id, line.combo_parent_id, line.price_subtotal,
+                       line.is_total_cost_computed, line.total_cost,
+                       COALESCE(ABS(line.price_subtotal) / NULLIF(SUM(ABS(line.price_subtotal)) OVER product_lines, 0),
+                                ABS(line.qty) / NULLIF(SUM(ABS(line.qty)) OVER product_lines, 0)) AS share
                   FROM pos_order_line line
+                  JOIN pos_order orders ON orders.id = line.order_id
+                 WHERE orders.state IN ('paid', 'done', 'invoiced')
                  WINDOW product_lines AS (PARTITION BY line.order_id, line.product_id)
             ), pos_tint_amounts AS (
                 SELECT COALESCE(line.combo_parent_id, line.id) AS line_id,
                        SUM(line.price_subtotal) AS subtotal,
                        CASE WHEN BOOL_AND(line.is_total_cost_computed) THEN SUM(line.total_cost) END AS cost,
-                       SUM(invoice.amount * COALESCE(
-                           ABS(line.price_subtotal) / NULLIF(line.product_subtotal, 0),
-                           ABS(line.qty) / NULLIF(line.product_quantity, 0))) AS invoiced_amount,
-                       SUM(invoice.total * COALESCE(
-                           ABS(line.price_subtotal) / NULLIF(line.product_subtotal, 0),
-                           ABS(line.qty) / NULLIF(line.product_quantity, 0))) AS invoiced_total
+                       SUM(invoice.amount * line.share) AS invoiced_amount,
+                       SUM(invoice.total * line.share) AS invoiced_total,
+                       COUNT(*) FILTER (WHERE line.combo_parent_id IS NOT NULL) AS component_count
                   FROM pos_product_lines line
              LEFT JOIN pos_invoice_amounts invoice
                     ON invoice.order_id = line.order_id AND invoice.product_id = line.product_id
@@ -174,8 +168,8 @@ class TintSalesReport(models.Model):
             ), sale_tints AS (
                 SELECT line.id, line.order_id, orders.company_id, orders.date_order, orders.name,
                        line.product_id, line.product_uom_qty, orders.state, orders.currency_id,
-                       line.price_unit, line.price_subtotal,
-                       (to_jsonb(line)->>'purchase_price')::numeric AS unit_cost,
+                       orders.partner_id, orders.user_id, orders.pos_quotation_uuid,
+                       line.price_unit, line.price_subtotal, line.purchase_price AS unit_cost,
                        NULLIF(line.tint_snapshot, 'false'::jsonb) AS recipe
                   FROM sale_order_line line
                   JOIN sale_order orders ON orders.id = line.order_id
@@ -189,13 +183,12 @@ class TintSalesReport(models.Model):
             ), sale_quantities AS (
                 SELECT tint.*, CASE WHEN tint.state = 'sale' THEN LEAST(tint.product_uom_qty,
                     GREATEST(COALESCE(sale.quantity, 0), COALESCE(pos.quantity, 0))) ELSE 0 END AS invoiced_qty,
-                       CASE WHEN COALESCE(sale.quantity, 0) >= COALESCE(pos.quantity, 0)
-                            THEN sale.amount ELSE pos.amount END AS invoiced_amount,
-                       CASE WHEN COALESCE(sale.quantity, 0) >= COALESCE(pos.quantity, 0)
-                            THEN sale.total ELSE pos.total END AS invoiced_total
+                       CASE WHEN pick.use_sale THEN sale.amount ELSE pos.amount END AS invoiced_amount,
+                       CASE WHEN pick.use_sale THEN sale.total ELSE pos.total END AS invoiced_total
                   FROM tint_bases tint
              LEFT JOIN posted_sale_qty sale ON sale.order_line_id = tint.id
              LEFT JOIN posted_pos_sale_qty pos ON pos.sale_order_line_id = tint.id
+             CROSS JOIN LATERAL (SELECT COALESCE(sale.quantity, 0) >= COALESCE(pos.quantity, 0) AS use_sale) pick
                  WHERE tint.state IN ('draft', 'sent', 'sale') AND tint.product_uom_qty > 0
             )
             SELECT tint.id * 4 + CASE WHEN bucket.invoiced THEN 2 ELSE 0 END AS id,
@@ -205,19 +198,20 @@ class TintSalesReport(models.Model):
                    bucket.quantity, bucket.invoiced,
                    CASE WHEN tint.state IN ('draft', 'sent') THEN 'quotation'
                         WHEN bucket.invoiced THEN 'invoiced' ELSE 'pending' END AS status,
-                   tint.state IN ('draft', 'sent') AND (orders.pos_quotation_uuid IS NOT NULL OR EXISTS (
-                       SELECT 1 FROM pos_order ticket WHERE ticket.generated_quotation_id = tint.order_id
-                   )) AS pos_quotation,
+                   tint.state IN ('draft', 'sent') AND (tint.pos_quotation_uuid IS NOT NULL
+                       OR ticket.generated_quotation_id IS NOT NULL) AS pos_quotation,
                    tint.currency_id, revenue.amount AS sale_price,
                    CASE WHEN bucket.invoiced THEN tint.invoiced_total END AS invoiced_amount,
                    revenue.amount - tint.unit_cost * bucket.quantity AS margin,
                    tint.unit_cost IS NOT NULL AND revenue.amount IS NOT NULL AS has_margin,
                    tint.order_id AS sale_order_id, NULL::integer AS pos_order_id,
                    COALESCE(formula.color_id, catalog_color.id) AS color_id,
-                   orders.partner_id, orders.user_id AS salesperson_id,
+                   tint.partner_id, tint.user_id AS salesperson_id,
                    COALESCE(template.tint_category_id, formula.tint_category_id) AS tint_category_id
               FROM sale_quantities tint
-              JOIN sale_order orders ON orders.id = tint.order_id
+         LEFT JOIN (SELECT DISTINCT generated_quotation_id FROM pos_order
+                     WHERE generated_quotation_id IS NOT NULL) ticket
+                ON ticket.generated_quotation_id = tint.order_id
          LEFT JOIN tint_color_formula formula ON formula.id::text = tint.recipe->>'formula_id'
          LEFT JOIN tint_color catalog_color ON catalog_color.code = NULLIF(tint.recipe->>'color_code', '')
               JOIN product_product product ON product.id = tint.product_id
@@ -235,14 +229,13 @@ class TintSalesReport(models.Model):
                             THEN NULLIF(line.tint_color_code, '') END,
                        NULLIF(regexp_replace(line.customer_note, '^Color:[[:space:]]*', ''), '')
                    ), ''), 'Sin identificar'),
-                   template.tint_base_type_id, line.qty, invoiced.order_id IS NOT NULL,
-                   CASE WHEN invoiced.order_id IS NOT NULL THEN 'invoiced' ELSE 'pending' END,
+                   template.tint_base_type_id, line.qty, revenue.invoiced,
+                   CASE WHEN revenue.invoiced THEN 'invoiced' ELSE 'pending' END,
                    FALSE, COALESCE(journal.currency_id, company.currency_id),
-                   CASE WHEN invoiced.order_id IS NOT NULL THEN amounts.invoiced_amount ELSE amounts.subtotal END,
-                   CASE WHEN invoiced.order_id IS NOT NULL THEN amounts.invoiced_total END,
-                   (CASE WHEN invoiced.order_id IS NOT NULL THEN amounts.invoiced_amount
-                         ELSE amounts.subtotal END) - amounts.cost,
-                   amounts.cost IS NOT NULL AND (invoiced.order_id IS NULL OR amounts.invoiced_amount IS NOT NULL),
+                   revenue.amount,
+                   CASE WHEN revenue.invoiced THEN amounts.invoiced_total END,
+                   revenue.amount - amounts.cost,
+                   amounts.cost IS NOT NULL AND (NOT revenue.invoiced OR amounts.invoiced_amount IS NOT NULL),
                    NULL::integer, orders.id, COALESCE(linked_formula.color_id, catalog_color.id),
                    orders.partner_id, orders.user_id,
                    COALESCE(template.tint_category_id, linked_formula.tint_category_id)
@@ -259,13 +252,13 @@ class TintSalesReport(models.Model):
          LEFT JOIN tint_color catalog_color ON catalog_color.code = COALESCE(
                    NULLIF(line.tint_color_code, ''), NULLIF(linked.recipe->>'color_code', ''))
          LEFT JOIN invoiced_pos invoiced ON invoiced.order_id = orders.id
+             CROSS JOIN LATERAL (SELECT invoiced.order_id IS NOT NULL AS invoiced,
+                    CASE WHEN invoiced.order_id IS NOT NULL THEN amounts.invoiced_amount
+                         ELSE amounts.subtotal END AS amount) revenue
              WHERE orders.state IN ('paid', 'done', 'invoiced')
                AND line.combo_parent_id IS NULL AND line.qty <> 0
                AND (linked.id IS NOT NULL OR NULLIF(line.tint_color_code, '') IS NOT NULL
-                    OR (template.tint_role = 'base' AND EXISTS (
-                        SELECT 1 FROM pos_order_line component
-                         WHERE component.combo_parent_id = line.id
-                    )))
+                    OR (template.tint_role = 'base' AND amounts.component_count > 0))
                AND (line.qty < 0 OR linked.state IS DISTINCT FROM 'sale')
         """)
 

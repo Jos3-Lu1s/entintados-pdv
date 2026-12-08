@@ -3,8 +3,6 @@
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError, ValidationError
 
-from ..utils.points import format_points
-
 
 class TintBaseType(models.Model):
 
@@ -135,21 +133,13 @@ class TintBaseType(models.Model):
             return 0
         return capacity.max_points
 
-    def capacity_display_for(self, size, raise_if_missing=True):
-        """Capacidad en notación mixta, p. ej. ``9Y 24``."""
-        return format_points(self.capacity_for(size, raise_if_missing=raise_if_missing))
-
     # --- Carga al POS ---------------------------------------------------
 
     @api.model
     def _load_pos_data_fields(self, config):
         return [
-            'id', 'name', 'code', 'fill_percentage', 'points_per_liter',
+            'id', 'name', 'code',
             'requires_extraction', 'extraction_percentage', 'operator_note',
             # El panel ordena los tipos de base por secuencia.
             'sequence',
         ]
-
-    @api.model
-    def _load_pos_data_domain(self, data, config):
-        return [('active', '=', True)]

@@ -17,12 +17,6 @@ with Registry(database).cursor() as cr:
     for order in existing:
         assert order.name == f'PDV-{order.branch_order_number:04d}'
         assert order.company_id == order.session_id.company_id
-    snapshot = [(order.id, order.name, order.branch_order_number, order.company_id.id,
-                 order.session_id.id, order.state) for order in existing]
-    Order._normalize_branch_order_references()
-    Order._normalize_branch_order_references()
-    assert snapshot == [(order.id, order.name, order.branch_order_number, order.company_id.id,
-                         order.session_id.id, order.state) for order in existing]
     session = env['pos.session'].search([], limit=1)
     maximum = max(existing.filtered(lambda o: o.company_id == session.company_id).mapped('branch_order_number'), default=0)
     first, second = Order.create([

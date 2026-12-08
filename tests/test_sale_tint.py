@@ -448,19 +448,6 @@ class TestSaleTint(TransactionCase):
         self.assertFalse(order.order_line.filtered(lambda line: line.product_id == self.colorant))
         self.assertEqual(self.colorant.with_context(location=location.id).qty_available, 76)
 
-    def test_delivery_upgrade_reuses_existing_moves(self):
-        order, location = self._prepare_delivery()
-        picking = order.picking_ids
-        moves = picking.move_ids
-        self.env['stock.move']._setup_tint_delivery_components()
-        self.env['stock.move']._setup_tint_delivery_components()
-        self.assertEqual(picking.move_ids, moves)
-        component = picking._tint_consumption_moves()
-        component.picking_id = False
-        self.env['stock.move']._setup_tint_delivery_components()
-        self.assertEqual(component.picking_id, picking)
-        self.assertEqual(self._qty(self.colorant, location), 76)
-
     def test_delivered_tint_invoice_and_material_consumption_are_consistent(self):
         self.base.invoice_policy = 'delivery'
         order, location = self._prepare_delivery()

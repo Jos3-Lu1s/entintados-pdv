@@ -237,12 +237,6 @@ class AccountMove(models.Model):
             'context': {'create': False},
         }
 
-    # Older inherited views are validated before the updated advance view loads.
-    supplier_prepayment_available = fields.Boolean(compute='_compute_legacy_supplier_prepayment_available')
-
-    def _compute_legacy_supplier_prepayment_available(self):
-        self.supplier_prepayment_available = False
-
     def action_apply_supplier_prepayment(self):
         self.ensure_one()
         self.check_access('read')

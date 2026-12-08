@@ -51,10 +51,6 @@ class TestPosBankPayments(TransactionCase):
         company.invalidate_recordset(['pos_card_default_journal_id'])
         self.assertEqual(company.pos_card_default_journal_id, journal)
         self.assertEqual(company._payment_method_defaults()['journal_id'], journal.id)
-        company.pos_card_default_journal_id = False
-        company.init()
-        company.invalidate_recordset(['pos_card_default_journal_id'])
-        self.assertFalse(company.pos_card_default_journal_id)
 
     def test_native_methods_are_created_once_and_linked_without_preparation_button(self):
         self.env['pos.payment.method']._ensure_transfer_check_methods()

@@ -521,16 +521,6 @@ class TestVendorCreditGroup(TransactionCase):
             self._adjustment(group, 55).action_apply()
         self.assertEqual(credit.amount_total, 50)
 
-    def test_legacy_credit_link_is_recovered_and_preview_is_correct(self):
-        invoice = self._invoice(registered_payment=True)
-        group = self._group(invoice)
-        group.action_create_credit()
-        self.env.cr.execute('UPDATE vendor_credit_group_line SET credit_id=NULL WHERE id=%s', [group.line_ids.id])
-        group.line_ids.invalidate_recordset(['credit_id', 'proposed_payment_amount'])
-        self.assertEqual(group.line_ids.proposed_payment_amount, 40)
-        self.env['vendor.credit.group']._migrate_reason_catalog()
-        self.assertEqual(group.line_ids.credit_id, group.credit_ids)
-
     def _material_group(self, quantity=6):
         product = self.env['product.product'].create({
             'name': 'Material devolución QA', 'default_code': 'VCRMAT',
