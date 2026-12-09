@@ -52,11 +52,11 @@
                     </field>
                 </div>
                 <p class="text-muted small">Disponible = existencia física menos lo reservado, en la unidad del producto.</p>
-                <p class="text-muted small" invisible="not sale_order_id">Se muestran los almacenes accesibles de las compañías activas del mismo grupo.</p>
-                <p class="text-muted small" invisible="not sale_order_id">El filtro solo cambia la consulta. Al enviar, se incluyen los faltantes de toda la cotización.</p>
+                <p class="text-muted small" invisible="not sale_order_id">Se muestran los almacenes de todas las compañías a las que tienes acceso.</p>
+                <p class="text-muted small" invisible="not sale_order_id">El filtro solo cambia la consulta. Al enviar, se incluyen los faltantes de toda la orden.</p>
                 <p class="text-muted small" invisible="not has_tint">Se desglosan la base y los colorantes de las recetas guardadas en la orden para el producto seleccionado. Las cantidades necesarias corresponden a lo pendiente de entregar. Los faltantes se muestran en rojo; las unidades de distintos componentes no se suman.</p>
                 <footer>
-                    <button name="action_request_supply" type="object" string="Enviar faltantes de la cotización"
+                    <button name="action_request_supply" type="object" string="Enviar faltantes"
                             class="btn-primary" invisible="not sale_order_id"
                             groups="sales_team.group_sale_salesman,stock.group_stock_user"/>
                     <button name="action_refresh" type="object" string="Actualizar" class="btn-secondary"/>
@@ -82,6 +82,10 @@
         <field name="inherit_id" ref="sale.view_order_form"/>
         <field name="arch" type="xml">
             <xpath expr="//header" position="inside">
+                <field name="delivery_waiting_stock" invisible="1"/>
+                <button name="action_release_waiting_delivery" type="object" string="Generar entrega"
+                        invisible="state != 'sale' or not delivery_waiting_stock"
+                        groups="sales_team.group_sale_salesman"/>
                 <button name="action_check_branch_stock" type="object" string="Disponibilidad"
                         groups="sales_team.group_sale_salesman,stock.group_stock_user"/>
             </xpath>

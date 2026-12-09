@@ -192,13 +192,11 @@ class TestOselOperationControls(TransactionCase):
         self.assertFalse(request.picking_id)
 
 
-    def test_department_authorization_and_edit_invalidation(self):
+    def test_stock_control_department_and_protected_history(self):
         request = self._request()
         request.action_send_request()
         request.action_start_transfer()
         picking = request.picking_id
-        with self.assertRaises(UserError):
-            picking._check_operation_authorizations()
         with self.assertRaises(UserError):
             self.company.with_user(self.worker)._check_stock_control_department()
         self.env['hr.employee'].create({
@@ -206,11 +204,6 @@ class TestOselOperationControls(TransactionCase):
             'department_id': self.company.stock_control_department_id.id,
         })
         self.company.with_user(self.worker)._check_stock_control_department()
-        picking.action_approve_internal_transfer()
-        picking._check_operation_authorizations()
-        picking.move_ids.product_uom_qty = 6
-        with self.assertRaises(UserError):
-            picking._check_operation_authorizations()
         with self.assertRaises(UserError):
             picking.write({'transfer_approved_by': self.worker.id})
 
@@ -221,7 +214,9 @@ class TestOselOperationControls(TransactionCase):
         request.action_start_transfer()
         picking = request.picking_id
         picking.action_assign()
-        picking.action_approve_internal_transfer()
+        self.assertFalse(picking.transfer_approved_by)
+        self.assertFalse(picking.collected_by)
+        self.assertFalse(picking.evidence_attachment_ids)
         picking.move_ids.quantity = 2
         picking.move_ids.picked = True
         picking.with_context(cancel_backorder=True)._action_done()
@@ -231,6 +226,19 @@ class TestOselOperationControls(TransactionCase):
         request.closure_reason = 'Se cierra el faltante con autorización'
         request.action_close_remainder()
         self.assertEqual(request.state, 'done')
+
+    def test_transfer_button_with_only_destination_company_selected(self):
+        request = self._request()
+        request.action_send_request()
+        picking = request.picking_id
+        self.worker.write({'company_ids': [Command.set((self.company | self.destination_company).ids)]})
+        scoped = request.with_user(self.worker).with_context(allowed_company_ids=self.destination_company.ids)
+
+        self.assertFalse(scoped.picking_ids)
+        self.assertEqual(scoped.picking_count, 1)
+        action = scoped.action_view_transfers()
+        self.assertEqual(action['domain'], [('id', 'in', picking.ids)])
+        self.assertIn(self.company.id, action['context']['allowed_company_ids'])
         self.assertEqual(request.line_ids.quantity_pending, 3)
 
     def test_manual_purchase_uses_only_shortage_and_preserves_origin(self):

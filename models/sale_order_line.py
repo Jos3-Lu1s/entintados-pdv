@@ -261,23 +261,6 @@ class SaleOrderLine(models.Model):
                     line.product_id.display_name,
                 ))
 
-    @api.constrains('product_id', 'order_id', 'product_uom_qty', 'state', 'tint_snapshot')
-    def _check_base_distributor(self):
-        for line in self:
-            if (
-                line.state != 'cancel'
-                and not line.display_type
-                and line.product_uom_qty > 0
-                and line.product_id.tint_role == 'base'
-                and not line.tint_snapshot
-                and not line.order_id.partner_id.is_distributor
-            ):
-                raise ValidationError(_(
-                    'La base sin entintar «%(product)s» solo se vende a distribuidores. '
-                    'Retira la base del pedido o selecciona un cliente marcado como Distribuidor.',
-                    product=line.product_id.display_name,
-                ))
-
     @api.constrains('product_id', 'product_uom_id')
     def _check_combo_package_uom(self):
         # El núcleo solo copia la cantidad del paquete a sus productos, no la UdM.

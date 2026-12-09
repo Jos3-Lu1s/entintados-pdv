@@ -61,6 +61,7 @@
                             groups="stock.group_stock_user" class="oe_highlight" invisible="not has_draft_transfers"/>
                     <field name="has_draft_transfers" invisible="1"/>
                     <field name="has_line_routes" invisible="1"/>
+                    <field name="has_purchase_lines" invisible="1"/>
                     <field name="line_routes_complete" invisible="1"/>
                     <field name="can_generate_line_transfers" invisible="1"/>
                     <field name="has_pending_line_purchase" invisible="1"/>
@@ -180,11 +181,13 @@
                                     <field name="eligible_transfer_warehouse_ids" column_invisible="True"/>
                                     <field name="route_warehouse_id" string="Ruta" widget="branch_warehouse_route"
                                            readonly="route_purchase_id" placeholder="Selecciona un almacén"
+                                           context="{'allowed_company_ids': parent.route_company_ids}"
                                            domain="[('company_id', 'in', parent.route_company_ids), ('id', '!=', parent.warehouse_id)] + ([('branch_supply_center', '=', True)] if route_method == 'purchase' else [('id', 'in', eligible_transfer_warehouse_ids)] if route_method == 'transfer' else [])"
                                            options="{'no_create': True, 'no_open': True}"/>
                                     <field name="route_name" column_invisible="True"/>
                                     <field name="route_purchase_id" column_invisible="True"/>
-                                    <field name="route_vendor_id" optional="show" column_invisible="not parent.has_line_routes"
+                                    <field name="route_vendor_id" optional="show" column_invisible="not parent.has_purchase_lines"
+                                           invisible="route_method != 'purchase'"
                                            groups="purchase.group_purchase_user"/>
                                     <field name="quantity_progress" optional="hide"/>
                                     <field name="quantity_done" string="Recibido" column_invisible="parent.state == 'draft'"/>

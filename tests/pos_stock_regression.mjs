@@ -34,29 +34,44 @@ class OrderPaymentValidation {
     async isOrderValid() { return true; }
 }
 class AlertDialog {}
+class BranchStockDialog {}
 const source = fs.readFileSync(new URL('static/src/app/overrides/pos_stock.js', root), 'utf8')
     .replace(/^import .*;\r?\n/gm, '');
 new Function('patch', '_t', 'PosStore', 'PaymentScreen', 'AlertDialog', 'stockError',
-    'requiresPosStock', 'OrderPaymentValidation', source)(patch, (message) => message,
-    PosStore, PaymentScreen, AlertDialog, stockError, requiresPosStock, OrderPaymentValidation);
+    'requiresPosStock', 'OrderPaymentValidation', 'BranchStockDialog', source)(patch, (message) => message,
+    PosStore, PaymentScreen, AlertDialog, stockError, requiresPosStock, OrderPaymentValidation, BranchStockDialog);
 
 const warnings = [];
 const store = new PosStore();
 store.notification = { add: (message) => warnings.push(message) };
-store.dialog = { add: (_component, props) => warnings.push(props.body) };
+let onAvailability;
+store.dialog = { add: (component, props, options) => {
+    if (component === BranchStockDialog) {
+        onAvailability(props, options);
+    } else {
+        warnings.push(props.body);
+    }
+} };
+store.config = { id: 1 };
 store.refreshProductStock = async () => {};
-const ticket = { lines: [] };
+const ticket = { lines: [], uiState: {} };
 store.order = ticket;
 const screen = Object.assign(new PaymentScreen(), { pos: store, currentOrder: ticket });
 const validation = Object.assign(new OrderPaymentValidation(), { pos: store, order: ticket });
 await store.addLineToOrder({ product_id: product }, ticket);
 await store.addLineToOrder({ product_id: product }, ticket);
 assert.equal(ticket.lines.length, 2, 'Se pueden agregar productos sin stock');
+onAvailability = (props, options) => {
+    assert.equal(props.entries[0].quantity, 2);
+    options.onClose();
+};
 assert.equal(await store.pay(), false);
 assert.equal(await screen.addNewPaymentLine(), false);
 assert.equal(await screen.sendPaymentRequest(), false);
 assert.equal(await validation.isOrderValid(), false);
-assert.match(warnings.at(-1), /solicitadas en el ticket: 2/);
+onAvailability = (props) => props.deferDelivery();
+assert.equal(await store.pay(), 'payment screen');
+assert.equal(await validation.isOrderValid(), true);
 product.pos_stock_qty = 2;
 assert.equal(await store.pay(), 'payment screen');
 assert.equal(await screen.addNewPaymentLine(), 'payment line');

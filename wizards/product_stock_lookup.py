@@ -21,7 +21,6 @@ class ProductStockLookup(models.TransientModel):
     requested_qty = fields.Float(string='Cantidad pendiente de la orden', digits='Product Unit', compute='_compute_order_products')
     order_warehouse_id = fields.Many2one(related='sale_order_id.warehouse_id', string='Almacén de la orden')
     warehouse_id = fields.Many2one('stock.warehouse', string='Almacén', check_company=True)
-    supply_company_ids = fields.Many2many('res.company', compute='_compute_supply_companies')
     has_tint = fields.Boolean(compute='_compute_stock', compute_sudo=False, store=True)
     line_ids = fields.One2many(
         'product.stock.lookup.line', 'wizard_id', compute='_compute_stock', compute_sudo=False, store=True,
@@ -195,9 +194,14 @@ class ProductStockLookup(models.TransientModel):
                 continue
             wizard._check_scope()
             wizard.has_tint, components = wizard._lookup_components(page_product)
+            stock_env = wizard.env
             if wizard.sale_order_id:
-                warehouses = self.env['stock.warehouse'].search([
-                    ('company_id', 'in', wizard.supply_company_ids.ids),
+                companies = wizard.env.user.company_ids
+                stock_env = wizard.with_context(
+                    allowed_company_ids=(wizard.env.company | companies).ids,
+                ).env
+                warehouses = stock_env['stock.warehouse'].search([
+                    ('company_id', 'in', companies.ids),
                 ], order='name, id')
             else:
                 warehouses = wizard.warehouse_id or self.env['stock.warehouse'].search([
@@ -206,7 +210,7 @@ class ProductStockLookup(models.TransientModel):
             for warehouse in warehouses:
                 stock = wizard._warehouse_component_stock(
                     warehouse, [product.id for product in components],
-                    self.env['stock.quant'].with_company(warehouse.company_id))
+                    stock_env['stock.quant'].with_company(warehouse.company_id))
                 for product, component in components.items():
                     on_hand, reserved = stock.get(product.id, (0, 0))
                     available = on_hand - reserved
@@ -221,14 +225,6 @@ class ProductStockLookup(models.TransientModel):
                         wizard.total_available += available
             wizard.line_ids = [Command.clear(), *commands]
 
-    @api.depends('company_id')
-    @api.depends_context('uid', 'company', 'allowed_company_ids')
-    def _compute_supply_companies(self):
-        for wizard in self:
-            wizard.supply_company_ids = self.env.companies.filtered(
-                lambda company: wizard.company_id and company.root_id == wizard.company_id.root_id
-            )
-
     def action_request_supply(self):
         self.ensure_one()
         self.check_access('read')
@@ -242,8 +238,9 @@ class ProductStockLookup(models.TransientModel):
         self._check_scope()
         if order.company_id != self.company_id:
             raise UserError(_('La compañía de la consulta debe coincidir con la de la cotización.'))
-        if order.state not in ('draft', 'sent') or not order.warehouse_id:
-            raise UserError(_('Envía el faltante desde una cotización abierta con almacén asignado.'))
+        can_request = order.state in ('draft', 'sent') or (order.state == 'sale' and order.delivery_waiting_stock)
+        if not can_request or not order.warehouse_id:
+            raise UserError(_('Envía el faltante desde una cotización abierta o una orden pendiente de entrega con almacén asignado.'))
 
         # Ventas puede registrar el faltante validado sin acceso a la operación de Inventario.
         requests = self.env['branch.purchase.request'].sudo()
@@ -301,7 +298,7 @@ class ProductStockLookup(models.TransientModel):
                 'line_ids': lines,
             })
             order.message_post(body=_(
-                'Se enviaron los faltantes de la cotización a Resurtido entre sucursales en el folio %s.',
+                'Se enviaron los faltantes de la orden a Resurtido entre sucursales en el folio %s.',
                 request.name,
             ), subtype_xmlid='mail.mt_note')
         return self._notify_supply_request(request)

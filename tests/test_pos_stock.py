@@ -1,4 +1,3 @@
-from odoo.exceptions import UserError
 from odoo.tests.common import TransactionCase, tagged
 
 
@@ -31,22 +30,25 @@ class TestPosStock(TransactionCase):
         self.assertEqual(self.product.get_pos_stock(self.config.id)[self.product.id], 3)
 
     def test_exact_available_quantity(self):
-        self.order([3])._check_pos_stock()
+        self.assertFalse(self.order([3])._pos_stock_shortages())
+
+    def test_ticket_load_includes_lines_and_delivery_status(self):
+        names = self.env['pos.order']._load_pos_data_fields(self.config)
+        if names:
+            self.assertIn('lines', names)
+            self.assertIn('stock_delivery_status', names)
 
     def test_aggregate_lines_exceed_stock(self):
-        with self.assertRaises(UserError):
-            self.order([2, 2])._check_pos_stock()
+        self.assertEqual(self.order([2, 2])._pos_stock_shortages(), {self.product: 1})
 
     def test_refund_does_not_supply_stock(self):
-        self.order([-4])._check_pos_stock()
-        with self.assertRaises(UserError):
-            self.order([4, -1])._check_pos_stock()
+        self.assertFalse(self.order([-4])._pos_stock_shortages())
+        self.assertEqual(self.order([4, -1])._pos_stock_shortages(), {self.product: 1})
 
     def test_untracked_product(self):
         service = self.env['product.product'].create({'name': 'Servicio TPV', 'type': 'service'})
-        self.order([100], service)._check_pos_stock()
+        self.assertFalse(self.order([100], service)._pos_stock_shortages())
 
     def test_zero_stock(self):
         self.env['stock.quant']._update_available_quantity(self.product, self.location, -3)
-        with self.assertRaises(UserError):
-            self.order([1])._check_pos_stock()
+        self.assertEqual(self.order([1])._pos_stock_shortages(), {self.product: 1})

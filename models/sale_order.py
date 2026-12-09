@@ -12,6 +12,10 @@ CONFIRM_QUOTATION_ACTIVITY_XMLID = 'entintados_pdv.mail_activity_type_confirm_qu
 PROMOTION_NOTIFICATION_THRESHOLD = 5
 
 
+class SaleStockShortage(UserError):
+    pass
+
+
 class SaleOrderLine(models.Model):
     _inherit = 'sale.order.line'
 
@@ -822,14 +826,27 @@ class SaleOrder(models.Model):
             },
         }
 
-    @api.constrains('partner_id', 'state')
-    def _check_base_distributor(self):
-        self.order_line._check_base_distributor()
-
     def action_confirm(self):
-        self._check_base_distributor()
-        self._check_stock_availability()
-        return super().action_confirm()
+        result = True
+        for order in self:
+            try:
+                if order._has_pending_pos_delivery():
+                    raise SaleStockShortage(_('La entrega está pendiente en el Punto de Venta.'))
+                order._check_stock_availability()
+            except SaleStockShortage:
+                order.delivery_waiting_stock = True
+                result = super(SaleOrder, order.with_context(skip_procurement=True)).action_confirm()
+                if len(self) == 1 and order.state == 'sale' and not order._has_pending_pos_delivery():
+                    result = order.action_check_branch_stock()
+            else:
+                if order.delivery_waiting_stock:
+                    order.delivery_waiting_stock = False
+                result = super(SaleOrder, order).action_confirm()
+        return result
+
+    def _has_pending_pos_delivery(self):
+        return any(ticket.stock_delivery_status == 'waiting' and ticket.state != 'cancel'
+                   for ticket in self.sudo().order_line.pos_order_line_ids.order_id)
 
     def action_view_crm_opportunity(self):
         self.ensure_one()
@@ -858,7 +875,7 @@ class SaleOrder(models.Model):
                 if available <= 0 or product.uom_id.compare(quantity, available) > 0:
                     insufficient_lines.append(order._stock_shortage_details(product, quantity, available))
             if insufficient_lines:
-                raise UserError(_(
+                raise SaleStockShortage(_(
                     "No se puede confirmar la orden: no hay inventario suficiente "
                     "para los siguientes productos:\n\n%s"
                 ) % '\n'.join(insufficient_lines))
@@ -892,7 +909,6 @@ class SaleOrder(models.Model):
     def _create_invoices(self, grouped=False, final=False, date=None):
         if self.filtered('sale_cancellation_pending'):
             raise UserError(_('Este pedido está pendiente de cancelación. Si necesitas facturar, abre una nueva orden.'))
-        self._check_base_distributor()
         moves = super()._create_invoices(grouped=grouped, final=final, date=date)
         if not self.env.context.get('sale_auto_invoice_checkout'):
             moves.filtered(lambda move: move.state == 'draft' and not move._is_sale_credit_invoice()

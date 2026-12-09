@@ -88,26 +88,13 @@
                       invisible="picking_type_code != 'internal' and branch_direction != 'outbound' and not purchase_receipt">
                     <field name="purchase_receipt" invisible="1"/>
                     <field name="can_control_stock" invisible="1"/>
-                    <group invisible="picking_type_code != 'internal' and branch_direction != 'outbound'">
-                        <group string="Autorización de traslado">
-                            <field name="evidence_attachment_ids" widget="many2many_binary" readonly="state in ('done', 'cancel')"/>
-                            <button name="action_approve_internal_transfer" type="object" string="Autorizar traslado"
-                                    class="btn-primary" invisible="not can_control_stock or state in ('done', 'cancel')"/>
-                        </group>
-                        <group>
-                            <field name="transfer_approved_by"/>
-                            <field name="transfer_approved_at"/>
-                        </group>
+                    <group string="Evidencias del traslado"
+                           invisible="picking_type_code != 'internal' and branch_direction != 'outbound'">
+                        <field name="evidence_attachment_ids" widget="many2many_binary" readonly="state in ('done', 'cancel')"/>
                     </group>
                     <group string="Evidencias y comentarios" invisible="not purchase_receipt">
                         <field name="evidence_attachment_ids" widget="many2many_binary" readonly="state in ('done', 'cancel')"/>
                         <field name="physical_review_notes" readonly="state in ('done', 'cancel')"/>
-                    </group>
-                    <group string="Recolección" invisible="picking_type_code != 'internal' and branch_direction != 'outbound'">
-                        <field name="collected_by"/>
-                        <field name="collected_at"/>
-                        <button name="action_record_collection" type="object" string="Registrar recolección"
-                                invisible="state in ('done', 'cancel') or collected_at"/>
                     </group>
                 </page>
                 <page name="osel_stock_clarification" string="Aclaraciones">

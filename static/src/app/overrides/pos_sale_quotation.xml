@@ -83,6 +83,10 @@
                 <div class="col-6 col-sm-3 text-muted">Compañía</div>
                 <div class="col-6 col-sm-9" t-esc="props.company || '—'"/>
             </div>
+            <div t-if="props.requestSupply &amp;&amp; props.entries.length > 1" class="d-flex justify-content-end gap-2 mb-2">
+                <button class="btn btn-secondary" t-att-disabled="entryIndex &lt;= 0" t-on-click="previousEntry">Anterior</button>
+                <button class="btn btn-secondary" t-att-disabled="entryIndex >= props.entries.length - 1" t-on-click="nextEntry">Siguiente</button>
+            </div>
             <div class="table-responsive">
                 <table class="table table-sm align-middle mb-2">
                     <thead>
@@ -120,7 +124,13 @@
                 </table>
             </div>
             <p class="small text-muted mb-0">Disponible = existencia física menos lo reservado.</p>
+            <p t-if="state.folio" class="text-success mt-2 mb-0">Solicitud enviada: <t t-esc="state.folio"/></p>
+            <p t-if="state.error &amp;&amp; props.requestSupply &amp;&amp; state.rows.length" class="text-danger mt-2 mb-0" t-esc="state.error"/>
             <t t-set-slot="footer">
+                <button t-if="props.requestSupply" class="btn btn-secondary"
+                        t-att-disabled="state.sending || state.folio" t-on-click="sendSupplyRequest">Enviar faltantes</button>
+                <button t-if="props.deferDelivery" class="btn btn-primary" t-att-disabled="state.sending"
+                        t-on-click="deferDelivery">Continuar con entrega pendiente</button>
                 <button class="btn btn-secondary" t-att-disabled="!state.entry || state.pending"
                         t-on-click="() => this.load()">Actualizar</button>
                 <button class="btn btn-primary" t-on-click="props.close">Cerrar</button>

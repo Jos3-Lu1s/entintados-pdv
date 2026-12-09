@@ -1,6 +1,6 @@
 from collections import defaultdict
 
-from odoo import _, api, fields, models
+from odoo import _, api, Command, fields, models
 from odoo.exceptions import AccessError, UserError
 from odoo.tools.float_utils import float_compare
 
@@ -60,8 +60,7 @@ class ProductProduct(models.Model):
             required_by_product[product.id] = required
         if set(map(int, tint_points)) - required_by_product.keys():
             raise UserError(_('No se pudo consultar todos los colorantes de la fórmula.'))
-        companies = self.env.user.company_ids.filtered(
-            lambda company: company.root_id == config.company_id.root_id)
+        companies = self.env.user.company_ids
         warehouses = self.env['stock.warehouse'].sudo().search(
             [('company_id', 'in', companies.ids)], order='name, id')
         order_warehouse = config.picking_type_id.warehouse_id
@@ -71,6 +70,10 @@ class ProductProduct(models.Model):
             applicable = products.filtered(lambda product: not product.company_id
                                           or product.company_id in warehouse.company_id.parent_ids)
             stock = lookup._warehouse_component_stock(warehouse, applicable.ids, self.env['stock.quant'].sudo())
+            if warehouse == order_warehouse:
+                location = config.picking_type_id.default_location_src_id
+                stock = {product.id: (product.qty_available, product.qty_available - product.free_qty)
+                         for product in applicable.sudo().with_company(config.company_id).with_context(location=location.id)}
             for product in products:
                 required = required_by_product[product.id]
                 on_hand, reserved = stock.get(product.id, (0, 0))
@@ -110,29 +113,135 @@ class ProductTemplate(models.Model):
 class PosOrder(models.Model):
     _inherit = 'pos.order'
 
-    def _check_pos_stock(self):
-        for order in self:
-            quantities = defaultdict(float)
-            for line in order.lines.filtered(
-                    lambda l: l.qty > 0 and l.product_id.type == 'consu' and l.product_id.is_storable):
-                quantities[line.product_id] += line.product_uom_id._compute_quantity(
-                    line.qty, line.product_id.uom_id, round=False)
-            for product, quantity in quantities.items():
-                stock_product = product.with_company(order.company_id).with_context(
-                    location=order.config_id.picking_type_id.default_location_src_id.id)
-                if stock_product.free_qty <= 0 or float_compare(quantity, stock_product.free_qty,
-                                 precision_rounding=product.uom_id.rounding) > 0:
-                    raise UserError(_(
-                        'Existencias insuficientes para %(product)s. Disponibles: %(stock)s; solicitadas: %(qty)s.',
-                        product=product.display_name, stock=stock_product.free_qty, qty=quantity))
+    stock_delivery_status = fields.Selection(
+        [('waiting', 'Entrega pendiente por stock'), ('released', 'Entrega generada')],
+        readonly=True, copy=False,
+    )
+    stock_request_ids = fields.One2many(
+        'branch.purchase.request', 'pos_order_id', string='Solicitudes de resurtido',
+        groups='stock.group_stock_user,purchase.group_purchase_user',
+    )
+
+    @api.model
+    def _process_order(self, order, existing_order):
+        order = {key: value for key, value in order.items() if key != 'stock_delivery_status'}
+        return super()._process_order(order, existing_order)
+
+    def _pos_stock_shortages(self):
+        self.ensure_one()
+        quantities = defaultdict(float)
+        for line in self.lines.filtered(lambda l: l.qty > 0 and l.product_id.is_storable):
+            quantities[line.product_id] += line.product_uom_id._compute_quantity(
+                line.qty, line.product_id.uom_id, round=False)
+        products = self.env['product.product'].browse([product.id for product in quantities])
+        stock = products.sudo().with_company(self.company_id).with_context(
+            location=self.config_id.picking_type_id.default_location_src_id.id)
+        shortages = {}
+        for product, stock_product in zip(products, stock):
+            quantity = quantities[product]
+            available = max(stock_product.free_qty, 0)
+            if float_compare(quantity, available, precision_rounding=product.uom_id.rounding) > 0:
+                shortages[product] = quantity - available
+        return shortages
 
     def action_pos_order_paid(self):
         self.ensure_one()
-        if not self.picking_ids:
-            self._check_pos_stock()
+        if not self.picking_ids and not self.stock_delivery_status and self._pos_stock_shortages():
+            self.stock_delivery_status = 'waiting'
         return super().action_pos_order_paid()
 
-    def _process_saved_order(self, draft):
-        if not draft and not self.picking_ids:
-            self._check_pos_stock()
-        return super()._process_saved_order(draft)
+    def _force_create_picking_real_time(self):
+        return bool(self.stock_delivery_status) or super()._force_create_picking_real_time()
+
+    def _create_order_picking(self):
+        if self.stock_delivery_status == 'waiting':
+            return
+        return super()._create_order_picking()
+
+    def action_request_pos_stock(self):
+        self.ensure_one()
+        self.check_access('write')
+        self.env['res.company']._with_locked_records(self)
+        self.invalidate_recordset(['state', 'stock_delivery_status', 'lines'])
+        warehouse = self.config_id.picking_type_id.warehouse_id
+        waiting = self.state in ('paid', 'done', 'invoiced') and self.stock_delivery_status == 'waiting'
+        if not warehouse or (self.state != 'draft' and not waiting):
+            raise UserError(_('El ticket no tiene faltantes pendientes de tramitar.'))
+        shortages = self._pos_stock_shortages()
+        requests = self.env['branch.purchase.request'].sudo().with_company(self.company_id)
+        request = requests.search([
+            ('pos_order_id', '=', self.id), ('state', 'not in', ('done', 'cancel')),
+        ], limit=1)
+        if request and (request.picking_id or request.purchase_id or request.state != 'draft'):
+            return request.name
+        if not shortages:
+            raise UserError(_('El almacén ya tiene existencias suficientes para el ticket.'))
+        if request:
+            by_product = {line.product_id.id: line for line in request.line_ids}
+            commands = [Command.delete(line.id) for line in request.line_ids if line.product_id not in shortages]
+            for product, quantity in shortages.items():
+                line = by_product.get(product.id)
+                commands.append(Command.update(line.id, {'quantity': quantity}) if line else
+                                Command.create({'product_id': product.id, 'quantity': quantity}))
+            request.line_ids = commands
+        else:
+            request = requests.create({
+                'pos_order_id': self.id, 'warehouse_id': warehouse.id, 'company_id': self.company_id.id,
+                'user_id': self.env.uid,
+                'line_ids': [Command.create({'product_id': product.id, 'quantity': quantity})
+                             for product, quantity in shortages.items()],
+            })
+        return request.name
+
+    def action_release_pos_delivery(self):
+        self.ensure_one()
+        self.check_access('write')
+        with self.env.cr.savepoint():
+            self.env['res.company']._with_locked_records(self)
+            self.invalidate_recordset(['state', 'stock_delivery_status', 'lines', 'picking_ids'])
+            if self.state not in ('paid', 'done', 'invoiced') or self.stock_delivery_status != 'waiting':
+                raise UserError(_('El ticket no tiene una entrega pendiente por stock.'))
+            if self._pos_stock_shortages():
+                return False
+            self.stock_delivery_status = 'released'
+            self._create_order_picking()
+            if not self.picking_ids or (not self.shipping_date and any(
+                    picking.state != 'done' for picking in self.picking_ids if picking.state != 'cancel')):
+                raise UserError(_('No se pudo completar la entrega. Revisa la operación y los datos de inventario.'))
+            self._compute_total_cost_in_real_time()
+            return True
+
+    def action_open_pos_stock_requests(self):
+        self.ensure_one()
+        self.check_access('read')
+        return {
+            'type': 'ir.actions.act_window', 'name': _('Solicitudes de resurtido'),
+            'res_model': 'branch.purchase.request', 'view_mode': 'list,form',
+            'domain': [('pos_order_id', '=', self.id)],
+        }
+
+    def action_release_pos_delivery_from_form(self):
+        if not self.action_release_pos_delivery():
+            raise UserError(_('Aún falta stock en el almacén del Punto de Venta. Consulta los faltantes antes de generar la entrega.'))
+        return {'type': 'ir.actions.client', 'tag': 'soft_reload'}
+
+
+class SaleOrderLine(models.Model):
+    _inherit = 'sale.order.line'
+
+    @api.depends('pos_order_line_ids.order_id.stock_delivery_status')
+    def _compute_qty_delivered(self):
+        super()._compute_qty_delivered()
+
+    def _prepare_qty_delivered(self):
+        quantities = super()._prepare_qty_delivered()
+        for line in self.filtered(lambda item: item.product_id.type != 'service'):
+            waiting = line.sudo().pos_order_line_ids.filtered(
+                lambda pos_line: pos_line.order_id.stock_delivery_status == 'waiting'
+                and pos_line.order_id.state not in ('draft', 'cancel') and not pos_line.order_id.picking_ids
+            )
+            if waiting:
+                quantities[line] = quantities.get(line, 0) - sum(
+                    line._convert_qty(line, pos_line.qty, 'p2s') for pos_line in waiting
+                )
+        return quantities
