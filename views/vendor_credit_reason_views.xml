@@ -28,7 +28,7 @@
                 <div class="text-muted" colspan="2" invisible="not reference_account_code">La cuenta de cargo se toma del proveedor o acreedor de la factura. Si no existe la cuenta de abono del Excel, el campo queda vacío para configurarlo posteriormente.</div>
                 <div class="text-muted" colspan="2">Si dejas las cuentas vacías, se utilizan las cuentas de la factura. Los impuestos conservan sus cuentas fiscales. La cuenta por pagar debe coincidir con la factura para liquidarla.</div>
             </group>
-            <div class="alert alert-info" invisible="operation_type != 'return'">Solicita productos, cantidades y su recepción de origen. Al generar las notas se crea la devolución al proveedor; Almacén debe validarla para registrar la salida física.</div>
+            <div class="alert alert-info" role="status" invisible="operation_type != 'return'">Solicita productos, cantidades y su recepción de origen. Al generar las notas se crea la devolución al proveedor; Almacén debe validarla para registrar la salida física.</div>
             </sheet></form>
         </field>
     </record>

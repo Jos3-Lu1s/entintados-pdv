@@ -102,7 +102,7 @@
                     </list>
                 </field>
                 <group string="Material a devolver" invisible="not has_material_returns">
-                    <div class="alert alert-info" colspan="2">Selecciona el producto facturado, la cantidad y la recepción realizada. Las cantidades usan la unidad de la factura. El importe se distribuye entre estos productos y se crea una devolución para que Almacén valide la salida física.</div>
+                    <div class="alert alert-info" role="status" colspan="2">Selecciona el producto facturado, la cantidad y la recepción realizada. Las cantidades usan la unidad de la factura. El importe se distribuye entre estos productos y se crea una devolución para que Almacén valide la salida física.</div>
                     <field name="material_line_ids" nolabel="1" colspan="2" readonly="state != 'draft'" context="{'default_group_id': id}">
                         <list editable="bottom">
                             <field name="group_id" column_invisible="True"/>
