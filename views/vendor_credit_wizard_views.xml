@@ -62,7 +62,7 @@
                     las anteriores permanecerán canceladas.
                 </div>
                 <div class="alert alert-info d-flex gap-2" role="status" invisible="state != 'draft'">
-                    <i class="fa fa-info-circle mt-1" aria-hidden="true"/>
+                    <i class="fa fa-info-circle mt-1" title="Información" aria-hidden="true"/>
                     <div>
                         Se generará una nota por cada factura seleccionada, con contabilización y conciliación automáticas.
                         Los importes incluyen impuestos. Si existe un pago ajustable, se recalcula para liquidar la factura.
@@ -81,7 +81,7 @@
                     </div>
                     <button name="action_toggle_invoice_selection" type="object" class="btn btn-secondary"
                             invisible="state != 'draft' or not line_ids">
-                        <i class="fa fa-check-square-o me-1" aria-hidden="true"/>
+                        <i class="fa fa-check-square-o me-1" title="Selección de facturas" aria-hidden="true"/>
                         <field name="selection_toggle_label" readonly="1" nolabel="1" class="oe_inline"/>
                     </button>
                 </div>
