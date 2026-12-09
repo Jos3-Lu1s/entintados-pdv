@@ -29,7 +29,7 @@
                 <field name="company_id" groups="base.group_multi_company"/>
                 <field name="currency_id"/>
                 <field name="invoice_count"/>
-                <field name="payment_count"/>
+                <field name="payment_count" string="Pagos"/>
                 <field name="state" widget="badge" decoration-success="state == 'registered'" decoration-danger="state == 'cancel'"/>
                 <button name="action_print_payment_group" type="object" string="PDF" invisible="state != 'registered'"/>
                 <button name="action_export_payment_group" type="object" string="Excel" invisible="state != 'registered'"/>
@@ -65,7 +65,7 @@
                         </button>
                         <button name="action_view_payments" type="object" class="oe_stat_button"
                                 icon="fa-money" invisible="not payment_count">
-                            <field name="payment_count" widget="statinfo"/>
+                            <field name="payment_count" widget="statinfo" string="Pagos"/>
                         </button>
                     </div>
                     <div class="oe_title mb-4">

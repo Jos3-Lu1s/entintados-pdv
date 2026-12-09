@@ -197,7 +197,7 @@ class AccountMove(models.Model):
 
     supplier_prepayment_ids = fields.Many2many('account.payment', compute='_compute_supplier_prepayment_usage')
     supplier_prepayment_applied = fields.Monetary(
-        string='Anticipo aplicado', compute='_compute_supplier_prepayment_usage',
+        string='Anticipos de proveedor aplicados', compute='_compute_supplier_prepayment_usage',
     )
 
     @api.depends('move_type', 'line_ids.matched_debit_ids.debit_move_id',

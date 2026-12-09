@@ -17,10 +17,11 @@ class CrmMaterialAuditorAssignWizard(models.TransientModel):
 
     auditor_department_id = fields.Many2one(
         'hr.department',
+        string='Departamento de auditoría',
         compute='_compute_auditor_department_id',
     )
     auditor_department_ids = fields.Many2many(
-        'hr.department', compute='_compute_auditor_department_id')
+        'hr.department', string='Departamentos de auditoría', compute='_compute_auditor_department_id')
 
     employee_ids = fields.Many2many(
         'hr.employee',

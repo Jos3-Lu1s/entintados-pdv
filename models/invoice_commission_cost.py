@@ -26,7 +26,7 @@ class AccountMove(models.Model):
     osel_payment_date = fields.Date(string='Fecha último pago', compute='_compute_osel_commission')
     osel_cost = fields.Monetary(string='Costo', compute='_compute_osel_commission', currency_field='osel_commission_currency_id')
     osel_before_delay = fields.Monetary(string='Previo cobranza', compute='_compute_osel_commission', currency_field='osel_commission_currency_id')
-    osel_credit_days = fields.Integer(string='Días de crédito', compute='_compute_osel_commission')
+    osel_credit_days = fields.Integer(string='Días de crédito (número)', compute='_compute_osel_commission')
     osel_credit_days_label = fields.Char(string='Días de crédito', compute='_compute_osel_commission')
     osel_payment_days = fields.Integer(string='Días de cobro', compute='_compute_osel_commission')
     osel_collection_delay = fields.Integer(string='Demora cobranza', compute='_compute_osel_commission')

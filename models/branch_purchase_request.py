@@ -101,7 +101,7 @@ class BranchPurchaseRequest(models.Model):
                                        tracking=True)
     root_company_id = fields.Many2one(related='company_id.root_id')
     warehouse_id = fields.Many2one(
-        'stock.warehouse', string='Sucursal solicitante', required=True, tracking=True, check_company=True,
+        'stock.warehouse', string='Almacén solicitante', required=True, tracking=True, check_company=True,
     )
     partner_id = fields.Many2one('res.partner', string='Proveedor')
     user_id = fields.Many2one('res.users', string='Solicitante', default=lambda self: self.env.user, readonly=True, required=True)

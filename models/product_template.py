@@ -61,7 +61,7 @@ class ProductTemplate(models.Model):
     
     scheme_id = fields.Many2one(
         related='lines_product_id.scheme',
-        string='Esquema',
+        string='Esquema de la línea',
         store=True,
         readonly=True,
     )

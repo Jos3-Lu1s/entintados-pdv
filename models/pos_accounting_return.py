@@ -28,7 +28,7 @@ class PosAccountingReturn(models.Model):
     currency_id = fields.Many2one(related='order_id.currency_id')
     partner_id = fields.Many2one('res.partner', string='Cliente', required=True, check_company=True, tracking=True)
     date = fields.Date(string='Fecha', default=fields.Date.context_today, required=True, tracking=True)
-    reason = fields.Char(string='Motivo', required=True, tracking=True)
+    reason = fields.Char(string='Descripción del motivo', required=True, tracking=True)
     return_lot_names = fields.Text(
         string='Lotes o series devueltos', tracking=True,
         help='Opcional si el lote es único. En devoluciones parciales con varios lotes o series, '
