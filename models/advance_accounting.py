@@ -197,7 +197,7 @@ class AccountMove(models.Model):
 
     supplier_prepayment_ids = fields.Many2many('account.payment', compute='_compute_supplier_prepayment_usage')
     supplier_prepayment_applied = fields.Monetary(
-        string='Anticipo aplicado', compute='_compute_supplier_prepayment_usage',
+        string='Anticipos de proveedor aplicados', compute='_compute_supplier_prepayment_usage',
     )
 
     @api.depends('move_type', 'line_ids.matched_debit_ids.debit_move_id',
@@ -417,8 +417,13 @@ class AccountMove(models.Model):
             move.advance_final_ids = move._advance_application_lines().move_id if move.is_advance_invoice else move.advance_application_line_ids.move_id
             move.advance_link_count = len(move.advance_source_ids | move.advance_final_ids)
 
-    @api.depends('is_advance_invoice', 'move_type', 'advance_final_ids.state',
-                 'advance_final_ids.advance_target_id.state')
+    @api.depends('is_advance_invoice', 'move_type', 'advance_final_ids',
+                 'advance_application_line_ids.move_id.state',
+                 'advance_application_line_ids.move_id.advance_target_id.state',
+                 'invoice_line_ids.sale_line_ids.invoice_lines.move_id.state',
+                 'invoice_line_ids.sale_line_ids.invoice_lines.move_id.advance_target_id.state',
+                 'pos_order_ids.lines.sale_order_line_id.invoice_lines.move_id.state',
+                 'pos_order_ids.lines.sale_order_line_id.invoice_lines.move_id.advance_target_id.state')
     def _compute_advance_used_invoices(self):
         for move in self:
             invoices = self.browse()

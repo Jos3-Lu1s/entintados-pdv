@@ -407,12 +407,20 @@ class VendorCreditGroupLine(models.Model):
                                         ondelete='restrict', check_company=True, copy=True)
     effective_reason_id = fields.Many2one('vendor.credit.reason', string='Motivo',
         compute='_compute_effective_reason', inverse='_inverse_effective_reason', readonly=False)
-    operation_type = fields.Selection(related='effective_reason_id.operation_type')
+    operation_type = fields.Selection(
+        selection=lambda self: self.env['vendor.credit.reason']._fields['operation_type'].selection,
+        string='Tipo de afectación', compute='_compute_operation_type', compute_sudo=True,
+    )
 
     @api.depends('selected_reason_id', 'group_id.reason_id')
     def _compute_effective_reason(self):
         for line in self:
             line.effective_reason_id = line.selected_reason_id or line.group_id.reason_id
+
+    @api.depends('effective_reason_id', 'selected_reason_id.operation_type', 'group_id.reason_id.operation_type')
+    def _compute_operation_type(self):
+        for line in self:
+            line.operation_type = line.effective_reason_id.operation_type
 
     def _inverse_effective_reason(self):
         for line in self:

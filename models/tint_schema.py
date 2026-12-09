@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-from odoo import api, fields, models, _
+from odoo import api, fields, models
 from odoo.exceptions import UserError
 
 from ..utils.usage import count_usage, format_usage
@@ -47,11 +47,8 @@ class TintSchema(models.Model):
             schema.line_count = len(schema.line_ids)
             schema.product_count = len(schema.product_ids)
 
-    def unlink(self):
-        self._check_not_in_use()
-        return super().unlink()
-
-    def _check_not_in_use(self):
+    @api.ondelete(at_uninstall=False)
+    def _unlink_except_in_use(self):
         # Productos y fórmulas llegan al esquema por su línea: los cubre el conteo de líneas.
         usage = count_usage(self.env, self, [
             ('lines.product', 'scheme', self.env._("línea de producto"), self.env._("líneas de producto")),

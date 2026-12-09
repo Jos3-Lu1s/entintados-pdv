@@ -1,4 +1,5 @@
-import { describe, expect, test } from "@odoo/hoot";
+import { beforeEach, describe, expect, test } from "@odoo/hoot";
+import { allowTranslations } from "@web/../tests/web_test_helpers";
 import {
     admitsLinePromotion,
     availablePromotionRewards,
@@ -81,6 +82,9 @@ function order(lines, programs, values = {}) {
 }
 
 describe("entintados_pdv: promotion_rules", () => {
+    // Sin entorno las traducciones no se cargan y los textos de `_t` no se pueden leer.
+    beforeEach(allowTranslations);
+
     test("elegibilidad de la línea", () => {
         const regular = product(1);
         const colorant = product(2, { tint_role: "colorant" });

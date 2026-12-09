@@ -85,9 +85,9 @@
                         <button t-if="canGenerateOtherSizesForColor"
                                 class="btn btn-xs btn-outline-primary rounded-pill px-2 py-1 shadow-xs text-nowrap"
                                 title="Generar fórmulas para las demás presentaciones compatibles de este color"
-                                t-att-disabled="isGeneratingSizes"
+                                t-att-disabled="panelState.isGeneratingSizes"
                                 t-on-click="() => this.generateOtherSizesForColor()">
-                            <i t-if="isGeneratingSizes" class="fa fa-spinner fa-spin me-1" role="img"/>
+                            <i t-if="panelState.isGeneratingSizes" class="fa fa-spinner fa-spin me-1" role="img"/>
                             <i t-else="" class="fa fa-cubes me-1" role="img"/>
                             <span>Generar otras presentaciones</span>
                         </button>
@@ -108,11 +108,11 @@
                         <div class="d-flex flex-wrap gap-1 min-w-0">
                             <button t-foreach="level.options" t-as="opt" t-key="opt.record.id"
                                      class="btn btn-sm text-nowrap rounded-pill px-3 py-1 shadow-xs transition-all"
-                                    t-att-class="this.isOptionSelected(level.key, opt.record.id) ? 'btn-primary' : 'btn-outline-secondary bg-white'"
-                                    t-on-click="() => this.selectLevel(level.key, opt.record.id)">
+                                    t-att-class="level.selectedIds.includes(opt.record.id) ? 'btn-primary' : 'btn-outline-secondary bg-white'"
+                                    t-on-click="() => this.selectLevel(level.field, opt.record.id)">
                                 <t t-esc="opt.record.name"/>
                                 <span class="badge ms-1 rounded-pill"
-                                      t-att-class="this.isOptionSelected(level.key, opt.record.id) ? 'bg-white text-primary fw-bold' : 'bg-light text-dark border'"
+                                      t-att-class="level.selectedIds.includes(opt.record.id) ? 'bg-white text-primary fw-bold' : 'bg-light text-dark border'"
                                       t-esc="opt.count"/>
                             </button>
                         </div>
@@ -261,7 +261,7 @@
                         </div>
 
                         <!-- Estado guiado inicial sin filtros seleccionados -->
-                        <div t-elif="!hasActiveFilters and !sizes.length and !baseTypes.length"
+                        <div t-elif="!hasActiveFilters and !levels.length"
                              class="h-100 flex-grow-1 d-flex flex-column align-items-center justify-content-center o-tint-empty-state text-center p-4">
                             <i class="fa fa-filter fa-3x mb-3 text-secondary"/>
                             <h5>No hay productos base compatibles en esta caja</h5>

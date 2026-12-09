@@ -101,7 +101,7 @@ class BranchPurchaseRequest(models.Model):
                                        tracking=True)
     root_company_id = fields.Many2one(related='company_id.root_id')
     warehouse_id = fields.Many2one(
-        'stock.warehouse', string='Sucursal solicitante', required=True, tracking=True, check_company=True,
+        'stock.warehouse', string='Almacén solicitante', required=True, tracking=True, check_company=True,
     )
     partner_id = fields.Many2one('res.partner', string='Proveedor')
     user_id = fields.Many2one('res.users', string='Solicitante', default=lambda self: self.env.user, readonly=True, required=True)
@@ -125,7 +125,7 @@ class BranchPurchaseRequest(models.Model):
     can_generate_line_transfers = fields.Boolean(compute='_compute_line_route_actions')
     has_pending_line_purchase = fields.Boolean(compute='_compute_line_route_actions')
     route_company_ids = fields.Many2many('res.company', compute='_compute_line_routes')
-    has_draft_transfers = fields.Boolean(compute='_compute_visible_transfers')
+    has_draft_transfers = fields.Boolean(compute='_compute_transfer_documents')
     warehouse_availability = fields.Html(
         string='Disponibilidad por almacén', compute='_compute_warehouse_availability', compute_sudo=False,
     )
@@ -159,8 +159,8 @@ class BranchPurchaseRequest(models.Model):
         ('draft', 'Borrador'), ('sent', 'Enviado'), ('progress', 'En progreso'),
         ('done', 'Hecho'), ('cancel', 'Cancelado'),
     ], compute='_compute_transfer_progress', string='Estado', store=True, tracking=True)
-    picking_ids = fields.Many2many('stock.picking', compute='_compute_visible_transfers')
-    picking_count = fields.Integer(compute='_compute_visible_transfers', string='Transferencias')
+    picking_ids = fields.Many2many('stock.picking', compute='_compute_transfer_documents')
+    picking_count = fields.Integer(compute='_compute_transfer_documents', string='Transferencias')
 
     @api.depends('sale_order_id', 'sale_line_id', 'pos_order_id')
     def _compute_is_sale_shortage(self):
@@ -234,17 +234,16 @@ class BranchPurchaseRequest(models.Model):
             destination = request.warehouse_id
             request.route_name = f'{source.name} → {destination.name}' if source and destination and source != destination else False
 
-    def _get_linked_transfer_ids(self):
+    def _get_transfer_pickings(self):
         self.ensure_one()
-        request = self.sudo()
-        return (request.picking_id | request.line_ids.move_ids.picking_id).ids
+        return self.picking_id | self.line_ids.move_ids.picking_id
 
     @api.depends('picking_id', 'picking_id.state', 'line_ids.move_ids.picking_id',
                  'line_ids.move_ids.picking_id.state')
     @api.depends_context('uid', 'allowed_company_ids')
-    def _compute_visible_transfers(self):
+    def _compute_transfer_documents(self):
         for request in self:
-            domain = [('id', 'in', request._get_linked_transfer_ids())]
+            domain = [('id', 'in', request.sudo()._get_transfer_pickings().ids)]
             picking_model = request.env['stock.picking']
             if not picking_model.has_access('read'):
                 request.picking_ids = picking_model
@@ -261,7 +260,7 @@ class BranchPurchaseRequest(models.Model):
                  'line_ids.move_ids.picking_id.state', 'cancelled', 'line_ids.quantity_pending', 'remainder_closed')
     def _compute_transfer_progress(self):
         for request in self:
-            pickings = request.picking_id | request.line_ids.move_ids.picking_id
+            pickings = request._get_transfer_pickings()
             active = pickings.filtered(lambda picking: picking.state != 'cancel')
             if request.cancelled or (pickings and not active):
                 request.state = 'cancel'
@@ -763,13 +762,20 @@ class BranchPurchaseRequestLine(models.Model):
     quantity_progress = fields.Float(string='Cantidad en progreso', compute='_compute_quantities', digits='Product Unit')
     quantity_reserved = fields.Float(string='Cantidad reservada', compute='_compute_quantities', digits='Product Unit')
     quantity_done = fields.Float(string='Cantidad finalizada', compute='_compute_quantities', digits='Product Unit')
-    quantity_pending = fields.Float(string='Cantidad pendiente', compute='_compute_quantities',
+    quantity_pending = fields.Float(string='Cantidad pendiente', compute='_compute_quantity_pending',
                                     digits='Product Unit', store=True)
     source_physical_qty = fields.Float(string='Existencia física origen', compute='_compute_source_stock', digits='Product Unit')
     source_free_qty = fields.Float(string='Disponible origen', compute='_compute_source_stock', digits='Product Unit')
     source_reserved_qty = fields.Float(string='Reservado origen', compute='_compute_source_stock', digits='Product Unit')
     source_forecast_qty = fields.Float(string='Previsto origen', compute='_compute_source_stock', digits='Product Unit')
     state = fields.Selection(related='request_id.state', string='Estado')
+
+    def _get_done_quantity(self):
+        self.ensure_one()
+        return sum(
+            move.product_uom._compute_quantity(move.quantity, self.product_uom_id)
+            for move in self.move_ids if move.state == 'done' and move.picking_id.branch_direction != 'outbound'
+        )
 
     @api.depends('move_ids.state', 'move_ids.quantity', 'move_ids.product_uom_qty',
                  'move_ids.product_uom', 'product_uom_id', 'quantity', 'move_ids.picking_id.branch_direction')
@@ -779,15 +785,17 @@ class BranchPurchaseRequestLine(models.Model):
                 move.product_uom._compute_quantity(move.product_uom_qty, line.product_uom_id)
                 for move in line.move_ids if move.state not in ('done', 'cancel')
             )
-            line.quantity_done = sum(
-                move.product_uom._compute_quantity(move.quantity, line.product_uom_id)
-                for move in line.move_ids if move.state == 'done' and move.picking_id.branch_direction != 'outbound'
-            )
-            line.quantity_pending = max(line.quantity - line.quantity_done, 0)
+            line.quantity_done = line._get_done_quantity()
             line.quantity_reserved = sum(
                 move.product_uom._compute_quantity(move.quantity, line.product_uom_id)
                 for move in line.move_ids if move.state in ('assigned', 'partially_available')
             )
+
+    @api.depends('move_ids.state', 'move_ids.quantity', 'move_ids.product_uom',
+                 'product_uom_id', 'quantity', 'move_ids.picking_id.branch_direction')
+    def _compute_quantity_pending(self):
+        for line in self:
+            line.quantity_pending = max(line.quantity - line._get_done_quantity(), 0)
 
     @api.depends('route_method', 'route_warehouse_id.name', 'request_id.warehouse_id.name', 'request_id.route_name')
     def _compute_line_route_name(self):

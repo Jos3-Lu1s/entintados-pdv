@@ -17,7 +17,7 @@ class CustomerAccountAdjustment(models.Model):
                                  compute='_compute_journal', store=True, readonly=False, precompute=True,
                                  check_company=True, domain="[('type', '=', 'sale'), ('company_id', '=', company_id)]")
     date = fields.Date(string='Fecha', required=True, default=fields.Date.context_today)
-    reason = fields.Char(string='Motivo', required=True)
+    reason = fields.Char(string='Descripción del motivo', required=True)
     state = fields.Selection([('draft', 'Borrador'), ('generated', 'Notas generadas'), ('cancel', 'Cancelado')],
                              default='draft', required=True, readonly=True, copy=False)
     line_ids = fields.One2many('customer.account.adjustment.line', 'adjustment_id', string='Facturas pagadas', copy=False)

@@ -94,6 +94,7 @@ Catálogo de entintado
             "entintados_pdv/static/src/common/price_origin_display.scss",
             # Utilidades
             "entintados_pdv/static/src/app/utils/tint_points.js",
+            "entintados_pdv/static/src/app/utils/tint_catalog.js",
             "entintados_pdv/static/src/app/utils/pos_stock.js",
             "entintados_pdv/static/src/app/utils/pricing_rules.js",
             "entintados_pdv/static/src/app/utils/agreement_rules.js",
@@ -108,10 +109,6 @@ Catálogo de entintado
             "entintados_pdv/static/src/app/utils/invoice_options.js",
             "entintados_pdv/static/src/app/utils/quotation_print.js",
             "entintados_pdv/static/src/app/utils/sale_order_import.js",
-            # Pantalla de seleccion de color
-            "entintados_pdv/static/src/app/screens/tint_color_screen/tint_color_screen.js",
-            "entintados_pdv/static/src/app/screens/tint_color_screen/tint_color_screen.xml",
-            "entintados_pdv/static/src/app/screens/tint_color_screen/tint_color_screen.scss",
             # Product screen: panel de entintado y pestanas
             "entintados_pdv/static/src/app/screens/product_screen/tint_panel.js",
             "entintados_pdv/static/src/app/screens/product_screen/tint_panel.xml",

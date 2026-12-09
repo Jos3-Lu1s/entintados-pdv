@@ -5,35 +5,17 @@
         <field name="group_id" ref="point_of_sale.group_pos_manager"/>
         <field name="perm_read" eval="True"/>
     </record>
-    <record id="rule_tint_sales_report_pos" model="ir.rule">
-        <field name="name">Entintados vendidos (pos)</field>
-        <field name="model_id" ref="model_tint_sales_report"/>
-        <field name="groups" eval="[(4, ref('point_of_sale.group_pos_manager'))]"/>
-        <field name="active" eval="False"/>
-    </record>
     <record id="access_tint_sales_report_sale" model="ir.model.access">
         <field name="name">Entintados vendidos (sale)</field>
         <field name="model_id" ref="model_tint_sales_report"/>
         <field name="group_id" ref="sales_team.group_sale_manager"/>
         <field name="perm_read" eval="True"/>
     </record>
-    <record id="rule_tint_sales_report_sale" model="ir.rule">
-        <field name="name">Entintados vendidos (sale)</field>
-        <field name="model_id" ref="model_tint_sales_report"/>
-        <field name="groups" eval="[(4, ref('sales_team.group_sale_manager'))]"/>
-        <field name="active" eval="False"/>
-    </record>
     <record id="access_tint_sales_report_account" model="ir.model.access">
         <field name="name">Entintados vendidos (account)</field>
         <field name="model_id" ref="model_tint_sales_report"/>
         <field name="group_id" ref="account.group_account_readonly"/>
         <field name="perm_read" eval="True"/>
-    </record>
-    <record id="rule_tint_sales_report_account" model="ir.rule">
-        <field name="name">Entintados vendidos (account)</field>
-        <field name="model_id" ref="model_tint_sales_report"/>
-        <field name="groups" eval="[(4, ref('account.group_account_readonly'))]"/>
-        <field name="domain_force">[]</field>
     </record>
     <record id="rule_tint_sales_report_company" model="ir.rule">
         <field name="name">Entintados vendidos por compañía</field>
@@ -230,36 +212,6 @@
     <menuitem id="menu_tint_sales_report_account" name="Entintados vendidos"
               parent="account.menu_finance_reports" action="action_tint_sales_report_account"
               groups="account.group_account_readonly" sequence="75"/>
-    <record id="action_tint_sales_pending_pos" model="ir.actions.act_window">
-        <field name="name">Entintados pendientes de facturar</field>
-        <field name="res_model">tint.sales.report</field>
-        <field name="view_mode">list,pivot</field>
-        <field name="domain">[('status', '=', 'pending')]</field>
-    </record>
-    <menuitem id="menu_tint_sales_pending_pos" name="Entintados pendientes de facturar"
-              parent="point_of_sale.menu_point_rep" action="action_tint_sales_pending_pos"
-              groups="point_of_sale.group_pos_manager" sequence="76"/>
-    <record id="action_tint_sales_pending_sale" model="ir.actions.act_window">
-        <field name="name">Entintados pendientes de facturar</field>
-        <field name="res_model">tint.sales.report</field>
-        <field name="view_mode">list,pivot</field>
-        <field name="domain">[('status', '=', 'pending')]</field>
-    </record>
-    <menuitem id="menu_tint_sales_pending_sale" name="Entintados pendientes de facturar"
-              parent="sale.menu_sale_report" action="action_tint_sales_pending_sale"
-              groups="sales_team.group_sale_manager" sequence="76"/>
-    <record id="action_tint_sales_pending_account" model="ir.actions.act_window">
-        <field name="name">Entintados pendientes de facturar</field>
-        <field name="res_model">tint.sales.report</field>
-        <field name="view_mode">list,pivot</field>
-        <field name="domain">[('status', '=', 'pending')]</field>
-    </record>
-    <menuitem id="menu_tint_sales_pending_account" name="Entintados pendientes de facturar"
-              parent="account.menu_finance_reports" action="action_tint_sales_pending_account"
-              groups="account.group_account_readonly" sequence="76"/>
-    <record id="menu_tint_sales_pending_pos" model="ir.ui.menu"><field name="active" eval="False"/></record>
-    <record id="menu_tint_sales_pending_sale" model="ir.ui.menu"><field name="active" eval="False"/></record>
-    <record id="menu_tint_sales_pending_account" model="ir.ui.menu"><field name="active" eval="False"/></record>
     <record id="action_tint_sales_selected_excel" model="ir.actions.server">
         <field name="name">Exportar Excel</field>
         <field name="model_id" ref="model_tint_sales_report"/>

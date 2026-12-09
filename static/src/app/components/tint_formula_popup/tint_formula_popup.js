@@ -1,4 +1,4 @@
-import { Component, useState, onWillStart } from "@odoo/owl";
+import { Component, useState, onWillRender, onWillStart } from "@odoo/owl";
 import { Dialog } from "@web/core/dialog/dialog";
 import { _t } from "@web/core/l10n/translation";
 import { useService } from "@web/core/utils/hooks";
@@ -9,7 +9,15 @@ import {
     resolvePresentationRange,
     computeTintedPriceDetails,
     orderPricelist,
+    extractionLiters,
 } from "@entintados_pdv/app/utils/tint_order";
+import {
+    capacityPercent,
+    capacityPoints,
+    generateOtherSizes,
+    notifyGenerateError,
+    notifyGeneratedSizes,
+} from "@entintados_pdv/app/utils/tint_catalog";
 import { TintCreateColorPopup } from "@entintados_pdv/app/components/tint_create_color_popup/tint_create_color_popup";
 
 /**
@@ -50,10 +58,27 @@ export class TintFormulaPopup extends Component {
             isGeneratingSizes: false,
         });
 
+        // La base y la presentación son fijas mientras el diálogo está abierto.
+        this._capacityPoints = capacityPoints(this.pos, this.props.baseTypeId, this.props.sizeId);
+        // Valores que la plantilla consulta varias veces: se calculan una vez por render.
+        this._renderCache = {};
+        onWillRender(() => {
+            this._renderCache = {};
+        });
+
         // Carga bajo demanda de fórmulas para la base y presentación.
         onWillStart(async () => {
             await this.loadFormulasForLine();
         });
+    }
+
+    /** Calcula `compute()` una sola vez por render para el color seleccionado. */
+    _cached(key, compute) {
+        const cacheKey = `${key}:${this.state.colorId}`;
+        if (!(cacheKey in this._renderCache)) {
+            this._renderCache[cacheKey] = compute();
+        }
+        return this._renderCache[cacheKey];
     }
 
     async loadFormulasForLine() {
@@ -86,81 +111,21 @@ export class TintFormulaPopup extends Component {
         }
         this.state.isGeneratingSizes = true;
         try {
-            let genRes = null;
-            if (this.pos.orm && typeof this.pos.orm.call === "function") {
-                genRes = await this.pos.orm.call(
-                    "tint.color.formula",
-                    "generate_other_sizes_pos",
-                    [[this.selectedFormula.id], this.pos.config.id]
-                );
-            } else if (this.pos.data && typeof this.pos.data.call === "function") {
-                genRes = await this.pos.data.call(
-                    "tint.color.formula",
-                    "generate_other_sizes_pos",
-                    [[this.selectedFormula.id], this.pos.config.id]
-                );
-            }
-
-            if (genRes?.data && this.pos.data?.models?.connectNewData) {
-                this.pos.data.models.connectNewData(genRes.data);
-            } else {
-                if (genRes?.["tint.color.formula"]?.length && this.pos.models["tint.color.formula"]?.load) {
-                    this.pos.models["tint.color.formula"].load(genRes["tint.color.formula"]);
-                }
-                if (genRes?.["tint.color.formula.line"]?.length && this.pos.models["tint.color.formula.line"]?.load) {
-                    this.pos.models["tint.color.formula.line"].load(genRes["tint.color.formula.line"]);
-                }
-            }
-
-            const createdCount = genRes?.created_count || 0;
-            const createdNames = (genRes?.created_sizes || []).join(", ");
-            const omittedSizes = genRes?.omitted_sizes || [];
-
-            if (createdCount > 0 && omittedSizes.length > 0) {
-                this.notification.add(
-                    _t(
-                        "Se generaron las presentaciones (%s), pero se omitieron por exceder la capacidad del envase: %s.",
-                        createdNames || createdCount,
-                        omittedSizes.join(", ")
-                    ),
-                    { type: "warning" }
-                );
-            } else if (createdCount > 0) {
-                const msg = createdNames
-                    ? _t("¡Se generaron las presentaciones exitosamente: %s!", createdNames)
-                    : _t("¡Se generaron %s presentaciones adicionales exitosamente!", createdCount);
-                this.notification.add(msg, { type: "success" });
-            } else if (omittedSizes.length > 0) {
-                this.notification.add(
-                    _t(
-                        "No se pudo generar ninguna presentación porque exceden la capacidad máxima del envase: %s.",
-                        omittedSizes.join(", ")
-                    ),
-                    { type: "warning" }
-                );
-            } else {
-                this.notification.add(
-                    _t("No había presentaciones pendientes por generar para esta fórmula."),
-                    { type: "info" }
-                );
-            }
-        } catch (error) {
-            console.error("Error al generar otras presentaciones:", error);
-            const errorMsg = error?.data?.message || error?.message;
-            this.notification.add(
-                errorMsg || _t("No se pudieron generar las demás presentaciones."),
-                { type: "danger" }
+            const result = await generateOtherSizes(this.pos, [this.selectedFormula.id]);
+            notifyGeneratedSizes(
+                this.notification,
+                result,
+                _t("No había presentaciones pendientes por generar para esta fórmula.")
             );
+        } catch (error) {
+            notifyGenerateError(this.notification, error);
         } finally {
             this.state.isGeneratingSizes = false;
         }
     }
 
     formatCurrency(amount) {
-        if (this.env.utils?.formatCurrency) {
-            return this.env.utils.formatCurrency(amount);
-        }
-        return "$" + Number(amount || 0).toFixed(2);
+        return this.env.utils.formatCurrency(amount);
     }
 
     formatPoints(total) {
@@ -181,42 +146,33 @@ export class TintFormulaPopup extends Component {
 
     /** Capacidad máxima en puntos para la base y presentación seleccionadas. */
     get capacityPoints() {
-        const cap = this.pos.models["tint.base.capacity"]
-            .getAll()
-            .find(
-                (c) =>
-                    c.base_type_id?.id === this.props.baseTypeId &&
-                    c.size_id?.id === this.props.sizeId
-            );
-        return cap ? cap.max_points : 0;
+        return this._capacityPoints;
     }
 
     /** Fórmulas compatibles con la base y presentación actuales. */
     get formulasForLine() {
-        return this.pos.models["tint.color.formula"]
-            .getAll()
-            .filter(
-                (f) =>
-                    f.base_type_id?.id === this.props.baseTypeId &&
-                    f.size_id?.id === this.props.sizeId
-            );
+        return this._cached("formulasForLine", () =>
+            this.pos.models["tint.color.formula"]
+                .getAll()
+                .filter(
+                    (f) =>
+                        f.base_type_id?.id === this.props.baseTypeId &&
+                        f.size_id?.id === this.props.sizeId
+                )
+        );
     }
 
     /** Colores disponibles para la base y presentación actuales, filtrados por búsqueda. */
     get availableColors() {
         const term = this.state.search.trim().toLowerCase();
-        const formulaColors = this.formulasForLine.map((f) => f.color_id).filter((c) => c);
-        const colors = [...formulaColors];
-
-        // Incluye el color seleccionado si no está en la lista
-        if (this.state.colorId && this.pos.models["tint.color"]) {
-            const selected = this.pos.models["tint.color"].get(this.state.colorId);
-            if (selected && !colors.some((c) => c.id === selected.id)) {
-                colors.push(selected);
-            }
+        const unique = new Map(
+            this.formulasForLine.filter((f) => f.color_id).map((f) => [f.color_id.id, f.color_id])
+        );
+        // Incluye el color seleccionado aunque aún no tenga fórmula para la línea.
+        const selected = this.selectedColor;
+        if (selected) {
+            unique.set(selected.id, selected);
         }
-
-        const unique = new Map(colors.map((c) => [c.id, c]));
         let list = [...unique.values()];
         if (term) {
             list = list.filter(
@@ -252,7 +208,10 @@ export class TintFormulaPopup extends Component {
         if (!this.state.colorId) {
             return null;
         }
-        return this.formulasForLine.find((f) => f.color_id?.id === this.state.colorId) || null;
+        return this._cached(
+            "selectedFormula",
+            () => this.formulasForLine.find((f) => f.color_id?.id === this.state.colorId) || null
+        );
     }
 
     get selectedColor() {
@@ -263,24 +222,26 @@ export class TintFormulaPopup extends Component {
 
     /** Dosis de colorante de la fórmula seleccionada. */
     get doses() {
-        return this.selectedFormula
-            ? formulaDoses(this.pos, this.selectedFormula)
-            : [];
+        return this._cached("doses", () =>
+            this.selectedFormula ? formulaDoses(this.pos, this.selectedFormula) : []
+        );
     }
 
     get tintedPriceDetails() {
         if (!this.selectedFormula || !this.props.baseProduct) {
             return null;
         }
-        const order = this.pos.getOrder();
-        return computeTintedPriceDetails(
-            this.pos,
-            this.props.baseProduct,
-            this.selectedFormula,
-            order?.getPartner(),
-            undefined,
-            { pricelist: orderPricelist(order), containers: this.props.containers }
-        );
+        return this._cached("tintedPriceDetails", () => {
+            const order = this.pos.getOrder();
+            return computeTintedPriceDetails(
+                this.pos,
+                this.props.baseProduct,
+                this.selectedFormula,
+                order?.getPartner(),
+                this.doses,
+                { pricelist: orderPricelist(order), containers: this.props.containers }
+            );
+        });
     }
 
     get listPrice() {
@@ -369,15 +330,8 @@ export class TintFormulaPopup extends Component {
         return this.selectedFormula ? this.selectedFormula.total_points : 0;
     }
 
-    get remainingPoints() {
-        return this.capacityPoints - this.totalPoints;
-    }
-
     get capacityPercent() {
-        if (!this.capacityPoints || this.capacityPoints <= 0) {
-            return 0;
-        }
-        return (this.totalPoints / this.capacityPoints) * 100;
+        return capacityPercent(this.totalPoints, this.capacityPoints);
     }
 
     get isOverCapacity() {
@@ -385,15 +339,12 @@ export class TintFormulaPopup extends Component {
     }
 
     get requiresExtraction() {
-        return Boolean(this.baseType && this.baseType.requires_extraction);
+        return Boolean(this.baseType?.requires_extraction);
     }
 
     /** Litros a extraer según el porcentaje de la base y volumen del envase. */
     get extractionLiters() {
-        if (!this.requiresExtraction || !this.size) {
-            return 0;
-        }
-        return (this.size.volume_liters * (this.baseType.extraction_percentage || 0)) / 100;
+        return extractionLiters(this.baseType, this.size);
     }
 
     get canConfirm() {

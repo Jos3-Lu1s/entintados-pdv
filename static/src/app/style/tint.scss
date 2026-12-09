@@ -446,7 +446,6 @@ $tint-breakpoint-lg: 1199.98px;
 }
 
 .o-tint-panel,
-.tint-color-screen,
 .entintado-formula-modal,
 .entintado-create-color-modal {
     box-sizing: border-box;
@@ -626,48 +625,6 @@ $tint-breakpoint-lg: 1199.98px;
     align-items: center;
     justify-content: center;
     font-size: 0.9rem;
-}
-
-/* Tarjeta de muestra de color */
-.tint-color-card {
-    border: 2px solid rgba(0, 0, 0, 0.08) !important;
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
-    cursor: pointer;
-}
-.tint-color-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
-}
-
-/* Banner de color activo */
-.o-active-tint-banner {
-    background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
-    color: #ffffff;
-    padding: 10px 16px;
-    border-radius: 8px;
-    margin: 8px 12px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    box-shadow: 0 4px 10px rgba(0,0,0,0.15);
-    animation: fadeInSlide 0.25s ease-out;
-    box-sizing: border-box;
-    max-width: calc(100% - 24px);
-
-    .text-warning {
-        color: #fde047 !important;
-    }
-
-    @include tint-responsive-xs {
-        margin: 6px 8px;
-        padding: 8px 10px;
-        max-width: calc(100% - 16px);
-
-        .btn {
-            font-size: 0.75rem;
-            padding: 0.2rem 0.5rem;
-        }
-    }
 }
 
 @keyframes fadeInSlide {

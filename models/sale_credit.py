@@ -82,9 +82,9 @@ class ApprovalRequest(models.Model):
     sale_credit_scope = fields.Char(readonly=True, copy=False)
     sale_credit_projected = fields.Float(readonly=True, copy=False)
     sale_credit_consumed = fields.Boolean(readonly=True, copy=False)
-    credit_display_company_id = fields.Many2one('res.company', string='Sucursal', compute='_compute_credit_display')
+    credit_display_company_id = fields.Many2one('res.company', string='Sucursal del crédito', compute='_compute_credit_display')
     credit_display_currency_id = fields.Many2one('res.currency', compute='_compute_credit_display')
-    credit_display_amount = fields.Monetary(string='Monto a autorizar', currency_field='credit_display_currency_id',
+    credit_display_amount = fields.Monetary(string='Monto del crédito a autorizar', currency_field='credit_display_currency_id',
                                            compute='_compute_credit_display')
 
     @api.depends('pos_credit_branch_id', 'pos_credit_currency_id', 'pos_credit_amount',

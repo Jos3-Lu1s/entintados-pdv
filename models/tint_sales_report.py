@@ -13,7 +13,7 @@ class TintSalesReport(models.Model):
     company_id = fields.Many2one('res.company', readonly=True)
     date_order = fields.Datetime(string='Fecha', readonly=True)
     source = fields.Selection([('sale', 'Ventas'), ('pos', 'Punto de venta')], string='Origen', readonly=True)
-    reference = fields.Char(string='Documento', readonly=True)
+    reference = fields.Char(string='Folio del documento', readonly=True)
     sale_order_id = fields.Many2one('sale.order', readonly=True)
     pos_order_id = fields.Many2one('pos.order', readonly=True)
     document_id = fields.Reference(
@@ -23,7 +23,7 @@ class TintSalesReport(models.Model):
     base_id = fields.Many2one('product.product', string='Base', readonly=True)
     tint_category_id = fields.Many2one('tint.category', string='Categoría de entintado', readonly=True)
     color = fields.Char(string='Color', readonly=True)
-    color_id = fields.Many2one('tint.color', readonly=True)
+    color_id = fields.Many2one('tint.color', string='Color del catálogo', readonly=True)
     partner_id = fields.Many2one('res.partner', string='Cliente', readonly=True)
     salesperson_id = fields.Many2one('res.users', string='Vendedor', readonly=True)
     base_type_id = fields.Many2one('tint.base.type', string='Tipo de base', readonly=True)

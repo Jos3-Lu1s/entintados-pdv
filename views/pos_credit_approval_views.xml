@@ -142,9 +142,9 @@
                 <field name="pos_credit_order_id" optional="show"/>
                 <field name="sale_credit_move_id" optional="show" options="{'no_open': True}"/>
                 <field name="sale_credit_order_id" optional="show" options="{'no_open': True}"/>
-                <field name="credit_display_company_id" optional="show"/>
+                <field name="credit_display_company_id" string="Sucursal" optional="show"/>
                 <field name="credit_display_currency_id" column_invisible="True"/>
-                <field name="credit_display_amount" optional="show"/>
+                <field name="credit_display_amount" string="Monto a autorizar" optional="show"/>
             </xpath>
         </field>
     </record>

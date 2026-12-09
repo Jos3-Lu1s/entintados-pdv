@@ -112,7 +112,7 @@
                          groups="stock.group_stock_user" invisible="state != 'draft' or has_line_routes or is_sale_shortage">
                         <span>¿Moverás productos entre ubicaciones de la misma compañía?</span>
                         <a href="/odoo/action-stock.action_picking_tree_internal" target="_blank"
-                           rel="noopener" class="btn btn-secondary">Abrir traslados internos</a>
+                           rel="noopener" class="btn btn-secondary" role="button">Abrir traslados internos</a>
                     </div>
                     <div class="alert alert-warning mb-2" role="alert"
                          invisible="state != 'draft' or not supply_route_issue or ((has_line_routes or is_sale_shortage) and warehouse_id)">

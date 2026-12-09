@@ -35,7 +35,7 @@ class VendorPaymentGroup(models.Model):
     state = fields.Selection([('draft', 'Borrador'), ('registered', 'Registrado'), ('cancel', 'Cancelado')],
                              string='Estado', default='draft', required=True, readonly=True, copy=False)
     invoice_count = fields.Integer(string='Facturas', compute='_compute_counts')
-    payment_count = fields.Integer(string='Pagos', compute='_compute_counts')
+    payment_count = fields.Integer(string='Cantidad de pagos', compute='_compute_counts')
     amount_total = fields.Monetary(string='Total a pagar', compute='_compute_counts')
 
     _unique_name = models.Constraint('UNIQUE(name)', 'El folio del pago agrupado debe ser único.')
