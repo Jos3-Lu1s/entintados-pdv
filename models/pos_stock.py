@@ -4,6 +4,8 @@ from odoo import _, api, Command, fields, models
 from odoo.exceptions import AccessError, UserError
 from odoo.tools.float_utils import float_compare
 
+_POS_DEFER_STOCK = object()
+
 
 class ProductProduct(models.Model):
     _inherit = 'product.product'
@@ -124,8 +126,14 @@ class PosOrder(models.Model):
 
     @api.model
     def _process_order(self, order, existing_order):
-        order = {key: value for key, value in order.items() if key != 'stock_delivery_status'}
-        return super()._process_order(order, existing_order)
+        values = dict(order)
+        values.pop('stock_delivery_status', None)
+        accepted = values.pop('pos_accept_pending_stock', False) is True
+        processor = self.with_context(
+            pos_defer_stock=(_POS_DEFER_STOCK, values.get('uuid')) if accepted else False,
+        )
+        existing_order = existing_order.with_env(processor.env) if existing_order else existing_order
+        return super(PosOrder, processor)._process_order(values, existing_order)
 
     def _pos_stock_shortages(self):
         self.ensure_one()
@@ -147,6 +155,8 @@ class PosOrder(models.Model):
     def action_pos_order_paid(self):
         self.ensure_one()
         if not self.picking_ids and not self.stock_delivery_status and self._pos_stock_shortages():
+            if self.env.context.get('pos_defer_stock') != (_POS_DEFER_STOCK, self.uuid):
+                raise UserError(_('Faltan existencias. Abre Disponibilidad y elige Continuar con entrega pendiente antes de cobrar.'))
             self.stock_delivery_status = 'waiting'
         return super().action_pos_order_paid()
 

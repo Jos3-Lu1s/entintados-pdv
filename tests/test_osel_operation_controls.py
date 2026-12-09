@@ -25,6 +25,7 @@ class TestOselOperationControls(TransactionCase):
         })
         cls.source = cls.env['stock.warehouse'].create({
             'name': 'Principal', 'code': 'TSPR', 'company_id': cls.company.id,
+            'purchase_receipt_role': 'principal',
         })
         cls.destination = cls.env['stock.warehouse'].create({
             'name': 'Sucursal prueba', 'code': 'TSSU', 'company_id': cls.destination_company.id,
@@ -38,6 +39,22 @@ class TestOselOperationControls(TransactionCase):
         })
         cls.worker = new_test_user(cls.env, login='osel_stock_control_test',
                                    groups='base.group_user,stock.group_stock_user,purchase.group_purchase_user')
+
+    def test_purchase_receipt_role_is_configurable_per_warehouse(self):
+        self.assertTrue(self.source.branch_supply_center)
+        self.assertFalse(self.destination.branch_supply_center)
+        self.destination.purchase_receipt_role = 'veracruz'
+        self.assertTrue(self.destination.branch_supply_center)
+        self.source.purchase_receipt_role = 'disabled'
+        self.assertFalse(self.source.branch_supply_center)
+        self.assertTrue(self.company.branch_supply_center)
+        self.source.purchase_receipt_role = False
+        self.assertTrue(self.source.branch_supply_center)
+        request = self._request()
+        with self.assertRaisesRegex(ValidationError, 'almacén receptor'), self.cr.savepoint():
+            request.line_ids.write({'route_method': 'purchase', 'route_warehouse_id': self.source.id})
+        self.source.purchase_receipt_role = 'principal'
+        request.line_ids.write({'route_method': 'purchase', 'route_warehouse_id': self.source.id})
 
     def _request(self, quantity=5):
         return self.env['branch.purchase.request'].create({

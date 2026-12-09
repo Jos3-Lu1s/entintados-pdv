@@ -35,11 +35,14 @@ class OrderPaymentValidation {
 }
 class AlertDialog {}
 class BranchStockDialog {}
+class PosOrder {
+    serializeForORM() { return {}; }
+}
 const source = fs.readFileSync(new URL('static/src/app/overrides/pos_stock.js', root), 'utf8')
     .replace(/^import .*;\r?\n/gm, '');
 new Function('patch', '_t', 'PosStore', 'PaymentScreen', 'AlertDialog', 'stockError',
-    'requiresPosStock', 'OrderPaymentValidation', 'BranchStockDialog', source)(patch, (message) => message,
-    PosStore, PaymentScreen, AlertDialog, stockError, requiresPosStock, OrderPaymentValidation, BranchStockDialog);
+    'requiresPosStock', 'OrderPaymentValidation', 'BranchStockDialog', 'PosOrder', source)(patch, (message) => message,
+    PosStore, PaymentScreen, AlertDialog, stockError, requiresPosStock, OrderPaymentValidation, BranchStockDialog, PosOrder);
 
 const warnings = [];
 const store = new PosStore();
@@ -54,7 +57,7 @@ store.dialog = { add: (component, props, options) => {
 } };
 store.config = { id: 1 };
 store.refreshProductStock = async () => {};
-const ticket = { lines: [], uiState: {} };
+const ticket = Object.assign(new PosOrder(), { lines: [], uiState: {} });
 store.order = ticket;
 const screen = Object.assign(new PaymentScreen(), { pos: store, currentOrder: ticket });
 const validation = Object.assign(new OrderPaymentValidation(), { pos: store, order: ticket });
@@ -69,9 +72,11 @@ assert.equal(await store.pay(), false);
 assert.equal(await screen.addNewPaymentLine(), false);
 assert.equal(await screen.sendPaymentRequest(), false);
 assert.equal(await validation.isOrderValid(), false);
+assert.equal(ticket.serializeForORM().pos_accept_pending_stock, undefined);
 onAvailability = (props) => props.deferDelivery();
 assert.equal(await store.pay(), 'payment screen');
 assert.equal(await validation.isOrderValid(), true);
+assert.equal(ticket.serializeForORM().pos_accept_pending_stock, true);
 product.pos_stock_qty = 2;
 assert.equal(await store.pay(), 'payment screen');
 assert.equal(await screen.addNewPaymentLine(), 'payment line');

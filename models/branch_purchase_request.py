@@ -6,6 +6,8 @@ from odoo import _, api, Command, fields, models
 from odoo.exceptions import UserError, ValidationError
 from odoo.tools import formatLang
 
+PURCHASE_RECEIPT_ROLES = ('principal', 'veracruz')
+
 
 class ResCompanyBranch(models.Model):
     _inherit = 'res.company'
@@ -70,6 +72,12 @@ class ResCompanyBranch(models.Model):
 class StockWarehouse(models.Model):
     _inherit = 'stock.warehouse'
 
+    purchase_receipt_role = fields.Selection(
+        [('principal', 'Principal'), ('veracruz', 'Veracruz'), ('disabled', 'Sin recepción de compras')],
+        string='Rol para recibir compras',
+        help='Selecciona Principal o Veracruz para habilitar este almacén como receptor de compras.',
+    )
+
     branch_requisition_allowed = fields.Boolean(
         string='Permite requisiciones de sucursal', compute='_compute_branch_requisition_allowed',
         store=True,
@@ -80,10 +88,13 @@ class StockWarehouse(models.Model):
         compute='_compute_branch_requisition_allowed', store=True,
     )
 
-    @api.depends('company_id.branch_supply_center')
+    @api.depends('company_id.branch_supply_center', 'purchase_receipt_role')
     def _compute_branch_requisition_allowed(self):
         for warehouse in self:
-            warehouse.branch_supply_center = warehouse.company_id.branch_supply_center
+            warehouse.branch_supply_center = (
+                warehouse.purchase_receipt_role in ('principal', 'veracruz')
+                if warehouse.purchase_receipt_role else warehouse.company_id.branch_supply_center
+            )
             warehouse.branch_requisition_allowed = not warehouse.branch_supply_center
 
 
@@ -607,7 +618,7 @@ class BranchPurchaseRequest(models.Model):
             self._check_transfer_warehouses()
             if not self.source_warehouse_id:
                 raise UserError(_('Selecciona la sucursal y el almacén que surten antes de preparar la compra.'))
-            if not self.source_warehouse_id.branch_supply_center:
+            if self.source_warehouse_id.purchase_receipt_role not in PURCHASE_RECEIPT_ROLES:
                 raise UserError(_('La recepción de compras requiere un almacén de Principal o Veracruz.'))
             if not self.partner_id:
                 raise UserError(_('Selecciona el proveedor en la pestaña Compra y cierre.'))
@@ -815,7 +826,7 @@ class BranchPurchaseRequestLine(models.Model):
             source = line.route_warehouse_id.with_env(request.env)
             if source == request.warehouse_id or source.company_id not in request.route_company_ids:
                 raise ValidationError(_('Elige un almacén activo del mismo grupo, distinto al destino.'))
-            if line.route_method == 'purchase' and not source.branch_supply_center:
+            if line.route_method == 'purchase' and source.purchase_receipt_role not in PURCHASE_RECEIPT_ROLES:
                 raise ValidationError(_('La ruta de Compra requiere un almacén receptor de Principal o Veracruz.'))
 
     @api.depends('product_id', 'quantity_pending', 'request_id.warehouse_id',
@@ -930,13 +941,26 @@ class PurchaseOrderBranchReceipt(models.Model):
     )
 
     @api.model
+    def _branch_default_purchase_operation(self, company):
+        preferred = company.branch_warehouse_id
+        if preferred.purchase_receipt_role in PURCHASE_RECEIPT_ROLES and preferred.in_type_id:
+            return preferred.in_type_id
+        warehouses = self.env['stock.warehouse'].with_company(company).search([
+            ('company_id', '=', company.id), ('purchase_receipt_role', 'in', PURCHASE_RECEIPT_ROLES),
+            ('in_type_id', '!=', False),
+        ], order='id')
+        return (warehouses.filtered(lambda warehouse: warehouse.purchase_receipt_role == 'principal')
+                or warehouses)[:1].in_type_id
+
+    @api.model
     def default_get(self, fields_list):
         values = super().default_get(fields_list)
         if 'picking_type_id' in fields_list and not self.env.context.get('default_picking_type_id'):
             company = self.env['res.company'].browse(
                 values.get('company_id') or self.env.context.get('default_company_id') or self.env.company.id)
-            if company.branch_warehouse_id.in_type_id:
-                values['picking_type_id'] = company.branch_warehouse_id.in_type_id.id
+            operation = self._branch_default_purchase_operation(company)
+            if operation:
+                values['picking_type_id'] = operation.id
         return values
 
     @api.model_create_multi
@@ -944,14 +968,15 @@ class PurchaseOrderBranchReceipt(models.Model):
         for vals in vals_list:
             if vals.get('company_id') and not vals.get('picking_type_id'):
                 company = self.env['res.company'].browse(vals['company_id'])
-                if company.branch_warehouse_id.in_type_id:
-                    vals['picking_type_id'] = company.branch_warehouse_id.in_type_id.id
+                operation = self._branch_default_purchase_operation(company)
+                if operation:
+                    vals['picking_type_id'] = operation.id
         return super().create(vals_list)
 
     def _check_branch_purchase_receipt(self):
         for order in self:
             warehouse = order.picking_type_id.warehouse_id
-            if not warehouse or not warehouse.branch_supply_center:
+            if warehouse.purchase_receipt_role not in PURCHASE_RECEIPT_ROLES:
                 raise ValidationError(_('Las compras deben recibirse en Principal o Veracruz. Selecciona su operación de recepción en Entregar a.'))
 
     def button_confirm(self):
@@ -1123,7 +1148,13 @@ class StockPickingBranchReceipt(models.Model):
         for picking in self:
             if picking.picking_type_code == 'incoming' and picking.move_ids.purchase_line_id:
                 warehouse = picking.location_dest_id.warehouse_id
-                if not warehouse or not warehouse.branch_supply_center or warehouse.company_id != picking.company_id:
+                purchases = picking.move_ids.purchase_line_id.order_id.sudo()
+                approved_route = all(
+                    purchase.state in ('purchase', 'done') and purchase.picking_type_id.warehouse_id == warehouse
+                    for purchase in purchases
+                )
+                if (not warehouse or warehouse.company_id != picking.company_id
+                        or (warehouse.purchase_receipt_role not in PURCHASE_RECEIPT_ROLES and not approved_route)):
                     raise ValidationError(_('Los materiales de compras solo pueden recibirse en Principal o Veracruz de la misma empresa.'))
         result = super()._action_done()
         for receipt in receipts.filtered(lambda picking: picking.state == 'done'):
