@@ -230,12 +230,19 @@ class StockPicking(models.Model):
         for picking in self.filtered(lambda record: record.state not in ('done', 'cancel')):
             request = picking.branch_request_id
             if request:
+                route_warehouses = picking.move_ids.filtered(
+                    lambda move: move.state != 'cancel'
+                ).branch_request_line_id.route_warehouse_id
+                source_warehouse = route_warehouses or request.source_warehouse_id
                 if picking.branch_direction == 'outbound':
-                    route_valid = (picking.company_id == request.source_company_id
-                                   and picking.location_id.warehouse_id == request.source_warehouse_id
-                                   and request.source_company_id.branch_supply_center
-                                   and not request.company_id.branch_supply_center
-                                   and all(detail.location_id.warehouse_id == request.source_warehouse_id
+                    source_allowed = (picking.company_id.root_id == request.company_id.root_id if route_warehouses
+                                      else request.source_company_id.branch_supply_center
+                                      and not request.company_id.branch_supply_center)
+                    route_valid = (len(source_warehouse) == 1
+                                   and picking.company_id == source_warehouse.company_id
+                                   and picking.location_id.warehouse_id == source_warehouse
+                                   and source_allowed
+                                   and all(detail.location_id.warehouse_id == source_warehouse
                                            and detail.location_dest_id.usage == 'customer'
                                            for detail in picking.move_line_ids if detail.quantity > 0))
                 elif picking.branch_direction == 'inbound':
@@ -245,21 +252,13 @@ class StockPicking(models.Model):
                                            and detail.location_dest_id.warehouse_id == request.warehouse_id
                                            for detail in picking.move_line_ids if detail.quantity > 0))
                 else:
-                    route_warehouses = picking.move_ids.filtered(
-                        lambda move: move.state != 'cancel'
-                    ).branch_request_line_id.route_warehouse_id
-                    source_warehouse = route_warehouses or request.source_warehouse_id
                     route_valid = (picking.location_id.warehouse_id == source_warehouse
                                    and picking.location_dest_id.warehouse_id == request.warehouse_id)
                 if not route_valid:
                     raise UserError(_('El traslado debe respetar las sucursales de origen y destino de la solicitud SRO.'))
-            if (picking.picking_type_code == 'internal' or picking.branch_direction == 'outbound') and (
-                    not picking.transfer_approved_by or picking.transfer_approval_token != picking._control_token()):
-                raise UserError(_('Autoriza el traslado en Control de almacén antes de validarlo. '
-                                  'Los cambios en productos, cantidades o ubicaciones requieren renovar la autorización.'))
             if request and any(move.product_uom.compare(move.quantity, move.product_uom_qty) > 0
                                for move in picking.move_ids if move.state != 'cancel'):
-                raise UserError(_('La cantidad realizada supera la autorizada. Ajusta la demanda y renueva la autorización.'))
+                raise UserError(_('La cantidad realizada supera la demanda del traslado. Revisa las cantidades antes de validar.'))
 
     def button_validate(self):
         self._check_operation_authorizations()

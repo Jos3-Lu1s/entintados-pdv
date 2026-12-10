@@ -90,7 +90,8 @@ class TestProductStockLookup(TransactionCase):
 
     def test_sale_lookup_shows_other_branches_on_every_product_page(self):
         company = self.env.company
-        branch = self.env['res.company'].create({'name': 'Sucursal consulta QA', 'parent_id': company.id})
+        branch = self.env['res.company'].create({'name': 'Otra compañía consulta QA'})
+        self.env.user.write({'company_ids': [(4, branch.id)]})
         remote = self.env['stock.warehouse'].with_company(branch).create({
             'name': 'Almacén de sucursal QA', 'code': 'SUQA', 'company_id': branch.id,
         })
@@ -104,7 +105,7 @@ class TestProductStockLookup(TransactionCase):
         self.env['sale.order.line'].create({
             'order_id': order.id, 'product_id': self.other.id, 'product_uom_qty': 1,
         })
-        action = order.with_context(allowed_company_ids=(company | branch).ids).action_check_branch_stock()
+        action = order.with_context(allowed_company_ids=company.ids).action_check_branch_stock()
         wizard = self.env['product.stock.lookup'].with_context(**action['context']).browse(action['res_id'])
         self.assertIn(self.warehouse, wizard.line_ids.warehouse_id)
         self.assertIn(self.second, wizard.line_ids.warehouse_id)

@@ -1,9 +1,13 @@
-from odoo import api, models, _
+from odoo import api, fields, models, _
 from odoo.exceptions import UserError
+
+from .sale_order import SaleStockShortage
 
 
 class SaleOrder(models.Model):
     _inherit = 'sale.order'
+
+    delivery_waiting_stock = fields.Boolean(string='Entrega pendiente por stock', readonly=True, copy=False)
 
     @api.model_create_multi
     def create(self, values_list):
@@ -23,8 +27,32 @@ class SaleOrder(models.Model):
         # stock deduction when another caller catches the validation error.
         with self.env.cr.savepoint():
             result = super().action_confirm()
-            self.filtered(lambda order: order.state == 'sale')._auto_validate_sale_deliveries()
+            self.filtered(lambda order: order.state == 'sale' and not order.delivery_waiting_stock)._auto_validate_sale_deliveries()
             return result
+
+    def action_release_waiting_delivery(self):
+        self.ensure_one()
+        self.check_access('write')
+        with self.env.cr.savepoint():
+            self.env['res.company']._with_locked_records(self)
+            self.invalidate_recordset(['delivery_waiting_stock', 'state', 'order_line'])
+            if self.state != 'sale' or not self.delivery_waiting_stock:
+                raise UserError(_('Esta orden no tiene una entrega pendiente por stock.'))
+            if self._has_pending_pos_delivery():
+                raise UserError(_('Genera primero la entrega del ticket pendiente en el Punto de Venta.'))
+            try:
+                self._check_stock_availability()
+            except SaleStockShortage:
+                return self.action_check_branch_stock()
+            was_locked = self.locked
+            if was_locked:
+                self.locked = False
+            self.delivery_waiting_stock = False
+            self.order_line.with_context(skip_procurement=False)._action_launch_stock_rule()
+            if was_locked:
+                self.locked = True
+            self._auto_validate_sale_deliveries()
+        return True
 
     def _auto_validate_sale_deliveries(self):
         for order in self:
@@ -58,3 +86,13 @@ class SaleOrder(models.Model):
                 if pending and not progressed:
                     raise UserError(_('No se pudo completar la salida de material de %s: hay operaciones previas pendientes.',
                                       order.name))
+
+
+class SaleOrderLine(models.Model):
+    _inherit = 'sale.order.line'
+
+    def _action_launch_stock_rule(self, *, previous_product_uom_qty=False):
+        lines = self.filtered(lambda line: not line.order_id.delivery_waiting_stock)
+        return super(SaleOrderLine, lines)._action_launch_stock_rule(
+            previous_product_uom_qty=previous_product_uom_qty,
+        )

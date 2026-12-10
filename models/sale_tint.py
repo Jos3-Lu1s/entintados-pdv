@@ -5,6 +5,7 @@ from odoo.exceptions import UserError, ValidationError
 from odoo.tools import format_amount
 
 from ..utils.pricing_selection import TINT_PRICE_ORIGINS
+from .sale_order import SaleStockShortage
 
 # An RPC context cannot impersonate an internal recipe operation.
 _TINT_OPERATION = object()
@@ -315,7 +316,7 @@ class SaleOrder(models.Model):
                 quantity = point._compute_quantity(points[product.id], product.uom_id, round=False)
                 available = product.free_qty
                 if product.uom_id.compare(quantity, available) > 0:
-                    raise UserError(_('No hay suficiente colorante para el entintado:\n%s') %
+                    raise SaleStockShortage(_('No hay suficiente colorante para el entintado:\n%s') %
                                     order._stock_shortage_details(product, quantity, available))
         return result
 

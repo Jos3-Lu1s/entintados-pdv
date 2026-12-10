@@ -14,6 +14,24 @@ patch(ReceiptScreen.prototype, {
             .filter((id) => Number.isInteger(id) && id > 0);
     },
 
+    openPendingStock() {
+        this.pos.openPosBranchAvailability(this.currentOrder);
+    },
+
+    async releasePendingDelivery() {
+        const order = this.currentOrder;
+        try {
+            const released = await this.pos.data.call("pos.order", "action_release_pos_delivery", [[order.id]]);
+            if (released) {
+                order.update({ stock_delivery_status: "released" });
+            } else {
+                this.pos.openPosBranchAvailability(order);
+            }
+        } catch (error) {
+            this.pos.notification.add(error.data?.message || error.message, { type: "warning" });
+        }
+    },
+
     get receiptInvoicePreviewUrl() {
         const reportUrl = "/report/pdf/entintados_pdv.report_invoice_live/" + this.receiptInvoiceIds.join(",");
         return "/web/static/lib/pdfjs/web/viewer.html?file=" + encodeURIComponent(reportUrl);

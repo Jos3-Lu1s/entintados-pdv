@@ -11,10 +11,14 @@ function searchable(text) {
 export class BranchStockDialog extends Component {
     static template = "entintados_pdv.BranchStockDialog";
     static components = { AutoComplete, Dialog };
-    static props = { close: Function, entries: Array, title: String, company: String, loadStock: Function };
+    static props = {
+        close: Function, entries: Array, title: String, company: String, loadStock: Function,
+        requestSupply: { type: Function, optional: true },
+        deferDelivery: { type: Function, optional: true },
+    };
 
     setup() {
-        this.state = useState({ entry: null, rows: [], pending: false, error: "" });
+        this.state = useState({ entry: null, rows: [], pending: false, error: "", sending: false, folio: "" });
         this.request = 0;
         this.sources = [{ options: (query) => {
             const search = searchable(query.trim());
@@ -25,6 +29,38 @@ export class BranchStockDialog extends Component {
                     onSelect: () => this.load(entry),
                 }));
         } }];
+        if (this.props.requestSupply) {
+            this.load(this.props.entries[0]);
+        }
+    }
+
+    async sendSupplyRequest() {
+        this.state.sending = true;
+        this.state.error = "";
+        try {
+            this.state.folio = await this.props.requestSupply();
+        } catch (error) {
+            this.state.error = error.data?.message || _t("No se pudo enviar la solicitud de faltantes.");
+        } finally {
+            this.state.sending = false;
+        }
+    }
+
+    deferDelivery() {
+        this.props.deferDelivery();
+        this.props.close();
+    }
+
+    get entryIndex() {
+        return this.props.entries.findIndex((entry) => entry.productId === this.state.entry?.productId);
+    }
+
+    previousEntry() {
+        return this.load(this.props.entries[this.entryIndex - 1]);
+    }
+
+    nextEntry() {
+        return this.load(this.props.entries[this.entryIndex + 1]);
     }
 
     async load(entry = this.state.entry) {

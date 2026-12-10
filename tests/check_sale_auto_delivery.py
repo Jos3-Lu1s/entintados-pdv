@@ -57,16 +57,30 @@ class AutoDelivery(TestSaleTint):
         self.assertEqual(order.order_line.qty_delivered, 3)
         self.assertEqual(self.base.with_context(location=location.id).qty_available, 97)
 
-    def test_missing_stock_leaves_draft_and_no_delivery(self):
+    def test_missing_stock_confirms_without_delivery_and_opens_availability(self):
         order = self._order()
         location = order.warehouse_id.lot_stock_id
         self.env['stock.quant']._update_available_quantity(self.base, location, 100)
         order._apply_tint(self.formula, self.base, 2)
-        with self.assertRaises(UserError):
-            order.action_confirm()
-        self.assertEqual(order.state, 'draft')
+        action = order.action_confirm()
+        self.assertEqual(order.state, 'sale')
+        self.assertTrue(order.delivery_waiting_stock)
+        self.assertEqual(action['res_model'], 'product.stock.lookup')
         self.assertFalse(order.picking_ids)
         self.assertEqual(self.base.with_context(location=location.id).qty_available, 100)
+        retry = order.action_release_waiting_delivery()
+        self.assertEqual(retry['res_model'], 'product.stock.lookup')
+        self.assertEqual(order.state, 'sale')
+        self.assertTrue(order.delivery_waiting_stock)
+        self.assertFalse(order.picking_ids)
+        wizard = self.env['product.stock.lookup'].browse(action['res_id'])
+        wizard.action_request_supply()
+        request = self.env['branch.purchase.request'].search([('sale_order_id', '=', order.id)])
+        self.assertEqual(request.line_ids.product_id, self.colorant)
+        self.env['stock.quant']._update_available_quantity(self.colorant, location, 100)
+        order.action_release_waiting_delivery()
+        self.assertFalse(order.delivery_waiting_stock)
+        self.assertEqual(order.picking_ids.state, 'done')
 
     def test_salesperson_can_confirm_without_inventory_role(self):
         user = new_test_user(self.env(context={**self.env.context, 'no_reset_password': True}),
@@ -94,7 +108,7 @@ class AutoDelivery(TestSaleTint):
 
 
 names = ['test_auto_tint_delivery', 'test_direct_confirmed_order_and_regular_delivery',
-         'test_missing_stock_leaves_draft_and_no_delivery', 'test_missing_lot_rolls_back_confirmation',
+         'test_missing_stock_confirms_without_delivery_and_opens_availability', 'test_missing_lot_rolls_back_confirmation',
          'test_salesperson_can_confirm_without_inventory_role']
 result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(AutoDelivery(name) for name in names))
 raise SystemExit(0 if result.wasSuccessful() else 1)

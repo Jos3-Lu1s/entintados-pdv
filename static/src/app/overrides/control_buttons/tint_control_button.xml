@@ -19,6 +19,12 @@
         </xpath>
 
         <xpath expr="//div[hasclass('control-buttons-modal')]" position="inside">
+            <button t-if="pos.getOrder()?.lines?.some((line) => line.qty > 0 &amp;&amp; line.product_id.is_storable)"
+                    t-att-class="buttonClass"
+                    t-on-click="() => this.pos.openPosBranchAvailability(this.pos.getOrder())">
+                <i class="fa fa-cubes me-2" aria-hidden="true"/>
+                <span>Disponibilidad</span>
+            </button>
             <button t-if="!pos.config.module_pos_restaurant"
                     t-att-class="buttonClass"
                     class="o-tint-button-secondary d-flex align-items-center justify-content-center"

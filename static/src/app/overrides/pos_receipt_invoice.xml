@@ -2,6 +2,11 @@
 <templates xml:space="preserve">
     <t t-name="entintados_pdv.ReceiptInvoice" t-inherit="point_of_sale.ReceiptScreen" t-inherit-mode="extension">
         <xpath expr="//button[contains(@t-on-click, 'doFullPrint')]/parent::div" position="before">
+            <div t-if="currentOrder.stock_delivery_status === 'waiting'" class="d-flex flex-column gap-2">
+                <div class="text-warning fw-semibold">Entrega pendiente por stock</div>
+                <button class="btn btn-secondary" t-on-click="openPendingStock">Disponibilidad</button>
+                <button class="btn btn-primary" t-on-click="releasePendingDelivery">Generar entrega</button>
+            </div>
             <button t-if="receiptInvoiceIds.length" type="button"
                     class="btn btn-lg btn-secondary w-100 py-3" t-on-click="downloadReceiptInvoice">
                 <i class="fa fa-download me-1" aria-hidden="true"/>
