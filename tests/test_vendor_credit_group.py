@@ -1,4 +1,5 @@
 from unittest.mock import patch
+from uuid import uuid4
 
 from odoo import Command, fields
 from odoo.exceptions import UserError
@@ -93,13 +94,66 @@ class TestVendorCreditGroup(TransactionCase):
 
     def _group(self, invoices, amount=60):
         return self.env['vendor.credit.group'].create({
-            'partner_id': self.partner.id, 'company_id': self.company.id, 'supplier_reference': 'PROV-QA-001',
+            'partner_id': self.partner.id, 'company_id': self.company.id, 'supplier_reference': f'PROV-QA-{uuid4().hex}',
             'currency_id': invoices.currency_id.id,
             'journal_id': self.journal.id, 'reason': 'Credit test',
             'reason_id': self.env.ref('entintados_pdv.vendor_credit_reason_bonus').id,
             'line_ids': [Command.create({'invoice_id': invoice.id, 'amount': amount})
                          for invoice in invoices],
         })
+
+    def test_general_reason_applies_to_each_invoice_and_allows_exceptions(self):
+        group = self._group(self._invoice() | self._invoice())
+        reasons = self.env['vendor.credit.reason'].with_company(group.company_id)
+        alternate = reasons.create({'name': 'Motivo general QA'})
+        exception = reasons.create({'name': 'Motivo por factura QA'})
+        first, second = group.line_ids
+        first.effective_reason_id = exception
+        group.reason_id = alternate
+        self.assertEqual(group.line_ids.effective_reason_id, alternate)
+        first.effective_reason_id = exception
+        self.assertEqual(first.effective_reason_id, exception)
+        self.assertEqual(second.effective_reason_id, alternate)
+
+    def test_invoice_amounts_show_applied_payment_and_final_balance(self):
+        invoice = self._invoice(registered_payment=True, payment_amount=40)
+        line = self._group(invoice, amount=20).line_ids
+        self.assertEqual(line.invoice_total, 100)
+        self.assertEqual(line.applied_payment_amount, 40)
+        self.assertEqual(line.residual, 60)
+        self.assertEqual(line.final_balance, 40)
+        line.selected = False
+        self.assertEqual(line.final_balance, 60)
+
+    def test_credit_preserves_registered_group_payment(self):
+        invoice = self._invoice(registered_payment=True, payment_amount=40)
+        payment = invoice.reconciled_payment_ids
+        payment_group = self.env['vendor.payment.group'].create({
+            'company_id': invoice.company_id.id, 'currency_id': invoice.currency_id.id,
+        })
+        payment_group._mark_registered(payment)
+        payment_terms = payment.move_id.line_ids.filtered(lambda line: line.account_type == 'liability_payable')
+        original_reconciliations = payment_terms.matched_debit_ids | payment_terms.matched_credit_ids
+
+        group = self._group(invoice, amount=20)
+        group.action_create_credit()
+
+        self.assertEqual(invoice.amount_residual, 40)
+        self.assertEqual(payment.amount, 40)
+        self.assertEqual(payment_terms.matched_debit_ids | payment_terms.matched_credit_ids, original_reconciliations)
+        self.assertEqual(group.credit_ids.amount_total, 20)
+
+    def test_saving_line_amounts_and_their_sum_preserves_the_distribution(self):
+        group = self._group(self._invoice(total=6310.40) | self._invoice(total=9860))
+        first, second = group.line_ids
+        group.write({
+            'line_ids': [Command.update(first.id, {'amount': 1000}),
+                         Command.update(second.id, {'amount': 2000})],
+            'amount_total': 3000,
+        })
+        self.assertEqual(first.amount, 1000)
+        self.assertEqual(second.amount, 2000)
+        self.assertEqual(group.amount_total, 3000)
 
     def test_individual_credits_paid_and_no_duplicates(self):
         invoices = self._invoice() | self._invoice()

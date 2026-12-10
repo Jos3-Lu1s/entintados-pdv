@@ -43,7 +43,7 @@ class SaleOrder(models.Model):
             try:
                 self._check_stock_availability()
             except SaleStockShortage:
-                return self.action_check_branch_stock()
+                return self._request_waiting_delivery_stock()
             was_locked = self.locked
             if was_locked:
                 self.locked = False

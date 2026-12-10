@@ -226,6 +226,9 @@ class ProductStockLookup(models.TransientModel):
             wizard.line_ids = [Command.clear(), *commands]
 
     def action_request_supply(self):
+        return self._notify_supply_request(self._ensure_supply_request())
+
+    def _ensure_supply_request(self, *, automatic=False):
         self.ensure_one()
         self.check_access('read')
         self._check_scope()
@@ -258,12 +261,14 @@ class ProductStockLookup(models.TransientModel):
                 ('remainder_closed', '=', False),
             ], limit=1)
             if legacy:
+                if automatic:
+                    return legacy
                 raise UserError(_('La cotización tiene un faltante por línea activo (%s). Ciérralo antes de enviar el faltante agrupado.', legacy.name))
             if request:
                 self.env['res.company']._with_locked_records(request)
                 request.invalidate_recordset(['state', 'purchase_id', 'picking_id', 'line_ids'])
                 if request.state != 'draft' or request.purchase_id or request.picking_id:
-                    return self._notify_supply_request(request)
+                    return request
                 if request.warehouse_id != order.warehouse_id:
                     raise UserError(_('El folio %s tiene otro almacén de destino. Revisa el folio antes de volver a enviar.', request.name))
             _has_tint, components = self._lookup_order_components()
@@ -287,8 +292,10 @@ class ProductStockLookup(models.TransientModel):
             if request:
                 if lines:
                     request.write({'line_ids': lines})
-                return self._notify_supply_request(request)
+                return request
             if not lines:
+                if automatic:
+                    return request
                 raise UserError(_('El almacén tiene existencias suficientes para la cotización.'))
             request = requests.with_company(order.company_id).create({
                 'sale_order_id': order.id,
@@ -301,7 +308,7 @@ class ProductStockLookup(models.TransientModel):
                 'Se enviaron los faltantes de la orden a Resurtido entre sucursales en el folio %s.',
                 request.name,
             ), subtype_xmlid='mail.mt_note')
-        return self._notify_supply_request(request)
+        return request
 
     def _notify_supply_request(self, request):
         return {
@@ -423,14 +430,47 @@ class ProductStockLookupSaleLine(models.Model):
 class ProductStockLookupSaleOrder(models.Model):
     _inherit = 'sale.order'
 
+    branch_stock_request_ids = fields.One2many('branch.purchase.request', 'sale_order_id')
+    branch_stock_request_count = fields.Integer(compute='_compute_branch_stock_request_count')
+
+    def _get_branch_stock_requests(self):
+        self.ensure_one()
+        return self.env['branch.purchase.request'].search([
+            '|', ('sale_order_id', '=', self.id), ('sale_line_id.order_id', '=', self.id),
+        ])
+
+    @api.depends('branch_stock_request_ids')
+    @api.depends_context('uid', 'allowed_company_ids')
+    def _compute_branch_stock_request_count(self):
+        for order in self:
+            order.branch_stock_request_count = (
+                len(order._get_branch_stock_requests())
+                if order.id and self.env['branch.purchase.request'].has_access('read') else 0
+            )
+
+    def action_view_branch_stock_requests(self):
+        self.ensure_one()
+        self.check_access('read')
+        requests = self._get_branch_stock_requests()
+        if len(requests) == 1:
+            return requests.get_formview_action()
+        return {
+            'type': 'ir.actions.act_window', 'name': _('Solicitudes de resurtido'),
+            'res_model': 'branch.purchase.request', 'view_mode': 'list,form',
+            'domain': [('id', 'in', requests.ids)],
+        }
+
     def action_check_branch_stock(self):
+        return self._create_branch_stock_lookup().action_refresh()
+
+    def _create_branch_stock_lookup(self):
         self.ensure_one()
         self.check_access('read')
         products = self.order_lines_for_stock_check().product_id.filtered('is_storable')
         lines = self.order_lines_for_stock_check()
         if not products:
             raise UserError(_('Agrega al menos un producto inventariable a la orden para consultar su disponibilidad.'))
-        wizard = self.env['product.stock.lookup'].with_context(
+        return self.env['product.stock.lookup'].with_context(
             default_sale_order_id=self.id,
             default_company_id=self.company_id.id,
             default_product_id=products[:1].id,
@@ -438,4 +478,8 @@ class ProductStockLookupSaleOrder(models.Model):
             default_product_tmpl_id=False,
             default_warehouse_id=False,
         ).create({})
+
+    def _request_waiting_delivery_stock(self):
+        wizard = self._create_branch_stock_lookup()
+        wizard._ensure_supply_request(automatic=True)
         return wizard.action_refresh()

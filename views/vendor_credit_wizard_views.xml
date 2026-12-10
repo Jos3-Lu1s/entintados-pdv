@@ -32,7 +32,11 @@
 
                 <div class="oe_title mb-4">
                     <div class="text-muted mb-1">NOTA DE CRÉDITO AGRUPADA</div>
-                    <h1><field name="name" readonly="1"/></h1>
+                    <field name="supplier_reference_required" invisible="1"/>
+                    <h1>
+                        <field name="supplier_reference" required="supplier_reference_required"
+                               readonly="state != 'draft' and supplier_reference" placeholder="Folio de referencia"/>
+                    </h1>
                     <p class="text-muted">Selecciona las facturas del proveedor y define el importe a acreditar.</p>
                 </div>
 
@@ -42,13 +46,16 @@
                         <field name="company_id" string="Compañía" readonly="state != 'draft'" groups="base.group_multi_company"/>
                         <field name="company_id" invisible="1"/>
                         <field name="currency_id" string="Moneda" readonly="state != 'draft'" options="{'no_create': True}"/>
-                        <field name="reason_id" invisible="1"/>
                     </group>
                     <group string="Datos de la nota">
-                        <field name="supplier_reference_required" invisible="1"/>
-                        <field name="supplier_reference" required="supplier_reference_required" readonly="state != 'draft' and supplier_reference" placeholder="Folio de la nota del proveedor"/>
+                        <field name="name" string="Identificador interno" readonly="1"/>
                         <field name="journal_id" readonly="state != 'draft'" domain="[('type', '=', 'purchase'), ('company_id', '=', company_id)]" options="{'no_create': True}"/>
                         <field name="date" readonly="state != 'draft'"/>
+                        <field name="reason_id" string="Motivo general" readonly="state != 'draft'"
+                               invisible="state != 'draft' and not reason_id"
+                               domain="[('active', '=', True), '|', ('company_id', '=', False), ('company_id', '=', company_id)]"
+                               options="{'no_create': True, 'no_open': True}"
+                               placeholder="Selecciona un motivo para todas las facturas"/>
                         <field name="reason" readonly="1" invisible="1"/>
                         <field name="operation_type" invisible="1"/>
                         <field name="has_material_returns" invisible="1"/>
@@ -65,7 +72,8 @@
                     <i class="fa fa-info-circle mt-1" title="Información" aria-hidden="true"/>
                     <div>
                         Se generará una nota por cada factura seleccionada, con contabilización y conciliación automáticas.
-                        Los importes incluyen impuestos. Si existe un pago ajustable, se recalcula para liquidar la factura.
+                        Los importes incluyen impuestos. Los pagos agrupados se conservan y la nota se aplica al saldo pendiente.
+                        Los pagos individuales que permiten ajuste se pueden recalcular para liquidar la factura.
                         Si la factura no tiene pagos, la nota reduce su saldo pendiente.
                     </div>
                 </div>
@@ -93,12 +101,13 @@
                                domain="[('move_type', '=', 'in_invoice'), ('state', '=', 'posted'), ('payment_state', 'in', ['not_paid', 'partial']), ('amount_residual', '&gt;', 0), ('partner_id', '=', parent.partner_id), ('company_id', '=', parent.company_id), ('currency_id', '=', parent.currency_id)]"/>
                         <field name="effective_reason_id" required="selected" options="{'no_create': True}"
                                domain="[('active', '=', True), '|', ('company_id', '=', False), ('company_id', '=', parent.company_id)]"/>
+                        <field name="selected_reason_id" column_invisible="True"/>
                         <field name="operation_type" column_invisible="True"/>
-                        <field name="residual"/>
-                        <field name="amount" readonly="not selected" force_save="1"/>
-                        <field name="payment_to_adjust_id" optional="show"/>
-                        <field name="proposed_payment_amount"/>
-                        <field name="invoice_total" readonly="1"/>
+                        <field name="invoice_total" string="Monto original" readonly="1"/>
+                        <field name="applied_payment_amount"/>
+                        <field name="residual" string="Saldo deudor"/>
+                        <field name="amount" string="Importe a aplicar" readonly="not selected" force_save="1"/>
+                        <field name="final_balance"/>
                     </list>
                 </field>
                 <group string="Material a devolver" invisible="not has_material_returns">
@@ -124,7 +133,7 @@
                     <field name="amount_withholding" widget="monetary" invisible="amount_withholding == 0"/>
                     <field name="amount_tax" widget="monetary" invisible="amount_other_taxes == 0 and amount_withholding == 0"/>
                     <field name="amount_rounding" widget="monetary" invisible="amount_rounding == 0"/>
-                    <field name="amount_total" widget="monetary" class="oe_subtotal_footer_separator" readonly="state != 'draft'"/>
+                    <field name="amount_total" widget="monetary" class="oe_subtotal_footer_separator" readonly="1"/>
                 </group>
                 </sheet>
                 <chatter/>
@@ -139,9 +148,8 @@
                 <header>
                     <button name="action_preview_all_distributed_credits" type="object" string="Ver reporte general" display="always"/>
                 </header>
-                <field name="name"/>
+                <field name="supplier_reference"/>
                 <field name="date"/>
-                <field name="supplier_reference" optional="show"/>
                 <field name="reason_id"/>
                 <field name="partner_id" domain="[('distributed_notes', '=', True)]"/>
                 <field name="company_id" groups="base.group_multi_company"/>

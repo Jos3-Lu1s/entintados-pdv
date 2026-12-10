@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="product_stock_report_product_details" model="ir.ui.view">
+        <field name="name">product.product.stock.report.product.details</field>
+        <field name="model">product.product</field>
+        <field name="inherit_id" ref="stock_account.product_product_stock_tree_inherit_stock_account"/>
+        <field name="arch" type="xml">
+            <xpath expr="//list" position="attributes">
+                <attribute name="js_class">entintados_stock_report_list</attribute>
+            </xpath>
+            <xpath expr="//list/field[@name='display_name']" position="replace">
+                <field name="default_code"/>
+                <field name="stock_report_product_name"/>
+            </xpath>
+            <xpath expr="//list/field[@name='avg_cost']" position="before">
+                <field name="lst_price" string="Precio de venta"/>
+            </xpath>
+            <xpath expr="//list/field[@name='uom_id']" position="after">
+                <field name="scheme_id" string="Esquema del producto"/>
+                <field name="lines_product_id" string="Línea del producto"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>

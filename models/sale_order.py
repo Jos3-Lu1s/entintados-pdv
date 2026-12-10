@@ -836,8 +836,10 @@ class SaleOrder(models.Model):
             except SaleStockShortage:
                 order.delivery_waiting_stock = True
                 result = super(SaleOrder, order.with_context(skip_procurement=True)).action_confirm()
-                if len(self) == 1 and order.state == 'sale' and not order._has_pending_pos_delivery():
-                    result = order.action_check_branch_stock()
+                if order.state == 'sale' and not order._has_pending_pos_delivery():
+                    availability = order._request_waiting_delivery_stock()
+                    if len(self) == 1:
+                        result = availability
             else:
                 if order.delivery_waiting_stock:
                     order.delivery_waiting_stock = False
