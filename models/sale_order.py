@@ -422,10 +422,11 @@ class SaleOrder(models.Model):
 
         Reproduce `_program_check_compute_points` del core, salvo el mínimo: una línea en promoción
         cuenta sin ese descuento. Solo aplica a programas de pedido actual, sin puntos divididos.
+        Cada línea aporta según `_promotion_line_weight`: un entintado puede aportar solo la parte
+        de su base o, con una regla de entintado, su importe completo.
         """
         self.ensure_one()
         lines = self.order_line.filtered(lambda line: not line.combo_item_id)
-        qty_lines = lines.filtered(lambda line: line.product_id and not line.reward_id)
         products = self.order_line.product_id
         products_per_rule = program._get_valid_products(products)
         points = None
@@ -439,22 +440,35 @@ class SaleOrder(models.Model):
             if rule.mode == 'with_code' and rule not in self.code_enabled_rule_ids:
                 continue
             rule_products = products_per_rule.get(rule, products.browse())
-            if not rule_products:
+            if not rule_products and not rule.tint_target:
                 continue
-            # Las recompensas automáticas y las del propio programa no cuentan para su mínimo.
-            amount_lines = lines.filtered(
-                lambda line: line.product_id in rule_products and not (
-                    line.reward_id.reward_type == 'discount'
-                    and (line.reward_id.program_id.trigger == 'auto' or line.reward_id.program_id == program)
-                )
-            )
-            amounts = [threshold_amounts[price_line] for price_line in amount_lines._get_lines_with_price_batch()]
-            untaxed = float_round(sum(amount[0] for amount in amounts), precision_digits=precision)
-            taxed = float_round(sum(amount[1] for amount in amounts), precision_digits=precision)
+            # El mismo criterio que la caja: `any_product` de pos_loyalty.
+            has_product_filter = not rule.tint_target and not rule.any_product
+            untaxed = taxed = qty = 0.0
+            matched = False
+            for line in lines:
+                counts, factor = rule._promotion_line_weight(line, rule_products, has_product_filter)
+                if not counts:
+                    continue
+                matched = True
+                if line.product_id and not line.reward_id:
+                    qty += line.product_uom_qty
+                # Las recompensas automáticas y las del propio programa no cuentan para su mínimo.
+                if line.reward_id.reward_type == 'discount' and (
+                    line.reward_id.program_id.trigger == 'auto' or line.reward_id.program_id == program
+                ):
+                    continue
+                for price_line in line._get_lines_with_price():
+                    amount_untaxed, amount_taxed = threshold_amounts[price_line]
+                    untaxed += amount_untaxed * factor
+                    taxed += amount_taxed * factor
+            if rule.tint_target and not matched:
+                continue
+            untaxed = float_round(untaxed, precision_digits=precision)
+            taxed = float_round(taxed, precision_digits=precision)
             minimum = rule._compute_amount(self.currency_id)
             if minimum > (taxed if rule.minimum_amount_tax_mode == 'incl' else untaxed):
                 continue
-            qty = sum(qty_lines.filtered(lambda line: line.product_id in rule_products).mapped('product_uom_qty'))
             if qty < rule.minimum_qty:
                 continue
             points = points or 0.0
@@ -519,12 +533,13 @@ class SaleOrder(models.Model):
             # La promoción de pedido es de todo o nada: no convive con la de un producto.
             rewards = rewards.filtered(lambda reward: reward.discount_applicability == 'order')
         for reward in rewards:
-            reward_lines = eligible_lines
-            if reward.discount_applicability == 'specific':
+            # El dominio se evalúa una vez por recompensa; el entintado se evalúa por línea.
+            products = None
+            if reward.discount_applicability == 'specific' and not reward.tint_target:
                 products = eligible_lines.product_id.filtered_domain(reward._get_discount_product_domain())
-                reward_lines = eligible_lines.filtered(lambda line: line.product_id in products)
-            for line in reward_lines:
-                result[line] |= reward
+            for line in eligible_lines:
+                if reward._promotion_line_kind(line, covered_products=products):
+                    result[line] |= reward
         return result
 
     def _set_order_promotion(self, reward):
@@ -574,9 +589,9 @@ class SaleOrder(models.Model):
         if self._is_promotion_reward_current(reward):
             if not line._admits_line_promotion():
                 return _("la línea ya no la admite")
-            if reward.discount_applicability == 'specific' and not line.product_id.filtered_domain(
-                reward._get_discount_product_domain()
-            ):
+            if reward.discount_applicability == 'specific' and not reward._promotion_line_kind(line):
+                if reward.tint_target:
+                    return _("el entintado ya no la admite")
                 return _("el producto ya no la admite")
         return self._get_order_promotion_loss_reason(reward)
 
@@ -632,7 +647,7 @@ class SaleOrder(models.Model):
             for line in promo_lines:
                 reward = line.promo_reward_id
                 values = line._line_promotion_values(reward)
-                discount_changed = float_compare(line.discount, reward.discount, precision_digits=digits)
+                discount_changed = float_compare(line.discount, values['discount'], precision_digits=digits)
                 if discount_changed:
                     notices.append({
                         'title': _("Promoción actualizada: %s", line.product_id.display_name),
@@ -640,7 +655,7 @@ class SaleOrder(models.Model):
                             "La línea %(product)s cambió su promoción %(program)s a %(discount)s %%.",
                             product=line.product_id.display_name,
                             program=reward.program_id.name,
-                            discount=reward.discount,
+                            discount=values['discount'],
                         ),
                         'line_id': line.id,
                         'action_type': 'update',
@@ -721,7 +736,7 @@ class SaleOrder(models.Model):
     def _update_programs_and_rewards(self):
         # Restaurar % de promociones antes de que el core evalúe puntos y recompensas
         for line in self.order_line.filtered('promo_reward_id'):
-            discount = line.promo_reward_id.discount
+            discount = line.promo_reward_id._promotion_line_discount(line)
             if discount and line.discount != discount:
                 line._promotion_writer().write({'discount': discount, 'technical_discount': discount})
         # El core puede reescribir o recrear las líneas de regalo: se compara por recompensa.
@@ -755,8 +770,8 @@ class SaleOrder(models.Model):
 
     def _apply_best_line_promotions(self):
         """«Promociones»: si hay una promoción de pedido disponible, activa la de mayor % en todas
-        las líneas. Si no, aplica a cada línea la promoción de su producto de mayor %, solo si
-        supera su descuento actual. Devuelve las líneas que cambiaron."""
+        las líneas. Si no, aplica a cada línea la promoción de mayor % efectivo sobre la línea, solo
+        si supera su descuento actual. Devuelve las líneas que cambiaron."""
         self.ensure_one()
         candidate = self._get_order_promotion_rewards()._sorted_by_line_promotion_discount()[:1]
         if candidate:
@@ -767,9 +782,9 @@ class SaleOrder(models.Model):
             for line, rewards in self._get_line_promotion_rewards().items():
                 best = rewards.filtered(
                     lambda reward: reward.discount_applicability == 'specific'
-                )._sorted_by_line_promotion_discount()[:1]
+                )._sorted_by_line_promotion_discount(line)[:1]
                 if best and best != line.promo_reward_id and float_compare(
-                    best.discount, line.discount, precision_digits=digits
+                    best._promotion_line_discount(line), line.discount, precision_digits=digits
                 ) > 0:
                     lines_by_reward[best] |= line
             for reward, lines in lines_by_reward.items():

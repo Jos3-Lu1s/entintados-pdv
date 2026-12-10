@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 
+from collections import defaultdict
+
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError, ValidationError
 from odoo.tools import float_compare, format_amount
@@ -1319,6 +1321,14 @@ class SaleOrderLine(models.Model):
             and self.product_id != self.company_id.sale_discount_product_id
         )
 
+    def _promotion_tint_target(self):
+        """(base, color) si la línea es un entintado; None en otro caso."""
+        return None
+
+    def _tint_base_share(self):
+        """Parte de la base en el precio de lista de un entintado; 1 en cualquier otra línea."""
+        return 1.0
+
     def _get_line_promotion_block_reason(self):
         """Motivo por el que una línea listada no puede tomar una promoción."""
         self.ensure_one()
@@ -1348,12 +1358,16 @@ class SaleOrderLine(models.Model):
         'order_id.order_line.promo_reward_id', 'order_id.order_promo_reward_id',
     )
     def _compute_promo_available(self):
-        def option(reward, difference, applied):
+        def option(reward, difference, applied, line=None):
+            # En un entintado, la promoción de la base muestra su % y el que deja en el entintado.
+            is_base_on_tint = bool(line and line._promotion_tint_target() and reward._promotion_line_kind(line) == 'base')
             return {
                 'reward_id': reward.id,
                 'name': reward.program_id.name,
                 'target': reward._get_reward_target_label(),
-                'discount': reward.discount,
+                'discount': reward._promotion_line_discount(line) if line else reward.discount,
+                'reward_discount': reward.discount,
+                'kind': 'base' if is_base_on_tint else reward.discount_applicability,
                 'difference': difference,
                 'applied': applied,
                 'scope': reward.discount_applicability,
@@ -1391,8 +1405,8 @@ class SaleOrderLine(models.Model):
 
                 line.promo_available_count = len(rewards)
                 options = [
-                    option(reward, difference(reward.discount), reward == applied)
-                    for reward in (rewards | applied)._sorted_by_line_promotion_discount()
+                    option(reward, difference(reward._promotion_line_discount(line)), reward == applied, line)
+                    for reward in (rewards | applied)._sorted_by_line_promotion_discount(line)
                 ]
                 fallback = line._promotion_fallback_hint(price_lines, difference) if applied else False
                 if fallback:
@@ -1469,11 +1483,15 @@ class SaleOrderLine(models.Model):
         return self.with_context(skip_manual_discount_breakdown=True)
 
     def _line_promotion_values(self, reward):
+        discount = reward._promotion_line_discount(self)
+        name = reward.program_id.name
+        if self._promotion_tint_target() and reward._promotion_line_kind(self) == 'base':
+            name = _("Promo base: %s", name)
         return {
-            'discount': reward.discount,
-            'technical_discount': reward.discount,
+            'discount': discount,
+            'technical_discount': discount,
             'pricing_rule_type': 'promo',
-            'pricing_rule_origin': format_origin_badge(reward.program_id.name, reward.discount),
+            'pricing_rule_origin': format_origin_badge(name, discount),
             'pricing_rule_id': False,
             'promo_reward_id': reward.id,
         }
@@ -1492,8 +1510,14 @@ class SaleOrderLine(models.Model):
         self._write_line_promotion(reward)
 
     def _write_line_promotion(self, reward):
-        """Escribe `reward` en las líneas sin validar que se les ofrezca: el llamador ya lo hizo."""
-        self._promotion_writer().write(self._line_promotion_values(reward))
+        """Escribe `reward` en las líneas sin validar que se les ofrezca: el llamador ya lo hizo.
+        Cada línea lleva su propio % efectivo, así que se agrupan por valores."""
+        by_values = defaultdict(lambda: self.browse())
+        for line in self:
+            values = line._line_promotion_values(reward)
+            by_values[tuple(sorted(values.items()))] |= line
+        for values, lines in by_values.items():
+            lines._promotion_writer().write(dict(values))
 
     def _drop_line_promotion(self):
         """Quita la promoción de las líneas y las devuelve a su acuerdo vigente."""

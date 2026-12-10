@@ -287,6 +287,33 @@ class TestPosPricingPersistence(TransactionCase):
         self.assertEqual(colorant_line.combo_parent_id.product_id, self.base)
         self.assertEqual(colorant_line.discount, 10.0)
 
+    def test_tinted_base_with_base_promotion_share_accepted(self):
+        # La promoción de la base del 10 % deja en el entintado solo la parte de la base (8 %).
+        reward = self.env['loyalty.reward'].create({
+            'program_id': self.program.id,
+            'reward_type': 'discount',
+            'discount': 10.0,
+            'discount_mode': 'percent',
+            'discount_applicability': 'specific',
+            'discount_product_ids': [Command.set(self.base.ids)],
+        })
+        lines, mapping = self._tinted(
+            base_values={'discount': 8.0, 'pricing_rule_type': 'promo',
+                         'pricing_rule_origin': 'Promo base: Promoción PDV precios · 8%',
+                         'promo_reward_id': reward.id},
+            colorant_values={'discount': 8.0, 'pricing_rule_type': 'none'},
+        )
+        order = self._sync(lines, mapping)
+        base_line = order.lines.filtered(lambda line: line.product_id == self.base)
+        self.assertEqual((base_line.discount, base_line.promo_reward_id), (8.0, reward))
+
+    def test_tint_targets_loaded_in_pos(self):
+        config = self.session.config_id
+        for model in ('loyalty.rule', 'loyalty.reward'):
+            fields = self.env[model]._load_pos_data_fields(config)
+            for field in ('tint_target', 'tint_base_product_id', 'tint_color_id'):
+                self.assertIn(field, fields, model)
+
     # --- Combos (C4 y C7) -----------------------------------------------
 
     def test_combo_items_with_package_promotion_accepted(self):

@@ -5,9 +5,12 @@ import {
     availablePromotionRewards,
     bestPromotionPlan,
     linePromotionInfo,
+    linePromotionBadge,
+    linePromotionDiscount,
     lineRewards,
     programPoints,
     promotionLineCount,
+    rewardLineKind,
 } from "@entintados_pdv/app/utils/promotion_rules";
 
 // Datos planos con la forma de los modelos del PDV: sin `setupPosEnv`, los modelos propios
@@ -299,6 +302,8 @@ describe("entintados_pdv: promotion_rules", () => {
                     name: "Promo TK",
                     target: "",
                     discount: 20,
+                    reward_discount: 20,
+                    kind: "specific",
                     difference: 10,
                     applied: false,
                     scope: "specific",
@@ -364,6 +369,8 @@ describe("entintados_pdv: promotion_rules", () => {
                         name: "Promo TK",
                         target: "",
                         discount: 20,
+                        reward_discount: 20,
+                        kind: "specific",
                         difference: 0,
                         applied: true,
                         scope: "specific",
@@ -392,6 +399,142 @@ describe("entintados_pdv: promotion_rules", () => {
             const orderRecord = order([packageLine, ...items], [promo], { currency });
             const none = () => ({ type: "none", originLabel: "" });
             expect(info(orderRecord, packageLine, none).options[0].difference).toBe(200);
+        });
+    });
+    describe("entintados", () => {
+        // Base a 240 y 30 puntos de colorante a 2 (lista 300): la base es el 80 %.
+        const BASE = product(8, { tint_role: "base", lst_price: 240 });
+        const OTHER_BASE = product(9, { tint_role: "base", lst_price: 240 });
+        const COLORANT = product(20, { tint_role: "colorant", lst_price: 2 });
+        const COLOR = { id: 50 };
+        const OTHER_COLOR = { id: 51 };
+        const currency = { round: (value) => Math.round(value * 100) / 100 };
+
+        function tint(base = BASE, color = COLOR, values = {}) {
+            const parent = line(base, { untaxed: 300, tint_color_id: color, ...values });
+            const child = line(COLORANT, { untaxed: 0, unit_points: 30, combo_parent_id: parent });
+            parent.combo_line_ids = [child];
+            return parent;
+        }
+
+        function tintReward(id, discount, { base = false, color = false } = {}) {
+            return {
+                id,
+                discount,
+                discount_applicability: "specific",
+                tint_target: true,
+                tint_base_product_id: base,
+                tint_color_id: color,
+            };
+        }
+
+        test("la promoción de entintado alcanza solo al entintado que coincide", () => {
+            const promo = program(1, { name: "Tinta", rewards: [tintReward(11, 10, { base: BASE, color: COLOR })] });
+            const reward = promo.reward_ids[0];
+            const match = tint();
+            const otherColor = tint(BASE, OTHER_COLOR);
+            const otherBase = tint(OTHER_BASE);
+            const plainBase = line(BASE, { untaxed: 240 });
+            const orderRecord = order([match, otherColor, otherBase, plainBase], [promo]);
+            const available = lineRewards(orderRecord);
+            expect(available.get(match)).toEqual([reward]);
+            for (const orderLine of [otherColor, otherBase, plainBase]) {
+                expect(available.get(orderLine)).toEqual([]);
+            }
+            expect(linePromotionDiscount(reward, match)).toBe(10);
+            expect(linePromotionBadge(reward, match)).toBe("Tinta · 10%");
+        });
+
+        test("solo base, solo color y todos", () => {
+            const promo = program(1, {
+                name: "Tinta",
+                rewards: [
+                    tintReward(11, 10, { base: BASE }),
+                    tintReward(12, 10, { color: COLOR }),
+                    tintReward(13, 10),
+                ],
+            });
+            const match = tint();
+            const otherBase = tint(OTHER_BASE);
+            const available = lineRewards(order([match, otherBase], [promo]));
+            expect(available.get(match).map((reward) => reward.id)).toEqual([11, 12, 13]);
+            expect(available.get(otherBase).map((reward) => reward.id)).toEqual([12, 13]);
+        });
+
+        test("la promoción de la base descuenta solo la parte de la base", () => {
+            const promo = program(1, {
+                name: "Esp",
+                rewards: [{ id: 11, discount: 10, discount_applicability: "specific", all_discount_product_ids: [BASE] }],
+            });
+            const reward = promo.reward_ids[0];
+            const tinted = tint();
+            const plainBase = line(BASE, { untaxed: 240 });
+            order([tinted, plainBase], [promo]);
+            expect(rewardLineKind(reward, tinted)).toBe("base");
+            expect(linePromotionDiscount(reward, tinted)).toBe(8);
+            expect(linePromotionBadge(reward, tinted)).toBe("Promo base: Esp · 8%");
+            expect(linePromotionDiscount(reward, plainBase)).toBe(10);
+            expect(linePromotionBadge(reward, plainBase)).toBe("Esp · 10%");
+        });
+
+        test("una cotización de Ventas trae la parte de la base en su snapshot", () => {
+            const promo = program(1, {
+                name: "Esp",
+                rewards: [{ id: 11, discount: 10, discount_applicability: "specific", all_discount_product_ids: [BASE] }],
+            });
+            const tinted = tint(BASE, COLOR, {
+                sale_order_line_id: { tint_snapshot: { base_list_price: 340, colorants_list_price: 60 } },
+            });
+            order([tinted], [promo]);
+            expect(linePromotionDiscount(promo.reward_ids[0], tinted)).toBe(8.5);
+        });
+
+        test("el selector ordena por % efectivo y el botón elige el mayor", () => {
+            const promo = program(1, {
+                name: "Esp",
+                rewards: [
+                    { id: 11, discount: 10, discount_applicability: "specific", all_discount_product_ids: [BASE] },
+                    tintReward(12, 9),
+                ],
+            });
+            const tinted = tint();
+            const orderRecord = order([tinted], [promo], { currency });
+            const options = linePromotionInfo(orderRecord, tinted, { agreementFor: () => ({ type: "none" }) }).options;
+            expect(options.map((option) => [option.reward_id, option.kind, option.discount, option.reward_discount]))
+                .toEqual([[12, "specific", 9, 9], [11, "base", 8, 10]]);
+            expect(options[1].difference).toBe(24);
+            expect(bestPromotionPlan(orderRecord).lines.get(tinted).id).toBe(12);
+        });
+
+        test("regla de productos: cuenta los envases y solo la parte de la base", () => {
+            const rule = { any_product: false, validProductIds: new Set([BASE.id]) };
+            const byAmount = program(1, { rules: [{ ...rule, minimum_amount: 500 }] });
+            const byQty = program(2, { rules: [{ ...rule, minimum_qty: 3 }] });
+            const lines = [tint(), tint()];
+            expect(programPoints(order(lines, [byAmount]), byAmount)).toBe(null);
+            expect(programPoints(order(lines, [byQty]), byQty)).toBe(null);
+            lines.push(tint());
+            expect(programPoints(order(lines, [byAmount]), byAmount)).toBe(1);
+            expect(programPoints(order(lines, [byQty]), byQty)).toBe(1);
+        });
+
+        test("regla de entintado: el importe completo del que coincide; la base sola no cuenta", () => {
+            const promo = program(1, {
+                rules: [{ any_product: false, tint_target: true, tint_base_product_id: BASE, tint_color_id: COLOR,
+                          minimum_amount: 500 }],
+            });
+            const lines = [tint(), line(BASE, { untaxed: 720, qty: 3 }), tint(BASE, OTHER_COLOR)];
+            expect(programPoints(order(lines, [promo]), promo)).toBe(null);
+            lines.push(tint());
+            expect(programPoints(order(lines, [promo]), promo)).toBe(1);
+        });
+
+        test("regla sin filtro: el importe completo del entintado", () => {
+            const promo = program(1, { rules: [{ minimum_amount: 590 }] });
+            const lines = [tint()];
+            expect(programPoints(order(lines, [promo]), promo)).toBe(null);
+            lines.push(tint());
+            expect(programPoints(order(lines, [promo]), promo)).toBe(1);
         });
     });
 });

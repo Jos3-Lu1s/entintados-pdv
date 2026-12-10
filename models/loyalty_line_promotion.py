@@ -3,14 +3,27 @@
 import ast
 from collections import Counter
 
-from odoo import api, fields, models
+from odoo import Command, _, api, fields, models
+from odoo.exceptions import ValidationError
+from odoo.fields import Domain
+from odoo.tools import float_round
 
 LINE_PROMOTION_PROGRAM_TYPES = ('promotion',)
 LINE_PROMOTION_APPLICABILITIES = ('order', 'specific')
+# Filtros nativos que una recompensa de entintado no usa.
+REWARD_PRODUCT_FILTERS = {
+    'discount_product_ids': [Command.clear()],
+    'discount_product_category_id': False,
+    'discount_product_tag_id': False,
+    'discount_product_domain': '[]',
+    'lines_product_id': False,
+    'scheme_id': False,
+}
 
 
 class LoyaltyReward(models.Model):
-    _inherit = 'loyalty.reward'
+    _name = 'loyalty.reward'
+    _inherit = ['loyalty.reward', 'tint.target.mixin']
 
     lines_product_id = fields.Many2one(
         'lines.product',
@@ -29,12 +42,13 @@ class LoyaltyReward(models.Model):
         compute='_compute_reward_target_label',
     )
 
-    @api.depends('lines_product_id', 'scheme_id', 'discount_applicability', 'discount_product_ids', 'discount_product_category_id', 'discount_product_tag_id')
+    @api.depends('lines_product_id', 'scheme_id', 'discount_applicability', 'discount_product_ids', 'discount_product_category_id', 'discount_product_tag_id',
+                 'tint_target', 'tint_base_product_id', 'tint_color_id')
     def _compute_reward_target_label(self):
         for record in self:
             record.reward_target_label = record._get_reward_target_label()
 
-    @api.depends('lines_product_id', 'scheme_id')
+    @api.depends('lines_product_id', 'scheme_id', 'tint_target', 'tint_base_product_id', 'tint_color_id')
     def _compute_description(self):
         super()._compute_description()
         for reward in self:
@@ -42,6 +56,32 @@ class LoyaltyReward(models.Model):
                 target = reward._get_reward_target_label()
                 if target:
                     reward.description = f"{reward.discount:g}% en {target}"
+
+    @api.depends('tint_target')
+    def _compute_all_discount_product_ids(self):
+        super()._compute_all_discount_product_ids()
+
+    def _get_discount_product_domain(self):
+        # Una recompensa de entintado no alcanza productos en el flujo nativo: solo vive en la
+        # promoción por línea, que la evalúa contra la base y el color del entintado.
+        if self.tint_target:
+            return Domain.FALSE
+        return super()._get_discount_product_domain()
+
+    @api.constrains('tint_target', 'reward_type', 'discount_mode', 'discount_applicability', 'discount_max_amount', 'program_id')
+    def _check_tint_reward(self):
+        for reward in self.filtered('tint_target'):
+            if not reward._is_line_promotion() or reward.discount_applicability != 'specific':
+                raise ValidationError(_(
+                    'Solo un descuento porcentual sobre productos específicos, sin tope, de un programa de '
+                    'promoción puede aplicarse a entintados.'
+                ))
+
+    @api.onchange('tint_target')
+    def _onchange_tint_target(self):
+        super()._onchange_tint_target()
+        for reward in self.filtered('tint_target'):
+            reward.update(REWARD_PRODUCT_FILTERS)
 
     @api.onchange('lines_product_id')
     def _onchange_lines_product_id(self):
@@ -71,6 +111,9 @@ class LoyaltyReward(models.Model):
     @api.model_create_multi
     def create(self, vals_list):
         for vals in vals_list:
+            if vals.get('tint_target'):
+                vals.update(REWARD_PRODUCT_FILTERS)
+                continue
             if vals.get('lines_product_id') and not vals.get('scheme_id'):
                 line = self.env['lines.product'].browse(vals['lines_product_id'])
                 if line.exists() and line.scheme:
@@ -83,7 +126,9 @@ class LoyaltyReward(models.Model):
         return super().create(vals_list)
 
     def write(self, vals):
-        if vals.get('lines_product_id') and 'scheme_id' not in vals:
+        if vals.get('tint_target'):
+            vals = {**vals, **REWARD_PRODUCT_FILTERS}
+        elif vals.get('lines_product_id') and 'scheme_id' not in vals:
             line = self.env['lines.product'].browse(vals['lines_product_id'])
             if line.exists() and line.scheme:
                 vals['scheme_id'] = line.scheme.id
@@ -102,6 +147,8 @@ class LoyaltyReward(models.Model):
         self.ensure_one()
         if self.discount_applicability == 'order':
             return ""
+        if self.tint_target:
+            return self._tint_target_label()
         if self.lines_product_id:
             return f"Línea: {self.lines_product_id.name}"
         if self.scheme_id:
@@ -152,9 +199,42 @@ class LoyaltyReward(models.Model):
         remaining = self - rewards_in_use
         return super(LoyaltyReward, remaining).unlink() if remaining else True
 
-    def _sorted_by_line_promotion_discount(self):
-        """Mayor % primero: el orden con el que se elige y se ofrece una promoción por línea."""
-        return self.sorted(key=lambda reward: (-reward.discount, reward.id))
+    def _promotion_line_kind(self, line, covered_products=None):
+        """Cómo alcanza la recompensa a `line`: 'order' (pedido), 'tint' (entintado que coincide),
+        'base' (el producto de la línea, que en un entintado es su base) o False.
+
+        `covered_products` evita volver a evaluar el dominio cuando el llamador ya lo hizo.
+        """
+        self.ensure_one()
+        if self.discount_applicability == 'order':
+            return 'order'
+        tint = line._promotion_tint_target()
+        if self.tint_target:
+            return 'tint' if tint and self._matches_tint(*tint) else False
+        if covered_products is None:
+            covered_products = line.product_id.filtered_domain(self._get_discount_product_domain())
+        if line.product_id not in covered_products:
+            return False
+        # Un entintado sin precio de lista de la base no tiene parte que descontar.
+        if tint and not line._tint_base_share():
+            return False
+        return 'base'
+
+    def _promotion_line_discount(self, line):
+        """% que la recompensa deja en el descuento de `line`. La promoción de la base sobre un
+        entintado descuenta solo la parte de la base del precio del entintado."""
+        self.ensure_one()
+        if line._promotion_tint_target() and self._promotion_line_kind(line) == 'base':
+            digits = self.env['decimal.precision'].precision_get('Discount')
+            return float_round(self.discount * line._tint_base_share(), precision_digits=digits)
+        return self.discount
+
+    def _sorted_by_line_promotion_discount(self, line=None):
+        """Mayor % primero: el orden con el que se elige y se ofrece una promoción por línea. Con
+        `line`, el % efectivo sobre esa línea."""
+        def discount(reward):
+            return reward._promotion_line_discount(line) if line else reward.discount
+        return self.sorted(key=lambda reward: (-discount(reward), reward.id))
 
     def _is_line_promotion(self):
         """Recompensa que se elige por línea y vive en su `discount`, sin línea de recompensa.
@@ -174,7 +254,7 @@ class LoyaltyReward(models.Model):
     @api.model
     def _load_pos_data_fields(self, config):
         fields = super()._load_pos_data_fields(config)
-        extra = ['lines_product_id', 'scheme_id', 'reward_target_label']
+        extra = ['lines_product_id', 'scheme_id', 'reward_target_label', 'tint_target', 'tint_base_product_id', 'tint_color_id']
         for field in extra:
             if field not in fields:
                 fields.append(field)

@@ -6,8 +6,25 @@
         <field name="inherit_id" ref="loyalty.loyalty_reward_view_form"/>
         <field name="arch" type="xml">
             <xpath expr="//field[@name='discount_product_ids']" position="before">
-                <field name="scheme_id" options="{'no_create': True}" invisible="discount_applicability == 'order'"/>
-                <field name="lines_product_id" options="{'no_create': True}" domain="[('scheme', '=', scheme_id)] if scheme_id else []" invisible="discount_applicability == 'order'"/>
+                <field name="tint_target" invisible="program_type != 'promotion' or discount_applicability != 'specific' or discount_mode != 'percent'"/>
+                <field name="tint_base_product_type_id" invisible="1"/>
+                <field name="tint_base_product_id" options="{'no_create': True}" placeholder="Todos" invisible="not tint_target"/>
+                <field name="tint_color_id" options="{'no_create': True}" placeholder="Todos" invisible="not tint_target"
+                       domain="[('has_formula', '=', True)] + ([('base_type_ids', 'in', tint_base_product_type_id)] if tint_base_product_type_id else [])"/>
+                <field name="scheme_id" options="{'no_create': True}" invisible="discount_applicability == 'order' or tint_target"/>
+                <field name="lines_product_id" options="{'no_create': True}" domain="[('scheme', '=', scheme_id)] if scheme_id else []" invisible="discount_applicability == 'order' or tint_target"/>
+            </xpath>
+            <xpath expr="//field[@name='discount_product_domain']" position="attributes">
+                <attribute name="invisible">discount_applicability == 'order' or tint_target</attribute>
+            </xpath>
+            <xpath expr="//field[@name='discount_product_ids']" position="attributes">
+                <attribute name="invisible">discount_applicability == 'order' or tint_target</attribute>
+            </xpath>
+            <xpath expr="//field[@name='discount_product_category_id']" position="attributes">
+                <attribute name="invisible">discount_applicability == 'order' or tint_target</attribute>
+            </xpath>
+            <xpath expr="//field[@name='discount_product_tag_id']" position="attributes">
+                <attribute name="invisible">discount_applicability == 'order' or tint_target</attribute>
             </xpath>
         </field>
     </record>
@@ -20,12 +37,17 @@
             <xpath expr="//field[@name='user_has_debug']" position="after">
                 <field name="lines_product_id"/>
                 <field name="scheme_id"/>
+                <field name="tint_target"/>
+                <field name="reward_target_label"/>
             </xpath>
             <xpath expr="//t[contains(@t-if, 'specific')]" position="replace">
                 <t t-if="record.discount_applicability.raw_value === 'specific'">
-                    <t t-set="has_specific_target" t-value="record.lines_product_id.raw_value || record.scheme_id.raw_value || record.discount_product_ids.raw_value.length &gt; 0 || record.discount_product_category_id.raw_value || record.discount_product_tag_id.raw_value || (record.discount_product_domain.raw_value &amp;&amp; record.discount_product_domain.raw_value !== '[]' &amp;&amp; record.user_has_debug)"/>
+                    <t t-set="has_specific_target" t-value="record.tint_target.raw_value || record.lines_product_id.raw_value || record.scheme_id.raw_value || record.discount_product_ids.raw_value.length &gt; 0 || record.discount_product_category_id.raw_value || record.discount_product_tag_id.raw_value || (record.discount_product_domain.raw_value &amp;&amp; record.discount_product_domain.raw_value !== '[]' &amp;&amp; record.user_has_debug)"/>
                     <div t-if="has_specific_target" class="fw-bold text-decoration-underline mt-3">Applied to:</div>
 
+                    <div t-if="record.tint_target.raw_value" class="d-flex">
+                        <i class="mt-1 fa fa-tint fa-fw" title="Entintado"/> <field name="reward_target_label" class="ms-1"/>
+                    </div>
                     <div t-if="record.lines_product_id.raw_value" class="d-flex">
                         <i class="mt-1 fa fa-paint-brush fa-fw" title="Línea de producto"/> <span class="ms-1">Línea:</span><field name="lines_product_id" class="ms-1"/>
                     </div>

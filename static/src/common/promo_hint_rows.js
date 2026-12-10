@@ -4,7 +4,8 @@
  * Sin dependencias de Odoo: `translate` y `formatAmount` llegan como parámetros.
  *
  * @param {{options: {reward_id: number, name: string, target?: string, discount: number, difference: number,
- *          applied: boolean, scope: 'order'|'specific'}[],
+ *          applied: boolean, scope: 'order'|'specific', kind?: 'base'|'order'|'specific',
+ *          reward_discount?: number}[],
  *          fallback: {label: string, difference: number, scope: 'order'|'specific'}|false,
  *          from_package?: boolean}|false} info  `from_package`: producto de un combo que solo
  *          informa la promoción de su paquete.
@@ -28,11 +29,21 @@ export function promoHintLines(info, translate, formatAmount) {
     };
     // La promoción de pedido se aplica a todas las líneas, no solo a esta.
     const scopeLabel = (option) => (option.scope === "order" ? ` ${translate("(todo el pedido)")}` : "");
+    // En un entintado, la promoción de la base descuenta solo la parte de la base: se muestra su %
+    // y el que deja en el entintado.
+    const discountLabel = (option) =>
+        option.kind === "base"
+            ? `${option.reward_discount} % ${translate("(%(discount)s % del entintado)").replace(
+                  "%(discount)s",
+                  option.discount
+              )}`
+            : `${option.discount} %`;
     const rows = (info.options || []).map((option) => {
         const targetPart = option.target ? ` · ${option.target}` : "";
+        const namePart = option.kind === "base" ? `${translate("Base:")} ${option.name}` : option.name;
         return {
             key: `reward-${option.reward_id}`,
-            text: `${option.name}${targetPart} - ${option.discount} %${scopeLabel(option)}`,
+            text: `${namePart}${targetPart} - ${discountLabel(option)}${scopeLabel(option)}`,
             detail: option.applied
                 ? (info.from_package ? translate("aplicada en el paquete") : translate("aplicada"))
                 : describe(option.difference),
