@@ -8,6 +8,8 @@
 import { _t } from "@web/core/l10n/translation";
 import { isComboItem } from "@entintados_pdv/app/utils/combo_rules";
 import { agreementForLine } from "@entintados_pdv/app/utils/pricing_rules";
+import { formatOriginBadge } from "@entintados_pdv/app/utils/origin_badge";
+import { isTintedBase, tintBaseShare } from "@entintados_pdv/app/utils/tint_order";
 
 const { DateTime } = luxon;
 
@@ -92,8 +94,49 @@ function roundDown2(value) {
     return Math.floor(value * 100 + 1e-9) / 100;
 }
 
-function ruleMatches(rule, product) {
-    return Boolean(rule.any_product || (product && rule.validProductIds?.has(product.id)));
+/** Base y color del entintado de la línea, o `null` si no es un entintado. */
+export function lineTintTarget(line) {
+    if (!isTintedBase(line)) {
+        return null;
+    }
+    const recipe = line.sale_order_line_id?.tint_snapshot || {};
+    return {
+        baseId: idOf(line.product_id),
+        colorId: idOf(line.tint_color_id) || recipe.color_id || false,
+    };
+}
+
+/** Objetivo de entintado (regla o recompensa) que alcanza el entintado `tint`, como `_matches_tint`. */
+function matchesTint(target, tint) {
+    if (!target?.tint_target || !tint?.baseId) {
+        return false;
+    }
+    const baseId = idOf(target.tint_base_product_id);
+    if (baseId && baseId !== tint.baseId) {
+        return false;
+    }
+    const colorId = idOf(target.tint_color_id);
+    return !colorId || colorId === tint.colorId;
+}
+
+/**
+ * Cuánto aporta la línea al mínimo de la regla, como `_promotion_line_weight`:
+ * `{ counts, factor }`. Una regla de entintado cuenta el entintado que coincide completo; una
+ * regla con filtro de productos que incluye la base cuenta solo la parte de la base.
+ */
+export function ruleLineWeight(rule, line) {
+    const tint = lineTintTarget(line);
+    if (rule.tint_target) {
+        return matchesTint(rule, tint) ? { counts: true, factor: 1 } : { counts: false, factor: 0 };
+    }
+    const product = line.product_id;
+    if (!(rule.any_product || (product && rule.validProductIds?.has(product.id)))) {
+        return { counts: false, factor: 0 };
+    }
+    if (tint && !rule.any_product) {
+        return { counts: true, factor: tintBaseShare(line) };
+    }
+    return { counts: true, factor: 1 };
 }
 
 /**
@@ -103,38 +146,44 @@ function ruleMatches(rule, product) {
  */
 export function programPoints(order, program) {
     const lines = orderLines(order).filter((line) => !line.combo_parent_id);
-    const qtyLines = lines.filter((line) => line.product_id && !line.reward_id);
     const activatedRules = order.uiState?.codeActivatedProgramRules || [];
     let points = null;
     for (const rule of program.rule_ids || []) {
         if (rule.mode === "with_code" && !activatedRules.includes(rule.id)) {
             continue;
         }
-        // Las recompensas automáticas y las del propio programa no cuentan para su mínimo.
-        const amountLines = lines.filter((line) => {
-            if (!ruleMatches(rule, line.product_id)) {
-                return false;
-            }
-            const reward = line.reward_id;
-            return !(
-                reward?.reward_type === "discount" &&
-                (reward.program_id?.trigger === "auto" || idOf(reward.program_id) === program.id)
-            );
-        });
         let untaxed = 0;
         let taxed = 0;
-        for (const line of amountLines) {
+        let qty = 0;
+        let matched = false;
+        for (const line of lines) {
+            const { counts, factor } = ruleLineWeight(rule, line);
+            if (!counts) {
+                continue;
+            }
+            matched = true;
+            if (line.product_id && !line.reward_id) {
+                qty += Number(line.qty || 0);
+            }
+            // Las recompensas automáticas y las del propio programa no cuentan para su mínimo.
+            const reward = line.reward_id;
+            if (
+                reward?.reward_type === "discount" &&
+                (reward.program_id?.trigger === "auto" || idOf(reward.program_id) === program.id)
+            ) {
+                continue;
+            }
             const amounts = lineThresholdAmounts(line);
-            untaxed += amounts.untaxed;
-            taxed += amounts.taxed;
+            untaxed += amounts.untaxed * factor;
+            taxed += amounts.taxed * factor;
+        }
+        if (rule.tint_target && !matched) {
+            continue;
         }
         const reached = rule.minimum_amount_tax_mode === "incl" ? taxed : untaxed;
         if ((rule.minimum_amount || 0) > reached + 1e-9) {
             continue;
         }
-        const qty = qtyLines
-            .filter((line) => ruleMatches(rule, line.product_id))
-            .reduce((sum, line) => sum + Number(line.qty || 0), 0);
         if (qty < (rule.minimum_qty || 0)) {
             continue;
         }
@@ -197,9 +246,13 @@ function appliedProgramIds(order) {
     return ids;
 }
 
-/** Mayor % primero y, en empate, el menor id: el orden en que se elige y se ofrece. */
-export function sortByDiscount(rewards) {
-    return [...rewards].sort((a, b) => (b.discount || 0) - (a.discount || 0) || a.id - b.id);
+/**
+ * Mayor % primero y, en empate, el menor id: el orden en que se elige y se ofrece. Con `line`,
+ * el % efectivo sobre esa línea.
+ */
+export function sortByDiscount(rewards, line = null) {
+    const discount = (reward) => (line ? linePromotionDiscount(reward, line) : reward.discount || 0);
+    return [...rewards].sort((a, b) => discount(b) - discount(a) || a.id - b.id);
 }
 
 /**
@@ -234,14 +287,60 @@ export function availablePromotionRewards(order, { programs = null, now = DateTi
     return rewards;
 }
 
-function rewardCoversProduct(reward, product) {
-    return (reward.all_discount_product_ids || []).some((item) => idOf(item) === idOf(product));
+/**
+ * Cómo alcanza la recompensa a la línea, como `_promotion_line_kind`: "order", "tint" (entintado
+ * que coincide), "base" (el producto de la línea; en un entintado, su base) o `false`.
+ */
+export function rewardLineKind(reward, line) {
+    if (reward.discount_applicability === "order") {
+        return "order";
+    }
+    const tint = lineTintTarget(line);
+    if (reward.tint_target) {
+        return matchesTint(reward, tint) ? "tint" : false;
+    }
+    // Una `specific` solo vale para los productos de su dominio (`all_discount_product_ids`).
+    if (!(reward.all_discount_product_ids || []).some((item) => idOf(item) === idOf(line.product_id))) {
+        return false;
+    }
+    // Un entintado sin precio de lista de la base no tiene parte que descontar.
+    if (tint && !tintBaseShare(line)) {
+        return false;
+    }
+    return "base";
 }
 
-/**
- * Recompensas que cada línea puede elegir, como `_get_line_promotion_rewards`.
- * Una `specific` solo vale para los productos de su dominio (`all_discount_product_ids`).
- */
+/** La promoción de la base sobre un entintado: descuenta solo la parte de la base. */
+function isBasePromotionOnTint(reward, line) {
+    return Boolean(lineTintTarget(line)) && rewardLineKind(reward, line) === "base";
+}
+
+function roundDiscount(line, value) {
+    const precision = line?.models?.["decimal.precision"]?.find?.((dp) => dp.name === "Discount");
+    if (precision?.round) {
+        return precision.round(value);
+    }
+    return Math.round(value * 100 + 1e-9) / 100;
+}
+
+/** % que la recompensa deja en el descuento de la línea, como `_promotion_line_discount`. */
+export function linePromotionDiscount(reward, line) {
+    if (isBasePromotionOnTint(reward, line)) {
+        return roundDiscount(line, (reward.discount || 0) * tintBaseShare(line));
+    }
+    return reward.discount || 0;
+}
+
+/** Badge de la promoción en la línea, como `_line_promotion_values`. */
+export function linePromotionBadge(reward, line) {
+    const name = reward.program_id?.name || "";
+    return formatOriginBadge(
+        isBasePromotionOnTint(reward, line) ? _t("Promo base: %s", name) : name,
+        linePromotionDiscount(reward, line)
+    );
+}
+
+/** Recompensas que cada línea puede elegir, como `_get_line_promotion_rewards`. */
 export function lineRewards(order, options = {}) {
     const result = new Map(orderLines(order).map((line) => [line, []]));
     const eligible = orderLines(order).filter(admitsLinePromotion);
@@ -255,7 +354,7 @@ export function lineRewards(order, options = {}) {
     }
     for (const reward of rewards) {
         for (const line of eligible) {
-            if (reward.discount_applicability === "order" || rewardCoversProduct(reward, line.product_id)) {
+            if (rewardLineKind(reward, line)) {
                 result.get(line).push(reward);
             }
         }
@@ -278,12 +377,13 @@ export function bestPromotionPlan(order, options = {}) {
     const lines = new Map();
     for (const [line, rewards] of lineRewards(order, options)) {
         const [best] = sortByDiscount(
-            rewards.filter((reward) => reward.discount_applicability === "specific")
+            rewards.filter((reward) => reward.discount_applicability === "specific"),
+            line
         );
         if (
             best &&
             idOf(best) !== idOf(line.promo_reward_id) &&
-            (best.discount || 0) > Number(line.discount || 0) + 1e-9
+            linePromotionDiscount(best, line) > Number(line.discount || 0) + 1e-9
         ) {
             lines.set(line, best);
         }
@@ -305,19 +405,21 @@ export function lossReason(order, line, reward, now = DateTime.now()) {
         if (!admitsLinePromotion(line)) {
             return _t("la línea ya no la admite");
         }
-        if (reward.discount_applicability === "specific" && !rewardCoversProduct(reward, line.product_id)) {
-            return _t("el producto ya no la admite");
+        if (reward.discount_applicability === "specific" && !rewardLineKind(reward, line)) {
+            return reward.tint_target ? _t("el entintado ya no la admite") : _t("el producto ya no la admite");
         }
     }
     return orderLossReason(order, reward, now);
 }
 
-function promotionOption(reward, difference, applied) {
+function promotionOption(reward, difference, applied, line = null) {
     return {
         reward_id: reward.id,
         name: reward.program_id?.name || "",
         target: reward.reward_target_label || "",
-        discount: reward.discount,
+        discount: line ? linePromotionDiscount(reward, line) : reward.discount,
+        reward_discount: reward.discount,
+        kind: line && isBasePromotionOnTint(reward, line) ? "base" : reward.discount_applicability,
         difference,
         applied,
         scope: reward.discount_applicability,
@@ -361,8 +463,13 @@ export function linePromotionInfo(order, line, options = {}) {
     const currentDiscount = Number(line.discount) || 0;
     const difference = (discount) => round((baseAmount * ((Number(discount) || 0) - currentDiscount)) / 100);
 
-    const optionsList = sortByDiscount(applied ? [...rewards, applied] : rewards).map((reward) =>
-        promotionOption(reward, difference(reward.discount), idOf(reward) === idOf(applied))
+    const optionsList = sortByDiscount(applied ? [...rewards, applied] : rewards, line).map((reward) =>
+        promotionOption(
+            reward,
+            difference(linePromotionDiscount(reward, line)),
+            idOf(reward) === idOf(applied),
+            line
+        )
     );
     let fallback = false;
     if (applied) {

@@ -453,3 +453,27 @@ export function tintDose(child, parent) {
     const sourceParent = source.combo_parent_id || parent.refunded_orderline_id || parent;
     return Number(child.unit_points ?? (sourceParent.qty ? source.qty / sourceParent.qty : 0));
 }
+
+/**
+ * Parte de la base en el precio de lista del entintado, como `_tint_base_share` de Ventas: la
+ * promoción de la base descuenta solo esa parte. Una cotización importada de Ventas trae sus
+ * precios de lista en el snapshot; si no, salen de la base y de los puntos de sus colorantes.
+ * Con lista total 0 devuelve 0.
+ */
+export function tintBaseShare(line) {
+    const recipe = line?.sale_order_line_id?.tint_snapshot;
+    let base;
+    let colorants;
+    if (recipe && "base_list_price" in recipe) {
+        base = Number(recipe.base_list_price) || 0;
+        colorants = Number(recipe.colorants_list_price) || 0;
+    } else {
+        const product = line?.product_id;
+        base = Number(product?.lst_price ?? product?.product_tmpl_id?.list_price ?? 0) || 0;
+        colorants = (line?.combo_line_ids || [])
+            .filter(isTintColorant)
+            .reduce((sum, child) => sum + colorantPointPrice(child.product_id) * tintDose(child, line), 0);
+    }
+    const total = base + colorants;
+    return total > 0 ? base / total : 0;
+}

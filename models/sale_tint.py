@@ -408,6 +408,25 @@ class SaleOrderLine(models.Model):
         self.ensure_one()
         return self.tint_snapshot or {}
 
+    def _promotion_tint_target(self):
+        """(base, color) del entintado para evaluar promociones, o None si la línea no es un
+        entintado. El color puede venir vacío."""
+        self.ensure_one()
+        recipe = self._tint_recipe()
+        if not recipe or not self.product_id:
+            return None
+        return self.product_id, self.env['tint.color'].browse(recipe.get('color_id') or []).exists()
+
+    def _tint_base_share(self):
+        """Parte de la base en el precio de lista del entintado; 1 si la línea no es un entintado."""
+        self.ensure_one()
+        recipe = self._tint_recipe()
+        if not recipe:
+            return 1.0
+        base = recipe.get('base_list_price') or 0.0
+        total = base + (recipe.get('colorants_list_price') or 0.0)
+        return base / total if total > 0 else 0.0
+
     def _get_agreement_rule(self, product=None):
         # Un entintado solo toma el acuerdo de producto de su base con su color.
         recipe = self._tint_recipe()

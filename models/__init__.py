@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
 from . import tint_code_mixin
+from . import tint_target_mixin
 from . import account_move_payment_cron
 from . import account_move_inventory_cancel
 from . import l10n_mx_edi_document
@@ -85,6 +86,7 @@ from . import pos_bank_payments
 from . import vendor_credit_report
 from . import vendor_credit_summary
 from . import loyalty_line_promotion
+from . import loyalty_rule
 from . import tint_sales_report
 from . import partner_payment_policy
 from . import sale_auto_delivery

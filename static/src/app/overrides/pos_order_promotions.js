@@ -1,13 +1,14 @@
 import { PosOrder } from "@point_of_sale/app/models/pos_order";
 import { patch } from "@web/core/utils/patch";
 import { _t } from "@web/core/l10n/translation";
-import { formatOriginBadge } from "@entintados_pdv/app/utils/origin_badge";
 import { agreementForLine } from "@entintados_pdv/app/utils/pricing_rules";
 import { isComboPackage } from "@entintados_pdv/app/utils/combo_rules";
 import {
     availablePromotionRewards,
     bestPromotionPlan,
     isLinePromotionReward,
+    linePromotionBadge,
+    linePromotionDiscount,
     lineRewards,
     lossReason,
     orderLossReason,
@@ -29,9 +30,9 @@ patch(PosOrder.prototype, {
     },
 
     _writeLinePromotion(line, reward) {
-        line.discount = reward.discount;
+        line.discount = linePromotionDiscount(reward, line);
         line.pricing_rule_type = "promo";
-        line.pricing_rule_origin = formatOriginBadge(reward.program_id?.name, reward.discount);
+        line.pricing_rule_origin = linePromotionBadge(reward, line);
         line.pricing_rule_id = false;
         line.promo_reward_id = reward;
         if (isComboPackage(line)) {
@@ -228,7 +229,8 @@ patch(PosOrder.prototype, {
 
         for (const line of promoLines) {
             const reward = line.promo_reward_id;
-            const changed = Math.abs(Number(line.discount || 0) - Number(reward.discount || 0)) > 1e-9;
+            const discount = linePromotionDiscount(reward, line);
+            const changed = Math.abs(Number(line.discount || 0) - discount) > 1e-9;
             if (changed) {
                 const product = line.getFullProductName?.() || line.product_id?.display_name || "";
                 notices.push({
@@ -236,11 +238,11 @@ patch(PosOrder.prototype, {
                     title: _t("Promoción actualizada: %s", product),
                     message: _t(
                         "La línea %(product)s cambió su promoción %(program)s a %(discount)s %.",
-                        { product, program: reward.program_id?.name || "", discount: reward.discount }
+                        { product, program: reward.program_id?.name || "", discount }
                     ),
                 });
             }
-            if (changed || line.pricing_rule_origin !== formatOriginBadge(reward.program_id?.name, reward.discount)) {
+            if (changed || line.pricing_rule_origin !== linePromotionBadge(reward, line)) {
                 this._writeLinePromotion(line, reward);
             }
         }

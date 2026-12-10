@@ -109,6 +109,26 @@ describe("entintados_pdv: promo_hint_rows", () => {
         ]);
     });
 
+    test("la promoción de la base en un entintado muestra su % y el que deja en el entintado", () => {
+        const rows = promoHintLines(
+            {
+                options: [
+                    { reward_id: 1, name: "Tinta", target: "Entintado: Todos", discount: 10, reward_discount: 10,
+                      kind: "specific", difference: 30, applied: false, scope: "specific" },
+                    { reward_id: 2, name: "Buen fin", target: "Producto: Base", discount: 8, reward_discount: 10,
+                      kind: "base", difference: 24, applied: false, scope: "specific" },
+                ],
+                fallback: false,
+            },
+            identity,
+            money
+        );
+        expect(rows.map((row) => row.text)).toEqual([
+            "Tinta · Entintado: Todos - 10 %",
+            "Base: Buen fin · Producto: Base - 10 % (8 % del entintado)",
+        ]);
+    });
+
     test("línea sin opciones", () => {
         expect(promoHintLines(false, identity, money)).toEqual([]);
         expect(promoHintLines({ options: [], fallback: false }, identity, money)).toEqual([]);

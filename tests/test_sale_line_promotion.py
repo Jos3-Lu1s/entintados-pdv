@@ -1035,8 +1035,8 @@ class TestSaleLinePromotion(TransactionCase):
         line = self._create_line(order, qty=3.0)
         self.assertEqual(line.promo_available_info, {
             'options': [
-                {'reward_id': twenty.id, 'name': 'Promo TK', 'target': '', 'discount': 20.0, 'difference': 30.0, 'applied': False, 'scope': 'order'},
-                {'reward_id': five.id, 'name': 'Promo TK', 'target': '', 'discount': 5.0, 'difference': -15.0, 'applied': False, 'scope': 'order'},
+                {'reward_id': twenty.id, 'name': 'Promo TK', 'target': '', 'discount': 20.0, 'reward_discount': 20.0, 'kind': 'order', 'difference': 30.0, 'applied': False, 'scope': 'order'},
+                {'reward_id': five.id, 'name': 'Promo TK', 'target': '', 'discount': 5.0, 'reward_discount': 5.0, 'kind': 'order', 'difference': -15.0, 'applied': False, 'scope': 'order'},
             ],
             'fallback': False,
         })
@@ -1053,8 +1053,8 @@ class TestSaleLinePromotion(TransactionCase):
         line._apply_line_promotion(twenty)
         self.assertEqual(line.promo_available_info, {
             'options': [
-                {'reward_id': twenty.id, 'name': 'Promo TK', 'target': '', 'discount': 20.0, 'difference': 0.0, 'applied': True, 'scope': 'order'},
-                {'reward_id': five.id, 'name': 'Promo TK', 'target': '', 'discount': 5.0, 'difference': -45.0, 'applied': False, 'scope': 'order'},
+                {'reward_id': twenty.id, 'name': 'Promo TK', 'target': '', 'discount': 20.0, 'reward_discount': 20.0, 'kind': 'order', 'difference': 0.0, 'applied': True, 'scope': 'order'},
+                {'reward_id': five.id, 'name': 'Promo TK', 'target': '', 'discount': 5.0, 'reward_discount': 5.0, 'kind': 'order', 'difference': -45.0, 'applied': False, 'scope': 'order'},
             ],
             'fallback': {'label': 'Producto · 10%', 'difference': -30.0, 'scope': 'specific'},
         })
@@ -2074,8 +2074,12 @@ class TestSaleComboPromotion(TransactionCase):
 
 @tagged('post_install', '-at_install')
 class TestSaleTintPromotion(TransactionCase):
-    """La línea entintada admite promociones: el dominio se evalúa con la base, el % cubre el
-    precio completo y al quitarla vuelve al descuento del Punto de Venta o a 0."""
+    """La línea entintada admite dos clases de promoción: la de entintado descuenta el precio
+    final y la de la base (producto, línea, esquema, categoría o dominio) solo la parte de la base.
+    Al quitarla vuelve a su acuerdo de entintado, a su descuento del PDV o a 0.
+
+    Entintado de prueba: base a 240 y colorantes a 60 (lista 300); la base es el 80 %.
+    """
 
     @classmethod
     def setUpClass(cls):
@@ -2089,19 +2093,22 @@ class TestSaleTintPromotion(TransactionCase):
         cls.env['loyalty.program'].search([]).active = False
         cls.lines = cls.env['sale.order.line']
         products = cls.env['product.product']
-        base_type = cls.env['tint.base.type'].search([('code', '=', 'W')], limit=1)
-        size = cls.env['tint.size'].search([('code', '=', 'G')], limit=1)
-        cls.base = products.create({
-            'name': 'Base Tinta Promo',
-            'default_code': 'TEST-TINT-PROMO-BASE',
+        cls.base_type = cls.env['tint.base.type'].search([('code', '=', 'W')], limit=1)
+        cls.size = cls.env['tint.size'].search([('code', '=', 'G')], limit=1)
+        cls.scheme = cls.env['tint.schema'].create({'name': 'Esquema Tinta Promo'})
+        cls.product_line = cls.env['lines.product'].create({'name': 'Línea Tinta Promo', 'scheme': cls.scheme.id})
+        base_values = {
             'tint_role': 'base',
-            'tint_base_type_id': base_type.id,
-            'tint_size_id': size.id,
-            'list_price': 200.0,
+            'tint_base_type_id': cls.base_type.id,
+            'tint_size_id': cls.size.id,
+            'lines_product_id': cls.product_line.id,
+            'list_price': 240.0,
             'taxes_id': [Command.clear()],
             'is_storable': True,
             'invoice_policy': 'order',
-        })
+        }
+        cls.base = products.create({'name': 'Base Tinta Promo', 'default_code': 'TEST-TINT-PROMO-BASE', **base_values})
+        cls.other_base = products.create({'name': 'Otra Base Tinta Promo', 'default_code': 'TEST-TINT-PROMO-BASE2', **base_values})
         cls.colorant = products.create({
             'name': 'Colorante Tinta Promo',
             'default_code': 'TEST-TINT-PROMO-RED',
@@ -2118,17 +2125,15 @@ class TestSaleTintPromotion(TransactionCase):
             'taxes_id': [Command.clear()],
             'invoice_policy': 'order',
         })
-        color = cls.env['tint.color'].create({
-            'name': 'Color Tinta Promo',
-            'gallery_id': cls.env['tint.gallery'].search([], limit=1).id,
-            'code_number': '9876',
-        })
-        cls.formula = cls.env['tint.color.formula'].create({
+        gallery = cls.env['tint.gallery'].search([], limit=1)
+        cls.color = cls.env['tint.color'].create({'name': 'Aguamarina Tinta Promo', 'gallery_id': gallery.id, 'code_number': '9876'})
+        cls.other_color = cls.env['tint.color'].create({'name': 'Rojo Tinta Promo', 'gallery_id': gallery.id, 'code_number': '9875'})
+        cls.formula, cls.other_formula = cls.env['tint.color.formula'].create([{
             'color_id': color.id,
-            'base_type_id': base_type.id,
-            'size_id': size.id,
-            'line_ids': [Command.create({'colorant_id': cls.colorant.id, 'points': 12})],
-        })
+            'base_type_id': cls.base_type.id,
+            'size_id': cls.size.id,
+            'line_ids': [Command.create({'colorant_id': cls.colorant.id, 'points': 30})],
+        } for color in (cls.color, cls.other_color)])
         cls.pricelist = cls.env['product.pricelist'].create({
             'name': 'Tarifa Tinta Promo',
             'currency_id': cls.env.company.currency_id.id,
@@ -2136,21 +2141,24 @@ class TestSaleTintPromotion(TransactionCase):
         cls.partner = cls.env['res.partner'].create({
             'name': 'Cliente Tinta Promo',
             'is_customer': True,
+            # La base sin entintar solo se vende a distribuidores.
+            'is_distributor': True,
             'phone': '1234567890',
         })
         cls.partner.property_product_pricelist = cls.pricelist
 
     @classmethod
-    def _create_program(cls, discount, name, products=None, **rule):
-        reward = {
+    def _create_program(cls, discount, name, products=None, reward=None, **rule):
+        reward_values = {
             'reward_type': 'discount',
             'discount_mode': 'percent',
             'discount': discount,
-            'discount_applicability': 'specific' if products else 'order',
+            'discount_applicability': 'specific' if products or reward else 'order',
             'required_points': 1,
+            **(reward or {}),
         }
         if products:
-            reward['discount_product_ids'] = [Command.set(products.ids)]
+            reward_values['discount_product_ids'] = [Command.set(products.ids)]
         return cls.env['loyalty.program'].create({
             'name': name,
             'program_type': 'promotion',
@@ -2161,8 +2169,16 @@ class TestSaleTintPromotion(TransactionCase):
                 'reward_point_amount': 1,
                 **rule,
             })],
-            'reward_ids': [Command.clear(), Command.create(reward)],
+            'reward_ids': [Command.clear(), Command.create(reward_values)],
         }).reward_ids
+
+    @classmethod
+    def _tint_program(cls, discount, name, base=None, color=None, **rule):
+        return cls._create_program(discount, name, reward={
+            'tint_target': True,
+            'tint_base_product_id': base.id if base else False,
+            'tint_color_id': color.id if color else False,
+        }, **rule)
 
     def _create_order(self):
         return self.env['sale.order'].create({
@@ -2170,38 +2186,94 @@ class TestSaleTintPromotion(TransactionCase):
             'pricelist_id': self.pricelist.id,
         })
 
-    def _tint(self, order, pos_discount=0.0):
+    def _tint(self, order, pos_discount=0.0, formula=None, base=None):
         """Entintado del asistente o, con `pos_discount`, como llega de un ticket del PDV."""
         from ..models.sale_tint import _TINT_OPERATION
-        line = order._apply_tint(self.formula, self.base, 1)
+        line = order._apply_tint(formula or self.formula, base or self.base, 1)
         if pos_discount:
             line.with_context(_tint_operation=_TINT_OPERATION).write(
                 {'tint_snapshot': {**line.tint_snapshot, 'pos_discount': pos_discount}})
         return line
 
-    def _plain(self, order):
-        return self.lines.create({'order_id': order.id, 'product_id': self.plain.id, 'product_uom_qty': 1.0})
+    def _plain(self, order, product=None):
+        return self.lines.create({'order_id': order.id, 'product_id': (product or self.plain).id, 'product_uom_qty': 1.0})
 
-    def _assert_tint(self, line, discount, rule_type='none', origin=False, reward=None):
+    def _assert_tint(self, line, discount, rule_type='none', origin=False, reward=None, price=300.0):
         self.assertEqual(
             (line.discount, line.technical_discount, line.pricing_rule_type, line.pricing_rule_origin),
             (discount, discount, rule_type, origin),
         )
         self.assertEqual(line.promo_reward_id, reward or self.env['loyalty.reward'])
-        self.assertEqual(line.price_unit, 224.0)
-        self.assertEqual(line.price_origin, 'tint')
+        self.assertEqual(line.price_unit, price)
         self.assertTrue(line.tint_snapshot)
 
-    def test_specific_promo_on_tint_line(self):
+    # --- Promoción de entintado ------------------------------------------
+
+    def test_tint_promo_discounts_final_price(self):
+        reward = self._tint_program(10.0, 'Tinta', base=self.base, color=self.color)
+        order = self._create_order()
+        line = self._tint(order)
+        self.assertEqual(order._get_line_promotion_rewards()[line], reward)
+        line.action_set_line_promotion(reward.id)
+        self._assert_tint(line, 10.0, 'promo', 'Tinta · 10%', reward)
+        self.assertAlmostEqual(line.price_subtotal, 270.0, places=2)
+
+    def test_tint_promo_not_offered_to_other_tint_or_plain_base(self):
+        reward = self._tint_program(10.0, 'Tinta', base=self.base, color=self.color)
+        order = self._create_order()
+        other_color = self._tint(order, formula=self.other_formula)
+        other_base = self._tint(order, base=self.other_base)
+        plain_base = self._plain(order, self.base)
+        available = order._get_line_promotion_rewards()
+        for line in (other_color, other_base, plain_base):
+            self.assertNotIn(reward, available[line])
+        with self.assertRaises(ValidationError):
+            plain_base._apply_line_promotion(reward)
+
+    def test_tint_promo_with_only_base_only_color_or_all(self):
+        only_base = self._tint_program(10.0, 'Solo base', base=self.base)
+        only_color = self._tint_program(10.0, 'Solo color', color=self.color)
+        every_tint = self._tint_program(10.0, 'Todos')
+        order = self._create_order()
+        line = self._tint(order)
+        other_base = self._tint(order, base=self.other_base)
+        available = order._get_line_promotion_rewards()
+        self.assertEqual(available[line], only_base | only_color | every_tint)
+        self.assertEqual(available[other_base], only_color | every_tint)
+
+    def test_tint_promo_loss_reason(self):
+        reward = self._tint_program(10.0, 'Tinta', color=self.color)
+        order = self._create_order()
+        line = self._tint(order)
+        line.action_set_line_promotion(reward.id)
+        reward.tint_color_id = self.other_color
+        self.assertEqual(order._get_line_promotion_loss_reason(line, reward), 'el entintado ya no la admite')
+        order._reevaluate_line_promotions()
+        self._assert_tint(line, 0.0)
+
+    # --- Promoción de la base --------------------------------------------
+
+    def test_base_promo_discounts_only_base_share(self):
         reward = self._create_program(10.0, 'Esp', self.base)
         order = self._create_order()
         line = self._tint(order)
-        self._assert_tint(line, 0.0)
+        plain_base = self._plain(order, self.base)
         self.assertTrue(line._admits_line_promotion())
         self.assertEqual(order._get_line_promotion_rewards()[line], reward)
         line.action_set_line_promotion(reward.id)
-        self._assert_tint(line, 10.0, 'promo', 'Esp · 10%', reward)
-        self.assertAlmostEqual(order.amount_untaxed, 201.6, places=2)
+        self._assert_tint(line, 8.0, 'promo', 'Promo base: Esp · 8%', reward)
+        self.assertAlmostEqual(line.price_subtotal, 276.0, places=2)
+        plain_base.action_set_line_promotion(reward.id)
+        self.assertEqual((plain_base.discount, plain_base.pricing_rule_origin), (10.0, 'Esp · 10%'))
+
+    def test_line_or_scheme_promo_is_base_promo(self):
+        by_line = self._create_program(10.0, 'Línea', reward={'lines_product_id': self.product_line.id})
+        by_scheme = self._create_program(10.0, 'Esquema', reward={'scheme_id': self.scheme.id})
+        order = self._create_order()
+        line = self._tint(order)
+        for reward in (by_line, by_scheme):
+            line.action_set_line_promotion(reward.id)
+            self._assert_tint(line, 8.0, 'promo', 'Promo base: %s · 8%%' % reward.program_id.name, reward)
 
     def test_specific_promo_on_colorant_not_offered(self):
         reward = self._create_program(10.0, 'Esp Colorante', self.colorant)
@@ -2211,6 +2283,45 @@ class TestSaleTintPromotion(TransactionCase):
         self.assertNotIn(reward, order._get_line_promotion_rewards()[line])
         with self.assertRaises(ValidationError):
             line._apply_line_promotion(reward)
+
+    def test_base_promo_over_fixed_pricelist_rule(self):
+        self.env['product.pricelist.item'].create({
+            'pricelist_id': self.pricelist.id,
+            'display_applied_on': '4_entintado',
+            'compute_price': 'fixed',
+            'fixed_price': 250.0,
+        })
+        reward = self._create_program(10.0, 'Esp', self.base)
+        order = self._create_order()
+        line = self._tint(order)
+        line.action_set_line_promotion(reward.id)
+        self._assert_tint(line, 8.0, 'promo', 'Promo base: Esp · 8%', reward, price=250.0)
+        self.assertAlmostEqual(line.price_subtotal, 230.0, places=2)
+
+    def test_promotions_apply_after_range(self):
+        self.env['lines.product.presentation'].create({
+            'line_id': self.product_line.id, 'presentation_id': self.size.id, 'price_min': 280,
+        })
+        self.env['product.pricelist.item'].create({
+            'pricelist_id': self.pricelist.id,
+            'display_applied_on': '4_entintado',
+            'compute_price': 'percentage',
+            'percent_price': 20.0,
+        })
+        base_reward = self._create_program(10.0, 'Esp', self.base)
+        tint_reward = self._tint_program(10.0, 'Tinta')
+        order = self._create_order()
+        base_line = self._tint(order)
+        tint_line = self._tint(order)
+        base_line.action_set_line_promotion(base_reward.id)
+        tint_line.action_set_line_promotion(tint_reward.id)
+        order.action_apply_tint_price_ranges()
+        self._assert_tint(base_line, 8.0, 'promo', 'Promo base: Esp · 8%', base_reward, price=280.0)
+        self._assert_tint(tint_line, 10.0, 'promo', 'Tinta · 10%', tint_reward, price=280.0)
+        self.assertAlmostEqual(base_line.price_subtotal, 257.6, places=2)
+        self.assertAlmostEqual(tint_line.price_subtotal, 252.0, places=2)
+
+    # --- Promoción de pedido y convivencia --------------------------------
 
     def test_order_promo_reaches_tint_line(self):
         reward = self._create_program(10.0, 'Pedido')
@@ -2228,14 +2339,56 @@ class TestSaleTintPromotion(TransactionCase):
         other.write({'order_line': [Command.update(other_plain.id, {'product_uom_qty': 2.0})]})
         self._assert_tint(new_tint, 10.0, 'promo', 'Pedido · 10%', reward)
 
-    def test_bulk_button_applies_to_tint_where_better(self):
-        reward = self._create_program(3.0, 'Esp', self.base)
+    def test_one_promotion_per_line(self):
+        base_reward = self._create_program(10.0, 'Esp', self.base)
+        tint_reward = self._tint_program(10.0, 'Tinta')
+        order = self._create_order()
+        line = self._tint(order)
+        line.action_set_line_promotion(base_reward.id)
+        line.action_set_line_promotion(tint_reward.id)
+        self._assert_tint(line, 10.0, 'promo', 'Tinta · 10%', tint_reward)
+        line.action_set_line_promotion(base_reward.id)
+        self._assert_tint(line, 8.0, 'promo', 'Promo base: Esp · 8%', base_reward)
+
+    def test_promotion_replaces_tint_agreement_and_restores_it(self):
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'discount',
+            'product_id': self.base.id, 'tint_color_id': self.color.id, 'discount': 5.0,
+        })
+        base_reward = self._create_program(10.0, 'Esp', self.base)
+        tint_reward = self._tint_program(10.0, 'Tinta')
+        order = self._create_order()
+        line = self._tint(order)
+        self.assertEqual((line.discount, line.pricing_rule_type), (5.0, 'tint'))
+        for reward, discount in ((base_reward, 8.0), (tint_reward, 10.0)):
+            line.action_set_line_promotion(reward.id)
+            self.assertEqual((line.discount, line.promo_reward_id), (discount, reward))
+            line.action_set_line_promotion(False)
+            self.assertEqual((line.discount, line.pricing_rule_type, line.promo_reward_id),
+                             (5.0, 'tint', self.env['loyalty.reward']))
+
+    def test_fixed_price_agreement_blocks_promotions(self):
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'fixed_price',
+            'product_id': self.base.id, 'tint_color_id': self.color.id, 'fixed_price': 260.0,
+        })
+        self._create_program(10.0, 'Esp', self.base)
+        self._tint_program(10.0, 'Tinta')
+        order = self._create_order()
+        line = self._tint(order)
+        self.assertFalse(line._admits_line_promotion())
+        self.assertFalse(order._get_line_promotion_rewards()[line])
+
+    def test_bulk_button_uses_effective_discount(self):
+        # 10 % de la base deja 8 %; 9 % del entintado lo supera.
+        self._create_program(10.0, 'Esp', self.base)
+        tint_reward = self._tint_program(9.0, 'Tinta')
         order = self._create_order()
         wizard_line = self._tint(order)
-        pos_line = self._tint(order, pos_discount=5.0)
+        pos_line = self._tint(order, pos_discount=9.5)
         order.action_open_reward_wizard()
-        self._assert_tint(wizard_line, 3.0, 'promo', 'Esp · 3%', reward)
-        self._assert_tint(pos_line, 5.0)
+        self._assert_tint(wizard_line, 9.0, 'promo', 'Tinta · 9%', tint_reward)
+        self._assert_tint(pos_line, 9.5)
 
     def test_drop_tint_promo_restores_pos_discount(self):
         reward = self._create_program(10.0, 'Esp', self.base)
@@ -2254,7 +2407,19 @@ class TestSaleTintPromotion(TransactionCase):
         line = self._tint(order)
         line.action_set_line_promotion(reward.id)
         order.action_update_prices()
-        self._assert_tint(line, 10.0, 'promo', 'Esp · 10%', reward)
+        self._assert_tint(line, 8.0, 'promo', 'Promo base: Esp · 8%', reward)
+
+    def test_base_share_follows_snapshot_list_prices(self):
+        from ..models.sale_tint import _TINT_OPERATION
+        reward = self._create_program(10.0, 'Esp', self.base)
+        order = self._create_order()
+        line = self._tint(order)
+        line.action_set_line_promotion(reward.id)
+        # Lista guardada de 340 + 60: la base es el 85 %.
+        line.with_context(_tint_operation=_TINT_OPERATION).write(
+            {'tint_snapshot': {**line.tint_snapshot, 'base_list_price': 340.0}})
+        order._reevaluate_line_promotions()
+        self._assert_tint(line, 8.5, 'promo', 'Promo base: Esp · 8.5%', reward)
 
     def test_tint_promo_survives_partner_change(self):
         reward = self._create_program(10.0, 'Esp', self.base)
@@ -2268,16 +2433,16 @@ class TestSaleTintPromotion(TransactionCase):
             'property_product_pricelist': self.pricelist.id,
         })
         order._recompute_pricing_rules()
-        self._assert_tint(line, 10.0, 'promo', 'Esp · 10%', reward)
+        self._assert_tint(line, 8.0, 'promo', 'Promo base: Esp · 8%', reward)
 
     def test_tint_promo_minimum_not_self_cancelling(self):
-        # El entintado vale 224: alcanza el mínimo de 220 solo si se mide sin su 10 %.
-        reward = self._create_program(10.0, 'Esp', self.base, minimum_amount=220.0)
+        # El entintado vale 300: alcanza el mínimo de 290 solo si se mide sin su 10 %.
+        reward = self._tint_program(10.0, 'Tinta', minimum_amount=290.0)
         order = self._create_order()
         line = self._tint(order)
         line.action_set_line_promotion(reward.id)
         order.write({'order_line': [Command.create({'product_id': self.plain.id, 'product_uom_qty': 0.0})]})
-        self._assert_tint(line, 10.0, 'promo', 'Esp · 10%', reward)
+        self._assert_tint(line, 10.0, 'promo', 'Tinta · 10%', reward)
 
     def test_tint_order_promo_blocks_typed_discount(self):
         reward = self._create_program(10.0, 'Pedido')
@@ -2298,7 +2463,7 @@ class TestSaleTintPromotion(TransactionCase):
         line.action_set_line_promotion(reward.id)
         with self.assertRaises(ValidationError):
             line.write({'discount': 20.0})
-        self._assert_tint(line, 10.0, 'promo', 'Esp · 10%', reward)
+        self._assert_tint(line, 8.0, 'promo', 'Promo base: Esp · 8%', reward)
 
     def test_tint_promo_follows_reward_change(self):
         reward = self._create_program(10.0, 'Esp', self.base)
@@ -2307,15 +2472,80 @@ class TestSaleTintPromotion(TransactionCase):
         line.action_set_line_promotion(reward.id)
         reward.discount = 15.0
         order._update_programs_and_rewards()
-        self._assert_tint(line, 15.0, 'promo', 'Esp · 15%', reward)
+        self._assert_tint(line, 12.0, 'promo', 'Promo base: Esp · 12%', reward)
 
     def test_tint_promo_hint_fallback(self):
-        # «Sin promoción» devuelve el entintado a su descuento del PDV o a 0, no a un acuerdo.
+        # «Sin promoción» devuelve el entintado a su descuento del PDV o a 0.
         reward = self._create_program(10.0, 'Esp', self.base)
         order = self._create_order()
         wizard_line = self._tint(order)
         pos_line = self._tint(order, pos_discount=5.0)
-        for line, difference in ((wizard_line, -22.4), (pos_line, -11.2)):
+        for line, difference in ((wizard_line, -24.0), (pos_line, -9.0)):
             line.action_set_line_promotion(reward.id)
             line.invalidate_recordset(['promo_available_info'])
             self.assertAlmostEqual(line.promo_available_info['fallback']['difference'], difference, places=2)
+
+    # --- Reglas (mínimos del programa) ------------------------------------
+
+    def _rule_program(self, **rule):
+        return self._create_program(10.0, 'Regla', reward={'tint_target': True}, **rule).program_id
+
+    def test_product_rule_counts_only_base_share_of_tint(self):
+        program = self._rule_program(product_ids=[Command.set(self.base.ids)], minimum_amount=500.0)
+        order = self._create_order()
+        self._tint(order)
+        self._tint(order)
+        # Dos entintados de 300 aportan 2 × 240 = 480.
+        self.assertIsNone(order._get_line_promotion_points(program))
+        self._tint(order)
+        self.assertEqual(order._get_line_promotion_points(program), 1.0)
+
+    def test_product_rule_counts_tint_containers(self):
+        program = self._rule_program(product_ids=[Command.set(self.base.ids)], minimum_qty=3)
+        order = self._create_order()
+        self._tint(order)
+        self._tint(order)
+        self.assertIsNone(order._get_line_promotion_points(program))
+        self._tint(order)
+        self.assertEqual(order._get_line_promotion_points(program), 1.0)
+
+    def test_tint_rule_counts_full_amount_and_ignores_plain_base(self):
+        program = self._rule_program(
+            tint_target=True, tint_base_product_id=self.base.id, tint_color_id=self.color.id, minimum_amount=500.0,
+        )
+        order = self._create_order()
+        self._tint(order)
+        self.lines.create({'order_id': order.id, 'product_id': self.base.id, 'product_uom_qty': 3.0})
+        self._tint(order, formula=self.other_formula)
+        # Solo cuenta el entintado que coincide: 300.
+        self.assertIsNone(order._get_line_promotion_points(program))
+        self._tint(order)
+        self.assertEqual(order._get_line_promotion_points(program), 1.0)
+
+    def test_rule_without_product_filter_counts_full_tint(self):
+        program = self._rule_program(minimum_amount=590.0)
+        order = self._create_order()
+        self._tint(order)
+        self.assertIsNone(order._get_line_promotion_points(program))
+        self._tint(order)
+        self.assertEqual(order._get_line_promotion_points(program), 1.0)
+
+    # --- Selector de la estrella --------------------------------------------
+
+    def test_star_options_show_effective_discount(self):
+        base_reward = self._create_program(10.0, 'Esp', self.base)
+        tint_reward = self._tint_program(9.0, 'Tinta')
+        order = self._create_order()
+        line = self._tint(order)
+        plain_base = self._plain(order, self.base)
+        options = line.promo_available_info['options']
+        # Ordenadas por % efectivo: 9 % del entintado antes que 8 % de la base.
+        self.assertEqual([option['reward_id'] for option in options], [tint_reward.id, base_reward.id])
+        base_option = options[1]
+        self.assertEqual(
+            (base_option['kind'], base_option['discount'], base_option['reward_discount'], base_option['difference']),
+            ('base', 8.0, 10.0, 24.0),
+        )
+        self.assertEqual((options[0]['kind'], options[0]['discount']), ('specific', 9.0))
+        plain_option = plain_base.promo_available_info['options'][0]
+        self.assertEqual((plain_option['kind'], plain_option['discount']), ('specific', 10.0))
