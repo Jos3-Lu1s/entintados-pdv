@@ -23,12 +23,14 @@ class InvoiceDiscountReport(models.Model):
             'quantity', 'price_unit', 'discount', 'balance', 'display_type', 'is_downpayment',
             'advance_source_id', 'historical_cost', 'historical_cost_source', 'price_origin',
             'price_origin_label', 'pricing_rule_type', 'pricing_rule_origin', 'promotion_reward_id',
+            'tint_part', 'tint_name', 'tint_colorant_breakdown',
         ],
         'product.product': ['product_tmpl_id'],
         'product.template': ['categ_id'],
     }
 
     move_id = fields.Many2one('account.move', string='Documento', readonly=True)
+    move_line_id = fields.Many2one('account.move.line', string='Línea de factura', readonly=True)
     move_name = fields.Char(string='Factura', readonly=True)
     move_type = fields.Selection([
         ('out_invoice', 'Factura'),
@@ -62,6 +64,13 @@ class InvoiceDiscountReport(models.Model):
     pricing_rule_origin = fields.Char(string='Origen del acuerdo', readonly=True)
     promotion_reward_id = fields.Many2one('loyalty.reward', string='Promoción', readonly=True)
     is_promotion_reward = fields.Boolean(string='Recompensa de promoción', readonly=True)
+    tint_part = fields.Selection([
+        ('base', 'Base'),
+        ('colorant', 'Colorante'),
+        ('product', 'Producto'),
+    ], string='Parte', readonly=True)
+    tint_name = fields.Char(string='Entintado', readonly=True)
+    is_tint = fields.Boolean(string='Es entintado', readonly=True)
 
     def action_open_move(self):
         self.ensure_one()
@@ -88,9 +97,12 @@ class InvoiceDiscountReport(models.Model):
         }
 
     def _select(self):
+        # Cada línea de factura da una fila con su parte (toda la línea si no es un entintado
+        # desglosado) y una fila por colorante de su desglose; la suma de las filas es la línea.
         return SQL("""
             SELECT
-                line.id AS id,
+                line.id::bigint * 1000 + part.position AS id,
+                line.id AS move_line_id,
                 line.move_id AS move_id,
                 move.name AS move_name,
                 move.move_type AS move_type,
@@ -100,41 +112,77 @@ class InvoiceDiscountReport(models.Model):
                 line.journal_id AS journal_id,
                 move.commercial_partner_id AS partner_id,
                 move.invoice_user_id AS invoice_user_id,
-                line.product_id AS product_id,
+                part.product_id AS product_id,
                 template.categ_id AS product_categ_id,
-                line.product_uom_id AS product_uom_id,
-                line.quantity * sign.value AS quantity,
-                company_price.value AS price_unit,
+                part.uom_id AS product_uom_id,
+                part.quantity * sign.value AS quantity,
+                company_price.value * part.price_factor AS price_unit,
                 line.discount AS discount,
-                company_price.value * line.quantity * COALESCE(line.discount, 0) / 100.0 * sign.value
+                company_price.value * line.quantity * COALESCE(line.discount, 0) / 100.0 * sign.value * part.share
                     AS discount_amount,
-                -line.balance AS price_subtotal,
-                COALESCE(line.historical_cost, 0) * sign.value AS cost,
-                line.historical_cost_source AS cost_source,
-                -line.balance - COALESCE(line.historical_cost, 0) * sign.value AS margin,
-                CASE WHEN line.balance = 0 THEN 0
-                     ELSE (-line.balance - COALESCE(line.historical_cost, 0) * sign.value) / -line.balance
+                -line.balance * part.share AS price_subtotal,
+                part.cost * sign.value AS cost,
+                part.cost_source AS cost_source,
+                -line.balance * part.share - part.cost * sign.value AS margin,
+                CASE WHEN line.balance * part.share = 0 THEN 0
+                     ELSE (-line.balance * part.share - part.cost * sign.value) / (-line.balance * part.share)
                 END AS margin_percent,
                 line.price_origin AS price_origin,
                 line.price_origin_label AS price_origin_label,
                 line.pricing_rule_type AS pricing_rule_type,
                 line.pricing_rule_origin AS pricing_rule_origin,
                 line.promotion_reward_id AS promotion_reward_id,
-                line.promotion_reward_id IS NOT NULL AS is_promotion_reward
+                line.promotion_reward_id IS NOT NULL AS is_promotion_reward,
+                COALESCE(part.tint_part, 'product') AS tint_part,
+                line.tint_name AS tint_name,
+                line.tint_part IS NOT NULL AS is_tint
         """)
 
     def _from(self):
         return SQL("""
             FROM account_move_line line
             JOIN account_move move ON move.id = line.move_id
-            JOIN product_product product ON product.id = line.product_id
-            JOIN product_template template ON template.id = product.product_tmpl_id
             CROSS JOIN LATERAL (
                 SELECT CASE WHEN move.move_type = 'out_refund' THEN -1 ELSE 1 END AS value
             ) sign
             CROSS JOIN LATERAL (
                 SELECT line.price_unit / COALESCE(NULLIF(move.invoice_currency_rate, 0), 1) AS value
             ) company_price
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN jsonb_typeof(line.tint_colorant_breakdown) = 'array'
+                            THEN line.tint_colorant_breakdown ELSE '[]'::jsonb END AS items
+            ) breakdown
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(SUM((item->>'price_share')::numeric), 0) AS share,
+                       COALESCE(SUM((item->>'unit_cost')::numeric), 0) AS unit_cost
+                FROM jsonb_array_elements(breakdown.items) item
+            ) colorants
+            CROSS JOIN LATERAL (
+                SELECT 0 AS position,
+                       line.product_id AS product_id,
+                       line.product_uom_id AS uom_id,
+                       line.quantity AS quantity,
+                       1 - colorants.share AS share,
+                       1 - colorants.share AS price_factor,
+                       COALESCE(line.historical_cost, 0) - colorants.unit_cost * ABS(line.quantity) AS cost,
+                       line.historical_cost_source AS cost_source,
+                       line.tint_part AS tint_part
+                UNION ALL
+                SELECT (item->>'sequence')::int,
+                       (item->>'product_id')::int,
+                       (item->>'uom_id')::int,
+                       (item->>'quantity_per_unit')::numeric * line.quantity,
+                       (item->>'price_share')::numeric,
+                       CASE WHEN (item->>'quantity_per_unit')::numeric = 0 THEN 0
+                            ELSE (item->>'price_share')::numeric / (item->>'quantity_per_unit')::numeric
+                       END,
+                       (item->>'unit_cost')::numeric * ABS(line.quantity),
+                       'standard',
+                       'colorant'
+                FROM jsonb_array_elements(breakdown.items) item
+            ) part
+            JOIN product_product product ON product.id = part.product_id
+            JOIN product_template template ON template.id = product.product_tmpl_id
         """)
 
     def _where(self):

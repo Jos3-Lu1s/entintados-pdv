@@ -22,6 +22,8 @@
                 <field name="invoice_user_id"/>
                 <field name="product_id" widget="invoice_report_record_link"
                        options="{'action': 'action_open_product'}"/>
+                <field name="tint_name" optional="show"/>
+                <field name="tint_part" optional="show"/>
                 <field name="product_categ_id" optional="hide"/>
                 <field name="product_uom_id" optional="show"/>
                 <field name="quantity" sum="Cantidad"/>
@@ -65,6 +67,7 @@
                 <field name="invoice_user_id"/>
                 <field name="product_id"/>
                 <field name="product_categ_id"/>
+                <field name="tint_name"/>
                 <field name="journal_id"/>
                 <field name="promotion_reward_id"/>
                 <filter name="filter_invoices" string="Facturas" domain="[('move_type', '=', 'out_invoice')]"/>
@@ -76,6 +79,7 @@
                         domain="[('is_promotion_reward', '=', True)]"/>
                 <filter name="filter_standard_cost" string="Costo estándar"
                         domain="[('cost_source', '=', 'standard')]"/>
+                <filter name="filter_tints" string="Entintados" domain="[('is_tint', '=', True)]"/>
                 <separator/>
                 <filter name="filter_invoice_date" string="Fecha" date="invoice_date" default_period="month"/>
                 <group>
@@ -83,6 +87,8 @@
                     <filter name="group_by_partner" string="Cliente" context="{'group_by': 'partner_id'}"/>
                     <filter name="group_by_product" string="Producto" context="{'group_by': 'product_id'}"/>
                     <filter name="group_by_category" string="Categoría" context="{'group_by': 'product_categ_id'}"/>
+                    <filter name="group_by_tint" string="Entintado" context="{'group_by': 'tint_name'}"/>
+                    <filter name="group_by_tint_part" string="Parte" context="{'group_by': 'tint_part'}"/>
                     <filter name="group_by_journal" string="Diario" context="{'group_by': 'journal_id'}"/>
                     <filter name="group_by_rule_type" string="Tipo de acuerdo" context="{'group_by': 'pricing_rule_type'}"/>
                     <filter name="group_by_price_origin" string="Origen del precio" context="{'group_by': 'price_origin'}"/>

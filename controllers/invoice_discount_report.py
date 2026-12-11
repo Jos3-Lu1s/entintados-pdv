@@ -11,14 +11,15 @@ REPORT_GROUPS = ('sales_team.group_sale_manager', 'account.group_account_manager
 
 COLUMNS = [
     ('Fecha', 12), ('Factura', 20), ('Tipo', 16), ('Cliente', 38), ('Diario', 20), ('Vendedor', 24),
-    ('Producto', 42), ('Unidad de medida', 16), ('Cantidad', 12), ('Precio unitario', 16),
+    ('Producto', 42), ('Entintado', 36), ('Parte', 12), ('Unidad de medida', 16), ('Cantidad', 12), ('Precio unitario', 16),
     ('Descuento (%)', 14), ('Importe del descuento', 20), ('Subtotal', 16), ('Costo', 16),
     ('Fuente del costo', 22), ('Margen', 16), ('Margen (%)', 12), ('Origen del precio', 26),
     ('Tipo de acuerdo', 24), ('Detalle', 36),
 ]
-MONEY_COLUMNS = (9, 11, 12, 13, 15)
+MONEY_COLUMNS = (11, 13, 14, 15, 17)
+PERCENT_COLUMN = 18
 # Columnas con total al final de la hoja: cantidad, importe del descuento, subtotal, costo y margen.
-TOTAL_COLUMNS = (8, 11, 12, 13, 15)
+TOTAL_COLUMNS = (10, 13, 14, 15, 17)
 
 
 class InvoiceDiscountExport(http.Controller):
@@ -69,7 +70,7 @@ class InvoiceDiscountExport(http.Controller):
                     cell_format = formats['date']
                 elif index in MONEY_COLUMNS:
                     cell_format = formats['money']
-                elif index == 16:
+                elif index == PERCENT_COLUMN:
                     cell_format = formats['percent']
                 sheet.set_column(index, index, width, cell_format)
             if rows:
@@ -81,7 +82,7 @@ class InvoiceDiscountExport(http.Controller):
     def _write_rows(self, sheet, rows, formats):
         labels = {
             name: dict(rows._fields[name]._description_selection(rows.env))
-            for name in ('move_type', 'cost_source', 'price_origin', 'pricing_rule_type')
+            for name in ('move_type', 'cost_source', 'price_origin', 'pricing_rule_type', 'tint_part')
         }
         totals = dict.fromkeys(TOTAL_COLUMNS, 0.0)
         for row_index, row in enumerate(rows, 1):
@@ -93,6 +94,8 @@ class InvoiceDiscountExport(http.Controller):
                 row.journal_id.name or '',
                 row.invoice_user_id.name or '',
                 self._product_label(row.product_id),
+                row.tint_name or '',
+                labels['tint_part'].get(row.tint_part, ''),
                 row.product_uom_id.name or '',
                 row.quantity,
                 row.price_unit,
