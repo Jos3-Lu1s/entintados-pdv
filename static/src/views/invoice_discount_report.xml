@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
+    <t t-name="entintados_pdv.InvoiceReportRecordLink">
+        <a t-if="value" t-att-href="href" t-on-click="openRecord" t-esc="value.display_name"/>
+    </t>
     <t t-name="entintados_pdv.InvoiceDiscountReportExport">
         <DropdownItem onSelected.bind="downloadExcel">
             <i class="fa fa-fw fa-file-excel-o me-1" aria-hidden="true"/>Exportar Excel

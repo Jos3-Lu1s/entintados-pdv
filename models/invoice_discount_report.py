@@ -63,6 +63,18 @@ class InvoiceDiscountReport(models.Model):
     promotion_reward_id = fields.Many2one('loyalty.reward', string='Promoción', readonly=True)
     is_promotion_reward = fields.Boolean(string='Recompensa de promoción', readonly=True)
 
+    def action_open_move(self):
+        self.ensure_one()
+        self.check_access('read')
+        self.move_id.check_access('read')
+        return self.move_id.get_formview_action()
+
+    def action_open_product(self):
+        self.ensure_one()
+        self.check_access('read')
+        self.product_id.check_access('read')
+        return self.product_id.get_formview_action()
+
     def action_export_excel(self):
         self.check_access('read')
         params = urlencode({

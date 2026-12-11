@@ -11,15 +11,17 @@
         <field name="model">invoice.discount.report</field>
         <field name="arch" type="xml">
             <list string="Reporte de descuentos" create="0" edit="0" delete="0"
-                  js_class="invoice_discount_report_list">
+                  js_class="invoice_discount_report_list" action="action_open_move" type="object">
                 <field name="currency_id" column_invisible="True"/>
                 <field name="invoice_date"/>
-                <field name="move_id" string="Factura"/>
+                <field name="move_id" string="Factura" widget="invoice_report_record_link"
+                       options="{'action': 'action_open_move'}"/>
                 <field name="move_type"/>
                 <field name="partner_id"/>
                 <field name="journal_id" optional="hide"/>
                 <field name="invoice_user_id"/>
-                <field name="product_id"/>
+                <field name="product_id" widget="invoice_report_record_link"
+                       options="{'action': 'action_open_product'}"/>
                 <field name="product_categ_id" optional="hide"/>
                 <field name="product_uom_id" optional="show"/>
                 <field name="quantity" sum="Cantidad"/>

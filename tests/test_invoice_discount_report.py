@@ -121,6 +121,8 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         self.assertEqual(reward_row.promotion_reward_id, program.reward_ids)
         self.assertEqual(reward_row.pricing_rule_type, 'promo')
         self.assertEqual((reward_row.cost, reward_row.cost_source), (0.0, 'none'))
+        action = reward_row.action_open_product()
+        self.assertEqual((action['res_model'], action['res_id']), ('product.product', reward_line.product_id.id))
 
     def test_tinted_sale_line_adds_recipe_colorants_to_cost(self):
         point = self.env.ref('entintados_pdv.uom_tint_point')
@@ -292,6 +294,24 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         manager.company_ids |= other_company
         rows = self.report.with_user(manager).with_context(allowed_company_ids=other_company.ids)
         self.assertFalse(rows.search([('move_id', '=', invoice.id)]))
+
+    def test_open_invoice_and_product_from_row(self):
+        invoice = self._invoice([{'product_id': self.product.id, 'quantity': 2, 'price_unit': 100.0}])
+        refund = invoice._reverse_moves([{'invoice_date': fields.Date.today()}])
+        refund.action_post()
+        manager = new_test_user(self.env, 'descuentos_abrir', groups='sales_team.group_sale_manager')
+        for move in invoice | refund:
+            row = self._rows(move).with_user(manager)
+            action = row.action_open_move()
+            self.assertEqual((action['res_model'], action['res_id']), ('account.move', move.id))
+            action = row.action_open_product()
+            self.assertEqual((action['res_model'], action['res_id']), ('product.product', self.product.id))
+        salesman = new_test_user(self.env, 'descuentos_sin_reporte', groups='sales_team.group_sale_salesman')
+        row = self._rows(invoice).with_user(salesman)
+        with self.assertRaises(AccessError):
+            row.action_open_move()
+        with self.assertRaises(AccessError):
+            row.action_open_product()
 
     def test_export_selection_and_workbook(self):
         invoice = self._invoice([{'product_id': self.product.id, 'quantity': 2, 'price_unit': 100.0,
