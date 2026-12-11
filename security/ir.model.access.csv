@@ -90,3 +90,5 @@ access_pos_card_bank_read,pos.card.bank.read,model_pos_card_bank,base.group_user
 access_pos_card_bank_manager,pos.card.bank.manager,model_pos_card_bank,point_of_sale.group_pos_manager,1,1,1,1
 access_branch_purchase_request_stock,branch.purchase.request stock,model_branch_purchase_request,stock.group_stock_user,1,1,1,0
 access_branch_purchase_request_line_stock,branch.purchase.request_line stock,model_branch_purchase_request_line,stock.group_stock_user,1,1,1,0
+access_invoice_discount_report_sale,invoice.discount.report sale,model_invoice_discount_report,sales_team.group_sale_manager,1,0,0,0
+access_invoice_discount_report_account,invoice.discount.report account,model_invoice_discount_report,account.group_account_manager,1,0,0,0

@@ -1,0 +1,335 @@
+import io
+import json
+import zipfile
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
+
+from odoo import Command, fields
+from odoo.exceptions import AccessError
+from odoo.tests import new_test_user
+from odoo.tests.common import HttpCase, TransactionCase, tagged
+
+from odoo.addons.entintados_pdv.controllers.invoice_discount_report import InvoiceDiscountExport
+from odoo.addons.entintados_pdv.models.sale_tint import _TINT_OPERATION
+
+
+class InvoiceDiscountReportCommon:
+
+    @classmethod
+    def _setup_report_data(cls):
+        cls.env['loyalty.program'].search([]).active = False
+        cls.env.user.group_ids |= cls.env.ref('sale.group_discount_per_so_line')
+        cls.company = cls.env.company
+        cls.currency = cls.company.currency_id
+        cls.partner = cls.env['res.partner'].create({
+            'name': 'Cliente Reporte Descuentos', 'phone': '5550001111', 'is_customer': True,
+        })
+        cls.product = cls._product('Pintura Reporte Descuentos', 100.0, 60.0)
+        cls.report = cls.env['invoice.discount.report']
+
+    @classmethod
+    def _product(cls, name, price, cost, **values):
+        return cls.env['product.product'].create({
+            'name': name, 'list_price': price, 'standard_price': cost, 'invoice_policy': 'order',
+            'taxes_id': [Command.clear()], **values,
+        })
+
+    def _invoice(self, lines, move_type='out_invoice', post=True, **values):
+        invoice = self.env['account.move'].create({
+            'move_type': move_type,
+            'partner_id': self.partner.id,
+            'invoice_date': fields.Date.today(),
+            'invoice_line_ids': [Command.create({'tax_ids': [Command.clear()], **line}) for line in lines],
+            **values,
+        })
+        if post:
+            invoice.action_post()
+        return invoice
+
+    def _rows(self, invoice):
+        self.report.invalidate_model()
+        return self.report.search([('move_id', '=', invoice.id)])
+
+
+@tagged('post_install', '-at_install')
+class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._setup_report_data()
+
+    def _sale_invoice(self, order):
+        order.action_confirm()
+        with patch.object(type(self.env['account.move']), '_l10n_mx_edi_cfdi_invoice_try_send'):
+            invoice = order._create_invoices()
+            invoice.action_post()
+        return invoice
+
+    def test_sale_invoice_keeps_discount_and_agreement_origin(self):
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'discount',
+            'product_id': self.product.id, 'discount': 10.0,
+        })
+        order = self.env['sale.order'].create({
+            'partner_id': self.partner.id,
+            'order_line': [Command.create({'product_id': self.product.id, 'product_uom_qty': 2})],
+        })
+        sale_line = order.order_line
+        self.assertEqual((sale_line.discount, sale_line.pricing_rule_type), (10.0, 'product'))
+        invoice = self._sale_invoice(order)
+        row = self._rows(invoice)
+        self.assertEqual(len(row), 1)
+        self.assertAlmostEqual(row.price_unit, 100.0)
+        self.assertAlmostEqual(row.discount, 10.0)
+        self.assertAlmostEqual(row.discount_amount, 20.0)
+        self.assertAlmostEqual(row.price_subtotal, 180.0)
+        self.assertAlmostEqual(row.cost, 120.0)
+        self.assertEqual(row.cost_source, 'standard')
+        self.assertAlmostEqual(row.margin, 60.0)
+        self.assertAlmostEqual(row.margin_percent, 60.0 / 180.0)
+        self.assertEqual(row.pricing_rule_type, 'product')
+        self.assertEqual(row.pricing_rule_origin, sale_line.pricing_rule_origin)
+        self.assertEqual(row.price_origin, sale_line.price_origin)
+        self.assertEqual(row.price_origin_label, sale_line.price_origin_label)
+
+    def test_sale_promotion_reward_is_its_own_row(self):
+        program = self.env['loyalty.program'].create({
+            'name': 'Promoción Reporte Descuentos', 'program_type': 'promotion', 'trigger': 'auto',
+            'applies_on': 'current',
+            'rule_ids': [Command.clear(), Command.create({
+                'reward_point_mode': 'order', 'reward_point_amount': 1, 'minimum_qty': 1,
+            })],
+            'reward_ids': [Command.clear(), Command.create({
+                'reward_type': 'discount', 'discount': 10, 'discount_mode': 'percent',
+                'discount_applicability': 'order', 'required_points': 1,
+            })],
+        })
+        order = self.env['sale.order'].create({
+            'partner_id': self.partner.id,
+            'order_line': [Command.create({'product_id': self.product.id, 'product_uom_qty': 1})],
+        })
+        order._update_programs_and_rewards()
+        coupon = order.coupon_point_ids.coupon_id.filtered(lambda card: card.program_id == program)
+        self.assertNotIn('error', order._apply_program_reward(program.reward_ids, coupon))
+        reward_line = order.order_line.filtered('reward_id')
+        self.assertTrue(reward_line)
+        invoice = self._sale_invoice(order)
+        reward_row = self._rows(invoice).filtered('is_promotion_reward')
+        self.assertEqual(len(reward_row), 1)
+        self.assertLess(reward_row.price_subtotal, 0)
+        self.assertEqual(reward_row.promotion_reward_id, program.reward_ids)
+        self.assertEqual(reward_row.pricing_rule_type, 'promo')
+        self.assertEqual((reward_row.cost, reward_row.cost_source), (0.0, 'none'))
+
+    def test_tinted_sale_line_adds_recipe_colorants_to_cost(self):
+        point = self.env.ref('entintados_pdv.uom_tint_point')
+        base = self._product(
+            'Base Reporte Descuentos', 300.0, 150.0, tint_role='base', is_storable=True,
+            tint_base_type_id=self.env['tint.base.type'].search([('code', '=', 'W')], limit=1).id,
+            tint_size_id=self.env['tint.size'].search([], limit=1).id)
+        colorant = self._product('Colorante Reporte Descuentos', 2.0, 0.5, tint_role='colorant',
+                                 is_storable=True, uom_id=point.id)
+        order = self.env['sale.order'].create({'partner_id': self.partner.id})
+        snapshot = {'name': 'Azul QA', 'base_id': base.id, 'base_only': True, 'unit_price': 320.0,
+                    'currency_id': order.currency_id.id, 'color_code': 'QA-AZUL',
+                    'doses': [{'product_id': colorant.id, 'points': 8, 'name': colorant.display_name,
+                               'unit_price': 2.0}]}
+        tint_line = self.env['sale.order.line'].with_context(_tint_operation=_TINT_OPERATION).create({
+            'order_id': order.id, 'product_id': base.id, 'product_uom_qty': 1, 'price_unit': 320.0,
+            'technical_price_unit': 320.0, 'tint_snapshot': snapshot, 'tint_container_qty': 1,
+            'price_origin': 'tint',
+        })
+        invoice = self._invoice([{
+            'product_id': base.id, 'quantity': 1, 'price_unit': 320.0,
+            'sale_line_ids': [Command.set(tint_line.ids)],
+        }])
+        line = invoice.invoice_line_ids
+        self.assertEqual(line.historical_cost_source, 'standard')
+        self.assertAlmostEqual(line.historical_cost, 154.0)
+        self.assertAlmostEqual(line.historical_cost, tint_line.sudo().osel_cost_amount)
+
+    def test_cogs_cost_is_kept_after_standard_price_changes(self):
+        accounts = self.env['account.account'].search([('company_ids', 'in', self.company.id)])
+        expense = accounts.filtered(lambda account: account.account_type == 'expense')[:1]
+        stock = accounts.filtered(lambda account: account.account_type == 'asset_current')[:1]
+        category = self.env['product.category'].create({
+            'name': 'Categoría perpetua Reporte Descuentos',
+            'property_valuation': 'real_time',
+            'property_cost_method': 'standard',
+            'property_stock_valuation_account_id': stock.id,
+            'property_account_expense_categ_id': expense.id,
+        })
+        product = self._product('Producto perpetuo Reporte Descuentos', 100.0, 40.0,
+                                is_storable=True, categ_id=category.id)
+        invoice = self._invoice([{'product_id': product.id, 'quantity': 3, 'price_unit': 100.0}])
+        line = invoice.invoice_line_ids
+        self.assertTrue(invoice.line_ids.filtered(lambda item: item.cogs_origin_id == line))
+        self.assertEqual(line.historical_cost_source, 'cogs')
+        self.assertAlmostEqual(line.historical_cost, 120.0)
+        product.standard_price = 90.0
+        row = self._rows(invoice)
+        self.assertAlmostEqual(row.cost, 120.0)
+        self.assertAlmostEqual(row.margin, 180.0)
+
+    def test_standard_cost_uses_line_uom(self):
+        dozen = self.env.ref('uom.product_uom_dozen')
+        invoice = self._invoice([{
+            'product_id': self.product.id, 'quantity': 2, 'price_unit': 1000.0,
+            'product_uom_id': dozen.id,
+        }])
+        row = self._rows(invoice)
+        self.assertEqual(row.cost_source, 'standard')
+        self.assertAlmostEqual(row.cost, 60.0 * 12 * 2)
+        self.assertEqual(row.product_uom_id, dozen)
+
+    def test_manual_invoice_has_no_origin(self):
+        invoice = self._invoice([{'product_id': self.product.id, 'quantity': 1, 'price_unit': 100.0}])
+        row = self._rows(invoice)
+        self.assertFalse(row.price_origin)
+        self.assertFalse(row.pricing_rule_type)
+        self.assertFalse(row.is_promotion_reward)
+
+    def test_credit_note_is_negative_and_keeps_origin(self):
+        invoice = self._invoice([{
+            'product_id': self.product.id, 'quantity': 2, 'price_unit': 100.0, 'discount': 10.0,
+        }])
+        invoice.invoice_line_ids.write({'pricing_rule_type': 'manual', 'price_origin': 'manual'})
+        refund = invoice._reverse_moves([{'invoice_date': fields.Date.today()}])
+        refund.action_post()
+        row = self._rows(refund)
+        self.assertEqual(row.move_type, 'out_refund')
+        self.assertAlmostEqual(row.quantity, -2.0)
+        self.assertAlmostEqual(row.price_unit, 100.0)
+        self.assertAlmostEqual(row.discount, 10.0)
+        self.assertAlmostEqual(row.discount_amount, -20.0)
+        self.assertAlmostEqual(row.price_subtotal, -180.0)
+        self.assertAlmostEqual(row.cost, -120.0)
+        self.assertAlmostEqual(row.margin, -60.0)
+        self.assertEqual((row.pricing_rule_type, row.price_origin), ('manual', 'manual'))
+
+    def test_excluded_documents_and_lines(self):
+        line = {'product_id': self.product.id, 'quantity': 1, 'price_unit': 100.0}
+        draft = self._invoice([line], post=False)
+        cancelled = self._invoice([line])
+        cancelled.button_draft()
+        cancelled.button_cancel()
+        bill = self._invoice([line], move_type='in_invoice')
+        downpayment = self._invoice([line])
+        downpayment.invoice_line_ids.is_downpayment = True
+        # Una factura de anticipo real exige su cuenta de anticipos: solo se marca el documento.
+        advance = self._invoice([line])
+        self.env.cr.execute('UPDATE account_move SET advance_document = TRUE WHERE id = %s', [advance.id])
+        advance.invalidate_recordset(['advance_document'])
+        for move in (draft, cancelled, bill, downpayment, advance):
+            self.assertFalse(self._rows(move), move.display_name)
+
+    def test_foreign_currency_is_reported_in_company_currency(self):
+        foreign = self.env['res.currency'].with_context(active_test=False).search(
+            [('id', '!=', self.currency.id), ('name', 'in', ('USD', 'EUR'))], limit=1)
+        foreign.active = True
+        self.env['res.currency.rate'].create({
+            'currency_id': foreign.id, 'company_id': self.company.id,
+            'name': fields.Date.today(), 'rate': 0.05,
+        })
+        invoice = self._invoice([{'product_id': self.product.id, 'quantity': 2, 'price_unit': 10.0,
+                                  'discount': 10.0}], currency_id=foreign.id)
+        line = invoice.invoice_line_ids
+        row = self._rows(invoice)
+        self.assertEqual(row.currency_id, self.currency)
+        self.assertAlmostEqual(row.price_subtotal, -line.balance)
+        self.assertAlmostEqual(row.price_subtotal, 360.0)
+        self.assertAlmostEqual(row.price_unit, 200.0)
+        self.assertAlmostEqual(row.discount_amount, 40.0)
+
+    def test_repost_recaptures_cost(self):
+        invoice = self._invoice([{'product_id': self.product.id, 'quantity': 1, 'price_unit': 100.0}])
+        self.assertAlmostEqual(self._rows(invoice).cost, 60.0)
+        self.product.standard_price = 70.0
+        self.assertAlmostEqual(self._rows(invoice).cost, 60.0)
+        invoice.button_draft()
+        invoice.action_post()
+        self.assertAlmostEqual(self._rows(invoice).cost, 70.0)
+
+    def test_pos_invoice_lines_copy_origin(self):
+        cash_journal = self.env['account.journal'].search([
+            ('type', '=', 'cash'), ('company_id', '=', self.company.id)], limit=1)
+        cash = self.env['pos.payment.method'].create({
+            'name': 'Efectivo Reporte Descuentos', 'journal_id': cash_journal.id,
+        })
+        config = self.env['pos.config'].create({
+            'name': 'Caja Reporte Descuentos', 'payment_method_ids': [Command.set(cash.ids)],
+        })
+        session = self.env['pos.session'].create({'config_id': config.id, 'state': 'opened'})
+        order = self.env['pos.order'].create({
+            'session_id': session.id, 'partner_id': self.partner.id,
+            'amount_tax': 0.0, 'amount_total': 90.0, 'amount_paid': 0.0, 'amount_return': 0.0,
+            'lines': [Command.create({
+                'product_id': self.product.id, 'qty': 1, 'price_unit': 100.0, 'discount': 10.0,
+                'price_subtotal': 90.0, 'price_subtotal_incl': 90.0,
+                'price_origin': 'pricelist', 'price_origin_label': 'Tarifa QA',
+                'pricing_rule_type': 'product', 'pricing_rule_origin': 'Acuerdo QA',
+            })],
+        })
+        values = [command[2] for command in order._prepare_invoice_lines('out_invoice')
+                  if command[2].get('product_id')]
+        self.assertEqual(len(values), 1)
+        self.assertEqual(
+            {key: values[0][key] for key in ('price_origin', 'price_origin_label', 'pricing_rule_type',
+                                             'pricing_rule_origin', 'promotion_reward_id')},
+            {'price_origin': 'pricelist', 'price_origin_label': 'Tarifa QA', 'pricing_rule_type': 'product',
+             'pricing_rule_origin': 'Acuerdo QA', 'promotion_reward_id': False},
+        )
+
+    def test_access_and_company_rule(self):
+        invoice = self._invoice([{'product_id': self.product.id, 'quantity': 1, 'price_unit': 100.0}])
+        salesman = new_test_user(self.env, 'descuentos_vendedor', groups='sales_team.group_sale_salesman')
+        with self.assertRaises(AccessError):
+            self.report.with_user(salesman).search([('move_id', '=', invoice.id)])
+        manager = new_test_user(self.env, 'descuentos_gerente', groups='sales_team.group_sale_manager')
+        self.assertEqual(len(self.report.with_user(manager).search([('move_id', '=', invoice.id)])), 1)
+        other_company = self.env['res.company'].create({'name': 'Otra compañía Reporte Descuentos'})
+        manager.company_ids |= other_company
+        rows = self.report.with_user(manager).with_context(allowed_company_ids=other_company.ids)
+        self.assertFalse(rows.search([('move_id', '=', invoice.id)]))
+
+    def test_export_selection_and_workbook(self):
+        invoice = self._invoice([{'product_id': self.product.id, 'quantity': 2, 'price_unit': 100.0,
+                                  'discount': 10.0}])
+        rows = self._rows(invoice)
+        action = rows.action_export_excel()
+        self.assertEqual(action['target'], 'download')
+        query = parse_qs(urlparse(action['url']).query)
+        self.assertEqual(json.loads(query['domain'][0]), [['id', 'in', rows.ids]])
+        content = InvoiceDiscountExport()._workbook(rows)
+        with zipfile.ZipFile(io.BytesIO(content)) as book:
+            strings = book.read('xl/sharedStrings.xml').decode()
+        for label in ('Fecha', 'Importe del descuento', 'Fuente del costo', 'Detalle', 'Total',
+                      invoice.name, 'Costo estándar', 'Sin origen'):
+            self.assertIn(label, strings)
+        empty = InvoiceDiscountExport()._workbook(self.report.browse())
+        with zipfile.ZipFile(io.BytesIO(empty)) as book:
+            self.assertIn('Sin facturas para los filtros seleccionados.',
+                          book.read('xl/sharedStrings.xml').decode())
+
+
+@tagged('post_install', '-at_install')
+class TestInvoiceDiscountReportDownload(InvoiceDiscountReportCommon, HttpCase):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._setup_report_data()
+
+    def _download(self, login):
+        self.authenticate(login, login)
+        return self.url_open('/entintados_pdv/invoice-discounts/xlsx?domain=[]&companies=[]')
+
+    def test_download_requires_report_groups(self):
+        new_test_user(self.env, 'descuentos_sin_grupo', groups='sales_team.group_sale_salesman')
+        self.assertEqual(self._download('descuentos_sin_grupo').status_code, 403)
+        new_test_user(self.env, 'descuentos_contador', groups='account.group_account_manager')
+        response = self._download('descuentos_contador')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('spreadsheetml', response.headers['Content-Type'])
+        self.assertTrue(response.content.startswith(b'PK'))

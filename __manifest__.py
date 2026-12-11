@@ -165,6 +165,8 @@ Catálogo de entintado
             "entintados_pdv/static/src/fields/customer_payment_policy.js",
             "entintados_pdv/static/src/views/tint_sales_report.js",
             "entintados_pdv/static/src/views/tint_sales_report.xml",
+            "entintados_pdv/static/src/views/invoice_discount_report.js",
+            "entintados_pdv/static/src/views/invoice_discount_report.xml",
             "entintados_pdv/static/src/views/mat_invoice_preview.js",
             "entintados_pdv/static/src/views/mat_invoice_preview.xml",
             "entintados_pdv/static/src/fields/financial_risk.css",
@@ -339,6 +341,7 @@ Catálogo de entintado
         'views/customer_advance_report_views.xml',
         'views/sales_collection_report_views.xml',
         'views/invoice_commission_cost_views.xml',
+        'views/invoice_discount_report_views.xml',
         # Reportes y vistas de actividades
         'views/mail_activity_views.xml',
         'views/mail_activity_menu_views.xml',
