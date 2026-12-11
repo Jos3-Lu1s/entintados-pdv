@@ -45,7 +45,8 @@ class InvoiceDiscountReport(models.Model):
     product_id = fields.Many2one('product.product', string='Producto', readonly=True)
     product_categ_id = fields.Many2one('product.category', string='Categoría', readonly=True)
     product_uom_id = fields.Many2one('uom.uom', string='Unidad de medida', readonly=True)
-    quantity = fields.Float(string='Cantidad', readonly=True)
+    # Sin total: las filas mezclan unidades de medida (envases, piezas, puntos de colorante).
+    quantity = fields.Float(string='Cantidad', readonly=True, aggregator=False)
     price_unit = fields.Monetary(string='Precio unitario', readonly=True, aggregator=False)
     discount = fields.Float(string='Descuento (%)', readonly=True, aggregator='avg')
     discount_amount = fields.Monetary(string='Importe del descuento', readonly=True)

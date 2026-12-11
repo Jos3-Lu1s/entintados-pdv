@@ -18,8 +18,9 @@ COLUMNS = [
 ]
 MONEY_COLUMNS = (11, 13, 14, 15, 17)
 PERCENT_COLUMN = 18
-# Columnas con total al final de la hoja: cantidad, importe del descuento, subtotal, costo y margen.
-TOTAL_COLUMNS = (10, 13, 14, 15, 17)
+# Columnas con total al final de la hoja: importe del descuento, subtotal, costo y margen. La cantidad
+# no se totaliza: mezcla unidades de medida distintas (envases, piezas, puntos de colorante).
+TOTAL_COLUMNS = (13, 14, 15, 17)
 
 
 class InvoiceDiscountExport(http.Controller):

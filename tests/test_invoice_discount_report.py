@@ -485,7 +485,7 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         self.assertIn(invoice.invoice_line_ids.tint_name, strings)
         # 22 columnas (A..V) y la fila de totales en la fila 3.
         self.assertIn('ref="A1:V2"', sheet)
-        self.assertIn('<c r="K3"', sheet)
+        self.assertNotIn('<c r="K3"', sheet)
         self.assertIn('<c r="O3"', sheet)
 
     def test_export_selection_and_workbook(self):
