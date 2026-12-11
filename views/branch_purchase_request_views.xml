@@ -69,6 +69,14 @@
                             invisible="not can_generate_line_transfers or state in ('done', 'cancel') or remainder_closed"/>
                     <button name="action_start_transfer" type="object" string="Preparar salida"
                             groups="stock.group_stock_user" class="oe_highlight" invisible="not has_draft_transfers"/>
+                    <button name="action_generate_linked_transfers" type="object" string="Generar traslados"
+                            groups="sales_team.group_sale_salesman,purchase.group_purchase_user,!stock.group_stock_user"
+                            invisible="not can_generate_line_transfers or state in ('done', 'cancel') or remainder_closed"/>
+                    <button name="action_validate_linked_transfers" type="object" string="Validar traslados"
+                            groups="sales_team.group_sale_salesman,purchase.group_purchase_user,!stock.group_stock_user"
+                            invisible="not can_process_linked_transfers"
+                            confirm="Confirma que se trasladó toda la mercancía de los movimientos pendientes de este folio."/>
+                    <field name="can_process_linked_transfers" invisible="1"/>
                     <field name="has_draft_transfers" invisible="1"/>
                     <field name="has_line_routes" invisible="1"/>
                     <field name="has_purchase_lines" invisible="1"/>
@@ -86,6 +94,15 @@
                 </header>
                 <sheet>
                     <div class="oe_button_box" name="button_box">
+                        <field name="sale_order_id" invisible="1"/>
+                        <field name="sale_line_id" invisible="1"/>
+                        <field name="pos_order_id" invisible="1"/>
+                        <button name="action_view_origin_sale" type="object" string="Venta de origen"
+                                class="oe_stat_button" icon="fa-shopping-cart" invisible="not sale_order_id and not sale_line_id"
+                                groups="sales_team.group_sale_salesman"/>
+                        <button name="action_view_origin_pos" type="object" string="Ticket de origen"
+                                class="oe_stat_button" icon="fa-ticket" invisible="not pos_order_id"
+                                groups="point_of_sale.group_pos_user"/>
                         <button name="action_view_transfers" type="object" class="oe_stat_button"
                                 icon="fa-truck" invisible="not picking_count">
                             <field name="picking_count" widget="statinfo" string="Transferencias"/>
@@ -192,7 +209,7 @@
                                     <field name="route_warehouse_id" string="Ruta" widget="branch_warehouse_route"
                                            readonly="route_purchase_id" placeholder="Selecciona un almacén"
                                            context="{'allowed_company_ids': parent.route_company_ids}"
-                                           domain="[('company_id', 'in', parent.route_company_ids), ('id', '!=', parent.warehouse_id)] + ([('purchase_receipt_role', 'in', ['principal', 'veracruz'])] if route_method == 'purchase' else [('id', 'in', eligible_transfer_warehouse_ids)] if route_method == 'transfer' else [])"
+                                           domain="[('company_id', 'in', parent.route_company_ids)] + ([('purchase_receipt_role', 'in', ['principal', 'veracruz'])] if route_method == 'purchase' else [('id', 'in', eligible_transfer_warehouse_ids)] if route_method == 'transfer' else [('id', '!=', parent.warehouse_id)])"
                                            options="{'no_create': True, 'no_open': True}"/>
                                     <field name="route_name" column_invisible="True"/>
                                     <field name="route_purchase_id" column_invisible="True"/>
@@ -330,4 +347,10 @@
     <record id="menu_branch_purchase_requests" model="ir.ui.menu">
         <field name="group_ids" eval="[(6, 0, [ref('stock.group_stock_user')])]"/>
     </record>
+    <menuitem id="menu_purchase_branch_replenishments" name="Resurtidos"
+              parent="purchase.menu_purchase_root" action="action_branch_purchase_requests"
+              sequence="25" groups="purchase.group_purchase_user"/>
+    <menuitem id="menu_sale_branch_replenishments" name="Resurtidos"
+              parent="sale.sale_menu_root" action="action_branch_purchase_requests"
+              sequence="25" groups="sales_team.group_sale_salesman"/>
 </odoo>

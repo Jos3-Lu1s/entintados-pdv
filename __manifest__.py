@@ -37,7 +37,7 @@ Catálogo de entintado
     'license': 'LGPL-3',
 
     # any module necessary for this one to work correctly
-    'depends': ['base', 'contacts', 'account', 'account_reports', 'l10n_mx_edi', 'l10n_mx_edi_sale', 'portal', 'product', 'point_of_sale', 'pos_sale', 'pos_settle_due', 'sale', 'sale_stock', 'sale_crm', 'sale_management', 'sale_margin', 'purchase', 'crm', 'phone_validation', 'hr', 'mail', 'calendar','sale_loyalty', 'approvals', 'stock', 'pos_loyalty', 'l10n_mx_edi_pos', 'pos_hr'],
+    'depends': ['base', 'contacts', 'account', 'account_reports', 'l10n_mx_edi', 'l10n_mx_edi_sale', 'portal', 'product', 'point_of_sale', 'pos_sale', 'pos_settle_due', 'sale', 'sale_stock', 'sale_crm', 'sale_management', 'sale_margin', 'purchase', 'crm', 'phone_validation', 'hr', 'mail', 'calendar','sale_loyalty', 'approvals', 'stock', 'stock_account', 'pos_loyalty', 'l10n_mx_edi_pos', 'pos_hr'],
 
     "assets": {
         "point_of_sale._assets_pos": [
@@ -149,6 +149,8 @@ Catálogo de entintado
             "entintados_pdv/static/src/app/overrides/add_info_popup.xml",
         ],
         "web.assets_backend": [
+            "entintados_pdv/static/src/views/stock_report_export.js",
+            "entintados_pdv/static/src/views/stock_report_export.xml",
             "entintados_pdv/static/src/fields/branch_supply_method.js",
             "entintados_pdv/static/src/fields/branch_warehouse_route.js",
             "entintados_pdv/static/src/views/branch_availability.scss",
@@ -245,6 +247,7 @@ Catálogo de entintado
         'views/tint_base_capacity_views.xml',
         'views/product_template_tint_views.xml',
         'views/product_default_code_views.xml',
+        'views/product_stock_report_views.xml',
         'views/product_recent_purchases_views.xml',
         'views/tint_gallery_views.xml',
         'views/tint_category_views.xml',

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-from odoo import _, api, models
+from odoo import _, api, fields, models
 from odoo.exceptions import UserError, ValidationError
 
 from ..utils.default_code import REQUIRE_DEFAULT_CODE, clean_default_code
@@ -8,6 +8,14 @@ from ..utils.default_code import REQUIRE_DEFAULT_CODE, clean_default_code
 
 class ProductProduct(models.Model):
     _inherit = 'product.product'
+
+    stock_report_product_name = fields.Char(string='Producto', compute='_compute_stock_report_product_name')
+
+    @api.depends('display_name')
+    @api.depends_context('lang')
+    def _compute_stock_report_product_name(self):
+        for product in self.with_context(display_default_code=False, partner_id=False):
+            product.stock_report_product_name = product.display_name
 
     def action_view_recent_purchases(self):
         self.ensure_one()

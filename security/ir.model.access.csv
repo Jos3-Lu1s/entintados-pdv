@@ -2,6 +2,8 @@ id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
 access_vendor_payment_group_invoice_select,vendor.payment.group.invoice.select,model_vendor_payment_group_invoice_select,account.group_account_invoice,1,1,1,1
 access_branch_purchase_request_purchase,branch.purchase.request purchase,model_branch_purchase_request,purchase.group_purchase_user,1,1,1,0
 access_branch_purchase_request_line_purchase,branch.purchase.request.line purchase,model_branch_purchase_request_line,purchase.group_purchase_user,1,1,1,1
+access_branch_purchase_request_sale,branch.purchase.request sale read,model_branch_purchase_request,sales_team.group_sale_salesman,1,0,0,0
+access_branch_purchase_request_line_sale,branch.purchase.request.line sale read,model_branch_purchase_request_line,sales_team.group_sale_salesman,1,0,0,0
 access_commission_range_manager,commission.range.manager,model_commission_range,account.group_account_manager,1,1,1,1
 access_commission_goal_manager,commission.goal.manager,model_commission_goal,account.group_account_manager,1,1,1,1
 access_tint_category_user,tint.category lectura,model_tint_category,base.group_user,1,0,0,0

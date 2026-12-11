@@ -68,6 +68,11 @@ class AutoDelivery(TestSaleTint):
         self.assertEqual(action['res_model'], 'product.stock.lookup')
         self.assertFalse(order.picking_ids)
         self.assertEqual(self.base.with_context(location=location.id).qty_available, 100)
+        requests = self.env['branch.purchase.request']
+        domain = [('sale_order_id', '=', order.id)]
+        request = requests.search(domain)
+        self.assertEqual(len(request), 1)
+        self.assertEqual(request.line_ids.product_id, self.colorant)
         retry = order.action_release_waiting_delivery()
         self.assertEqual(retry['res_model'], 'product.stock.lookup')
         self.assertEqual(order.state, 'sale')
@@ -75,8 +80,7 @@ class AutoDelivery(TestSaleTint):
         self.assertFalse(order.picking_ids)
         wizard = self.env['product.stock.lookup'].browse(action['res_id'])
         wizard.action_request_supply()
-        request = self.env['branch.purchase.request'].search([('sale_order_id', '=', order.id)])
-        self.assertEqual(request.line_ids.product_id, self.colorant)
+        self.assertEqual(requests.search(domain), request)
         self.env['stock.quant']._update_available_quantity(self.colorant, location, 100)
         order.action_release_waiting_delivery()
         self.assertFalse(order.delivery_waiting_stock)

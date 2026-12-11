@@ -56,6 +56,17 @@ class TestOselOperationControls(TransactionCase):
         self.source.purchase_receipt_role = 'principal'
         request.line_ids.write({'route_method': 'purchase', 'route_warehouse_id': self.source.id})
 
+    def test_purchase_route_can_receive_at_request_warehouse(self):
+        self.destination.purchase_receipt_role = 'veracruz'
+        request = self._request().with_context(
+            allowed_company_ids=(self.company | self.destination_company).ids,
+        )
+        request.line_ids.write({'route_method': 'purchase', 'route_warehouse_id': self.destination.id})
+        self.assertFalse(request._get_ready_transfer_lines())
+        self.assertIn(self.destination.name, request.line_ids.route_name)
+        with self.assertRaises(ValidationError), self.cr.savepoint():
+            request.line_ids.route_method = 'transfer'
+
     def _request(self, quantity=5):
         return self.env['branch.purchase.request'].create({
             'company_id': self.destination_company.id, 'source_company_id': self.company.id,
@@ -182,6 +193,11 @@ class TestOselOperationControls(TransactionCase):
 
         request = self.env['branch.purchase.request'].search([('sale_order_id', '=', order.id)])
         self.assertEqual(len(request), 1)
+        seller_order = order.with_user(seller).with_company(self.destination_company)
+        self.assertEqual(seller_order.branch_stock_request_count, 1)
+        self.assertEqual(seller_order.action_view_branch_stock_requests()['res_id'], request.id)
+        seller_request = request.with_env(seller_order.env)
+        self.assertEqual(seller_request.action_view_origin_sale()['res_id'], order.id)
         self.assertIn(another_product, request.line_ids.product_id)
         request.line_ids.filtered(lambda line: line.product_id == another_product).unlink()
         wizard.action_request_supply()

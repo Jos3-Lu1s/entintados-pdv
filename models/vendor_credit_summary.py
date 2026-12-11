@@ -7,11 +7,22 @@ from odoo.exceptions import UserError
 
 class VendorCreditSummary(models.Model):
     _inherit = 'vendor.credit.group'
+    _rec_names_search = ['supplier_reference', 'name']
 
     # Historical groups may have no supplier reference. New groups must supply it;
     # retaining an empty historical value avoids inventing a supplier document number.
     supplier_reference = fields.Char(string='Folio de referencia', copy=False, tracking=True)
     supplier_reference_required = fields.Boolean(compute='_compute_supplier_reference_required')
+
+    _supplier_reference_unique = models.UniqueIndex(
+        "(lower(btrim(supplier_reference))) WHERE btrim(supplier_reference) <> ''",
+        'El folio de referencia ya se usó en una nota de crédito agrupada.',
+    )
+
+    @api.depends('supplier_reference', 'name')
+    def _compute_display_name(self):
+        for group in self:
+            group.display_name = group.supplier_reference or group.name
 
     @api.depends('supplier_reference')
     def _compute_supplier_reference_required(self):
@@ -39,6 +50,9 @@ class VendorCreditSummary(models.Model):
             vals = dict(vals, supplier_reference=(vals['supplier_reference'] or '').strip())
             if not vals['supplier_reference'] and any(record.supplier_reference for record in self):
                 raise UserError(_('El folio de referencia no puede quedar vacío.'))
+            if any(record.state != 'draft' and record.supplier_reference
+                   and record.supplier_reference != vals['supplier_reference'] for record in self):
+                raise UserError(_('El folio de referencia solo se puede cambiar en borrador.'))
         return super().write(vals)
 
     def _create_group_credits(self):

@@ -91,6 +91,8 @@ class VendorCreditGroup(models.Model):
             raise UserError(_('Solo puedes modificar una agrupación en borrador.'))
         if vals.get('reason_id'):
             vals = dict(vals, reason=self.env['vendor.credit.reason'].browse(vals['reason_id']).name)
+            changed = self.filtered(lambda group: group.reason_id.id != vals['reason_id'])
+            changed.line_ids.filtered('selected_reason_id').write({'selected_reason_id': False})
         return super().write(vals)
 
     def unlink(self):
@@ -163,6 +165,8 @@ class VendorCreditGroup(models.Model):
         for group in self:
             lines = group.line_ids.filtered('selected')
             total = group.amount_total
+            if math.isfinite(total) and not group.currency_id.compare_amounts(total, sum(lines.mapped('amount'))):
+                continue
             capacity = sum(lines.mapped('invoice_total'))
             if (group.state != 'draft' or not lines or not math.isfinite(total)
                     or total <= 0 or group.currency_id.compare_amounts(total, capacity) > 0):
@@ -180,9 +184,13 @@ class VendorCreditGroup(models.Model):
     def _onchange_reason_id(self):
         if self.reason_id:
             self.reason = self.reason_id.name
+            for line in self.line_ids:
+                line.selected_reason_id = False
 
     @api.onchange('partner_id', 'company_id', 'currency_id')
     def _onchange_scope(self):
+        if self.reason_id.company_id and self.reason_id.company_id != self.company_id:
+            self.reason_id = False
         self.line_ids = [Command.clear()]
         if self.partner_id and self.partner_id.distributed_notes:
             self._populate_lines_from_partner()
@@ -402,6 +410,8 @@ class VendorCreditGroupLine(models.Model):
     payment_to_adjust_id = fields.Many2one('account.payment', string='Pago a ajustar', compute='_compute_proposed_payment')
     proposed_payment_amount = fields.Monetary(string='Nuevo importe del pago', compute='_compute_proposed_payment')
     invoice_total = fields.Monetary(related='invoice_id.amount_total', string='Importe total de la factura', readonly=True)
+    applied_payment_amount = fields.Monetary(string='Pago aplicado', compute='_compute_applied_payment_amount')
+    final_balance = fields.Monetary(string='Saldo final', compute='_compute_final_balance')
     company_id = fields.Many2one(related='group_id.company_id')
     selected_reason_id = fields.Many2one('vendor.credit.reason', string='Motivo de la factura',
                                         ondelete='restrict', check_company=True, copy=True)
@@ -411,6 +421,24 @@ class VendorCreditGroupLine(models.Model):
         selection=lambda self: self.env['vendor.credit.reason']._fields['operation_type'].selection,
         string='Tipo de afectación', compute='_compute_operation_type', compute_sudo=True,
     )
+
+    @api.depends('invoice_id.line_ids.matched_debit_ids', 'invoice_id.line_ids.matched_credit_ids',
+                 'invoice_id.amount_residual', 'currency_id')
+    def _compute_applied_payment_amount(self):
+        for line in self:
+            amount = 0
+            if line.invoice_id:
+                partials, _exchange_moves = line.invoice_id._get_reconciled_invoices_partials()
+                amount = sum(applied for _partial, applied, counterpart in partials
+                             if counterpart.move_id.origin_payment_id or counterpart.move_id.statement_line_id)
+            line.applied_payment_amount = line.currency_id.round(amount) if line.currency_id else amount
+
+    @api.depends('residual', 'amount', 'selected', 'group_id.state', 'credit_id', 'currency_id')
+    def _compute_final_balance(self):
+        for line in self:
+            pending_credit = line.amount if line.selected and line.group_id.state == 'draft' and not line.credit_id else 0
+            balance = max(line.residual - pending_credit, 0)
+            line.final_balance = line.currency_id.round(balance) if line.currency_id else balance
 
     @api.depends('selected_reason_id', 'group_id.reason_id')
     def _compute_effective_reason(self):
@@ -515,6 +543,13 @@ class VendorCreditGroupLine(models.Model):
         invoice = self.invoice_id
         delta = self.currency_id.round(invoice.amount_residual + (credit.amount_total if credit else 0) - amount)
         if self.currency_id.is_zero(delta):
+            return None
+        if not credit and self.env['vendor.payment.group'].sudo().search_count([
+            ('company_id', '=', invoice.company_id.id),
+            ('payment_type', '=', 'outbound'),
+            ('state', '=', 'registered'),
+            ('payment_ids', 'in', invoice.reconciled_payment_ids.ids),
+        ], limit=1):
             return None
         if not credit and invoice.payment_state == 'not_paid' and delta >= 0:
             # An unpaid bill has no payment to resize. Apply the credit normally

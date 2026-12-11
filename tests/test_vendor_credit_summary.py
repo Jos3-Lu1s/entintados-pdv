@@ -3,6 +3,7 @@ from odoo.exceptions import UserError
 from odoo.tests.common import TransactionCase, tagged
 from odoo.tools.convert import convert_file
 from lxml import etree
+from psycopg2.errors import UniqueViolation
 
 from .test_vendor_credit_group import TestVendorCreditGroup
 
@@ -49,6 +50,14 @@ class TestVendorCreditSummary(TransactionCase):
         self.assertEqual(group.amount_untaxed, group.credit_ids.amount_untaxed)
         self.assertEqual(group.amount_tax, group.credit_ids.amount_tax)
 
+    def test_reference_is_unique_ignoring_case_and_outer_spaces(self):
+        first = self._group(self._invoice())
+        second = self._group(self._invoice())
+        first.supplier_reference = 'Folio QA 42'
+        with self.assertRaises(UniqueViolation), self.cr.savepoint():
+            second.supplier_reference = '  folio qa 42  '
+            second.flush_recordset(['supplier_reference'])
+
     def test_other_taxes_withholding_and_reconciliation(self):
         taxes = self._tax('IVA 16%', 16) | self._tax('IEPS 8%', 8, 'ieps') | self._tax('Retención IVA 4%', -4)
         group = self._group(self._invoice(tax=taxes, payment_amount=60), amount=60)
@@ -75,11 +84,11 @@ class TestVendorCreditSummary(TransactionCase):
         self.assertEqual(group.amount_iva, 8)
         self.assertEqual(group.amount_other_taxes, 0)
 
-    def test_form_places_reason_below_currency_and_hides_operation(self):
+    def test_form_places_reference_in_title_and_hides_operation(self):
         convert_file(self.env, 'entintados_pdv', 'views/vendor_credit_wizard_views.xml', {}, mode='update')
         arch = self.env.ref('entintados_pdv.vendor_credit_wizard_form')._get_combined_arch()
-        currency = arch.xpath('//group/field[@name="currency_id"]')[0]
-        self.assertEqual(currency.getnext().get('name'), 'reason_id')
+        self.assertTrue(arch.xpath('//h1/field[@name="supplier_reference"]'))
+        self.assertTrue(arch.xpath('//group[@string="Datos de la nota"]/field[@name="name"]'))
         source = etree.fromstring(self.env.ref('entintados_pdv.vendor_credit_wizard_form').arch_db.encode())
         self.assertEqual(source.xpath('//field[@name="supplier_reference"]')[0].get('required'), 'supplier_reference_required')
         self.assertEqual(arch.xpath('//field[@name="operation_type"]')[0].get('invisible'), '1')
