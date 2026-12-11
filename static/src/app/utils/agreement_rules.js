@@ -5,6 +5,9 @@ import { formatOriginBadge } from "@entintados_pdv/app/utils/origin_badge";
 /** Leyenda del acuerdo de precio fijo, igual que `FIXED_PRICE_LABEL` de Ventas. */
 export const FIXED_PRICE_LABEL = "Precio fijo";
 
+/** Badge del entintado cuya base tiene precio fijo de acuerdo, igual que en Ventas. */
+export const BASE_FIXED_PRICE_LABEL = "Precio fijo base";
+
 export function recordId(value) {
     return value?.id ?? value ?? false;
 }
@@ -15,7 +18,7 @@ function pricingResult(type, originType, originLabel = "", { price = null, disco
 
 function discountResult(originType, name, rule) {
     const discount = Number(rule.discount || 0);
-    return pricingResult("discount", originType, formatOriginBadge(name, discount), { discount, rule });
+    return { ...pricingResult("discount", originType, formatOriginBadge(name, discount), { discount, rule }), name };
 }
 
 function companyCurrency(models) {
@@ -123,9 +126,12 @@ export function resolveAgreement(models, partner, product, { currency = null } =
  * Acuerdo del cliente para el entintado de `base` con el color `colorId`, con el mismo
  * resultado y las mismas leyendas que `res.partner._get_partner_tint_rule` de Ventas.
  *
- * Solo cuenta el acuerdo de producto de la base con ese color: los de producto sin color,
- * línea, esquema y el descuento global del cliente no aplican a un entintado. El precio fijo es el del entintado completo y se
- * convierte de la moneda de la compañía a la del pedido.
+ * El acuerdo de producto de la base con ese color es el del entintado y excluye a los demás:
+ * su precio fijo es el del entintado completo y se convierte a la moneda del pedido. Sin él,
+ * el entintado toma los acuerdos de su base con la jerarquía de `resolveAgreement`: el precio
+ * fijo de la base llega como "base_fixed_price", en moneda de la compañía como el precio de
+ * lista que reemplaza, y el descuento de producto, línea o esquema llega sin ajustar (lo
+ * reduce `tintEffectiveAgreement`).
  *
  * @param {Object} models - Modelos de la caja
  * @param {Object} partner - Cliente del pedido
@@ -133,28 +139,77 @@ export function resolveAgreement(models, partner, product, { currency = null } =
  * @param {Object|number} colorId - `tint.color` del entintado, o su id
  * @param {{ currency?: Object|number }} options - Moneda del pedido
  * @returns {{ type: string, originType: string, originLabel: string, price: number|null,
- *            discount: number, rule: Object|null }}
+ *            discount: number, rule: Object|null, scope: string|false }}
+ *          `scope`: "tint" (acuerdo con color), "base" (de la base), "order" (global) o false.
  */
 export function resolveTintAgreement(models, partner, base, colorId, { currency = null } = {}) {
     const partnerId = recordId(partner);
     const baseId = recordId(base);
     const color = recordId(colorId);
-    if (!partnerId || !baseId || !color) {
-        return pricingResult("none", "none");
+    if (!partnerId || !baseId) {
+        return { ...pricingResult("none", "none"), scope: false };
     }
-    const rule = (models?.["res.partner.discount.rule"]?.getAll?.() || []).find(
-        (candidate) =>
-            candidate.applied_on === "0_product" &&
-            recordId(candidate.partner_id) === partnerId &&
-            recordId(candidate.product_id) === baseId &&
-            recordId(candidate.tint_color_id) === color
-    );
-    if (!rule) {
-        return pricingResult("none", "none");
+    const rule =
+        color &&
+        (models?.["res.partner.discount.rule"]?.getAll?.() || []).find(
+            (candidate) =>
+                candidate.applied_on === "0_product" &&
+                recordId(candidate.partner_id) === partnerId &&
+                recordId(candidate.product_id) === baseId &&
+                recordId(candidate.tint_color_id) === color
+        );
+    if (rule) {
+        if (rule.rule_type === "fixed_price") {
+            const price = toOrderCurrency(models, Number(rule.fixed_price || 0), currency);
+            return { ...pricingResult("fixed_price", "fixed_price", FIXED_PRICE_LABEL, { price, rule }), scope: "tint" };
+        }
+        return { ...discountResult("tint", "Entintado", rule), scope: "tint" };
     }
-    if (rule.rule_type === "fixed_price") {
-        const price = toOrderCurrency(models, Number(rule.fixed_price || 0), currency);
-        return pricingResult("fixed_price", "fixed_price", FIXED_PRICE_LABEL, { price, rule });
+    const result = resolveAgreement(models, partner, base, { currency });
+    if (result.type === "fixed_price") {
+        return {
+            ...result,
+            type: "base_fixed_price",
+            originType: "base_fixed_price",
+            originLabel: BASE_FIXED_PRICE_LABEL,
+            price: Number(result.rule.fixed_price || 0),
+            scope: "base",
+        };
     }
-    return discountResult("tint", "Entintado", rule);
+    if (result.type === "none") {
+        return { ...result, scope: false };
+    }
+    return { ...result, scope: result.originType === "global" ? "order" : "base" };
+}
+
+function roundDiscount(models, value) {
+    const precision = models?.["decimal.precision"]?.find?.((dp) => dp.name === "Discount");
+    if (precision?.round) {
+        return precision.round(value);
+    }
+    return Math.round(value * 100 + 1e-9) / 100;
+}
+
+/**
+ * Acuerdo de `resolveTintAgreement` como lo toma el entintado, igual que
+ * `sale.order._tint_effective_agreement`: el descuento de producto, línea o esquema de la base
+ * se reduce a la parte `share` de la base, con su badge «Base: …»; sin parte de la base no hay
+ * acuerdo. Los demás acuerdos no cambian.
+ */
+export function tintEffectiveAgreement(agreement, share, models = null) {
+    if (agreement.scope !== "base" || agreement.type !== "discount") {
+        return agreement;
+    }
+    if (!share) {
+        return { ...pricingResult("none", "none"), scope: false };
+    }
+    const discount = roundDiscount(models, agreement.discount * share);
+    const baseName = agreement.name;
+    return {
+        ...agreement,
+        discount,
+        baseDiscount: agreement.discount,
+        baseName,
+        originLabel: formatOriginBadge(`Base: ${baseName}`, discount),
+    };
 }

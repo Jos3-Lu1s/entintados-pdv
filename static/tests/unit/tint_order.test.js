@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "@odoo/hoot";
 import { allowTranslations } from "@web/../tests/web_test_helpers";
+import { tintEffectiveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
 import {
     applyTintPriceOrigin,
     computeTintedPriceDetails,
@@ -335,10 +336,8 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
             expect(details.agreement.originLabel).toBe("Entintado · 10%");
         });
 
-        test("los acuerdos de la base no aplican al entintado", () => {
+        test("sin acuerdo con color: el descuento de la base va aparte, sin ajustar", () => {
             const baseRules = [
-                { id: 91, partner_id: partner, applied_on: "0_product", rule_type: "fixed_price",
-                  product_id: base, fixed_price: 100, discount: 0 },
                 { id: 92, partner_id: partner, applied_on: "1_line", rule_type: "discount",
                   line_id: line, fixed_price: 0, discount: 7 },
             ];
@@ -346,17 +345,48 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
                 colorId: color.id,
             });
             expect(details.finalPrice).toBe(260);
-            expect(details.isFixedPrice).toBe(false);
-            expect(details.agreement.type).toBe("none");
+            expect([details.agreement.originType, details.agreement.discount, details.agreement.scope])
+                .toEqual(["line", 7, "base"]);
         });
 
-        test("otro color no tiene acuerdo", () => {
+        test("el precio fijo de la base entra a la lista y sigue la tarifa y el rango", () => {
+            const fixedBase = [
+                { id: 91, partner_id: partner, applied_on: "0_product", rule_type: "fixed_price",
+                  product_id: base, fixed_price: 150, discount: 0 },
+            ];
+            // Lista 150 + 80 = 230; la tarifa -10 % deja 207; el rango 150-260 no la mueve.
+            const details = computeTintedPriceDetails(posWith(fixedBase), base, null, partner, doses, {
+                pricelist: tenPercent(), colorId: color.id,
+            });
+            expect([details.basePrice, details.listBasePrice, details.baseFixedPrice]).toEqual([150, 200, 150]);
+            expect([details.listPrice, details.finalPrice, details.isFixedPrice]).toEqual([230, 207, false]);
+            expect(details.agreement.type).toBe("base_fixed_price");
+            const origin = tintPriceOrigin(details, { formatMoney: money, pricelist: tenPercent() });
+            expect(origin.key).toBe("tint_pricelist");
+            expect(origin.label.startsWith(
+                "Base $ 150.00 (precio fijo de acuerdo) + colorantes $ 80.00 = $ 230.00 → "
+            )).toBe(true);
+
+            const minimum = computeTintedPriceDetails(
+                posWith(fixedBase, { price_min: 280, price_max: 400 }), base, null, partner, doses,
+                { colorId: color.id }
+            );
+            expect([minimum.finalPrice, minimum.status]).toEqual([280, "adjusted_min"]);
+
+            const fixedRule = pricelist([{ id: 1, name: "Fijo", compute_price: "fixed", fixed_price: 250 }]);
+            const pricelistFixed = computeTintedPriceDetails(posWith(fixedBase), base, null, partner, doses, {
+                pricelist: fixedRule, colorId: color.id,
+            });
+            expect([pricelistFixed.finalPrice, pricelistFixed.status]).toEqual([250, "pricelist_fixed"]);
+        });
+
+        test("otro color toma el acuerdo de la base, no el del color", () => {
             const otherPos = posWith([agreement({ rule_type: "fixed_price", fixed_price: 500 })]);
             const details = computeTintedPriceDetails(otherPos, base, null, partner, doses, {
                 colorId: otherColor.id,
             });
             expect(details.finalPrice).toBe(260);
-            expect(details.agreement.type).toBe("none");
+            expect([details.agreement.originType, details.agreement.scope]).toEqual(["global", "order"]);
         });
 
         test("paridad con Ventas: acuerdo de entintado", () => {
@@ -375,6 +405,41 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
             expect(details.agreement.discount).toBe(5);
             expect(details.agreement.originType).toBe("tint");
             expect(details.agreement.originLabel).toBe("Entintado · 5%");
+        });
+
+        describe("paridad con Ventas: acuerdos de la base", () => {
+            // `TestSaleTintBaseAgreements.test_same_base_*_as_pos` en Python: base 240,
+            // colorantes 60 (lista 300) y regla -10 %.
+            const parityBase = { ...base, lst_price: 240 };
+            const parityDoses = [{ points: 12, colorant: { id: 8, lst_price: 5 } }];
+            const parityList = () => pricelist([
+                { id: 1, name: "Entintado", compute_price: "percentage", percent_price: 10, tint_base_product_id: parityBase, tint_color_id: false },
+            ]);
+            const baseRule = (values) => ({
+                id: 95, partner_id: { id: 3, discount: 0 }, applied_on: "0_product", product_id: parityBase,
+                discount: 0, fixed_price: 0, ...values,
+            });
+            const parityPartner = { id: 3, discount: 0 };
+            const noRange = { price_min: 0, price_max: 0 };
+
+            test("acuerdo de producto de la base del 10 %: 270 con 8 %", () => {
+                const details = computeTintedPriceDetails(
+                    posWith([baseRule({ rule_type: "discount", discount: 10 })], noRange),
+                    parityBase, null, parityPartner, parityDoses, { pricelist: parityList(), colorId: color.id }
+                );
+                const share = details.listBasePrice / (details.listBasePrice + details.colorantsPrice);
+                expect(details.finalPrice).toBe(270);
+                expect(tintEffectiveAgreement(details.agreement, share).discount).toBe(8);
+            });
+
+            test("precio fijo de la base 200: 234 sin descuento", () => {
+                const details = computeTintedPriceDetails(
+                    posWith([baseRule({ rule_type: "fixed_price", fixed_price: 200 })], noRange),
+                    parityBase, null, parityPartner, parityDoses, { pricelist: parityList(), colorId: color.id }
+                );
+                expect(details.finalPrice).toBe(234);
+                expect([details.agreement.type, details.agreement.discount]).toEqual(["base_fixed_price", 0]);
+            });
         });
 
         test("«Liquidar» toma el acuerdo del cliente del pedido de caja", () => {

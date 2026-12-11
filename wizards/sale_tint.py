@@ -3,6 +3,9 @@ from markupsafe import Markup
 from odoo import _, api, fields, models
 from odoo.tools.misc import formatLang
 
+from ..models.sale_tint import _tint_base_share
+from ..utils.origin_badge import format_discount_percent
+
 
 class SaleTintWizard(models.TransientModel):
     _name = 'sale.tint.wizard'
@@ -122,6 +125,9 @@ class SaleTintWizard(models.TransientModel):
             quantity = max(wizard.quantity, 0)
             order = wizard.order_id
             details = order._tint_price_details(wizard.formula_id, wizard.base_id, wizard._containers())
+            # El acuerdo como lo tomará la línea: el de la base, sobre la parte de la base.
+            share = _tint_base_share(*order._tint_list_prices(wizard.formula_id, wizard.base_id))
+            details = dict(details, agreement=order._tint_effective_agreement(details['agreement'], share))
             base_taxes = wizard._sale_taxes(wizard.base_id)
             for product, uom, per_container in items:
                 is_base = product == wizard.base_id
@@ -172,14 +178,19 @@ class SaleTintWizard(models.TransientModel):
         return _('Tarifa «%(pricelist)s»: %(rule)s', pricelist=self.order_id.pricelist_id.name, rule=rule.name)
 
     def _agreement_discount_label(self, details):
-        """Texto del acuerdo «Entintado» de descuento del cliente, o falso si no tiene."""
+        """Texto del acuerdo de descuento que toma el entintado, o falso si no tiene."""
         agreement = details['agreement']
         if agreement['type'] != 'discount':
             return False
+        if agreement['scope'] == 'base':
+            return _('Acuerdo de la base: %(name)s %(discount)s (%(effective)s del entintado)',
+                     name=agreement['base_name'],
+                     discount=format_discount_percent(agreement['base_discount']),
+                     effective=format_discount_percent(agreement['discount']))
         return _('Acuerdo %(agreement)s', agreement=agreement['origin_label'])
 
     def _agreement_discount_amount(self, details):
-        """Importe por envase que descuenta el acuerdo «Entintado» del cliente."""
+        """Importe por envase que descuenta el acuerdo del cliente."""
         if details['agreement']['type'] != 'discount':
             return 0.0
         return details['price'] * details['agreement']['discount'] / 100
@@ -190,7 +201,10 @@ class SaleTintWizard(models.TransientModel):
         self.ensure_one()
         if details['status'] == 'fixed':
             return [(_('Precio fijo de acuerdo'), self._money(details['price']))]
-        rows = [(_('Precio de lista (base más colorantes)'), self._money(details['list_price']))]
+        rows = []
+        if details['base_fixed_price']:
+            rows.append((_('Base (precio fijo de acuerdo)'), self._money(details['base_price'])))
+        rows.append((_('Precio de lista (base más colorantes)'), self._money(details['list_price'])))
         rule_label = self._pricelist_rule_label(details)
         if rule_label:
             rows.append((rule_label, self._money(details['pricelist_price'] - details['list_price'])))

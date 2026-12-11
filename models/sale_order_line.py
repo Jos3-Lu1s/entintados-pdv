@@ -240,7 +240,7 @@ class SaleOrderLine(models.Model):
                     "La línea «%(line)s» es un anticipo: no admite descuento.",
                     line=line.name,
                 ))
-            if line.pricing_rule_type == 'fixed_price' and line.discount:
+            if line.pricing_rule_type in ('fixed_price', 'base_fixed_price') and line.discount:
                 raise ValidationError(_(
                     "La línea «%(line)s» tiene precio fijo de acuerdo: no admite descuento.",
                     line=line.name,
@@ -1086,7 +1086,7 @@ class SaleOrderLine(models.Model):
             # En una línea guardada cada asignación es un write y la restricción de precio fijo
             # vería el valor intermedio: hacia precio fijo, `discount` (= 0) antes que el badge;
             # en otro caso, el badge antes que `discount`, para no dejar precio fijo con descuento.
-            discount_first = badge[0] == 'fixed_price'
+            discount_first = badge[0] in ('fixed_price', 'base_fixed_price')
             if discount_first:
                 line.discount = discount
                 line.technical_discount = discount
@@ -1315,7 +1315,7 @@ class SaleOrderLine(models.Model):
     def _get_line_promotion_block_reason(self):
         """Motivo por el que una línea listada no puede tomar una promoción."""
         self.ensure_one()
-        if self.pricing_rule_type == 'fixed_price':
+        if self.pricing_rule_type in ('fixed_price', 'base_fixed_price'):
             return _("Precio fijo de acuerdo")
         if self.qty_invoiced > 0 and not (
             self.env.context.get('pos_charged_prices') is POS_CHARGED_PRICES

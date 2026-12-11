@@ -360,7 +360,8 @@ class TestPartnerTintAgreements(TransactionCase):
 
         self.assertEqual((product_result['origin_type'], product_result['rule']), ('product', product_rule))
         self.assertEqual((tint_result['origin_type'], tint_result['rule']), ('tint', tint_rule))
-        self.assertEqual(partner._get_partner_tint_rule(self.base, self.other_color)['type'], 'none')
+        other = partner._get_partner_tint_rule(self.base, self.other_color)
+        self.assertEqual((other['origin_type'], other['rule'], other['scope']), ('product', product_rule, 'base'))
 
     # --- Resolución del acuerdo ------------------------------------------
 
@@ -384,12 +385,12 @@ class TestPartnerTintAgreements(TransactionCase):
             (result['type'], result['origin_type'], result['origin_label'], result['discount'], result['rule']),
             ('discount', 'tint', 'Entintado · 10%', 10.0, rule))
 
-    def test_tint_rule_none_without_agreement(self):
-        """Los acuerdos de producto, línea, esquema y el descuento global no son acuerdos de entintado."""
-        scheme = self.env['tint.schema'].create({'name': 'Esquema Resolución ACE'})
+    def test_tint_rule_with_color_excludes_base_agreements(self):
+        scheme = self.env['tint.schema'].create({'name': 'Esquema Exclusión ACE'})
         self.base.product_tmpl_id.scheme_id = scheme
-        partner = self._partner('Cliente Sin Acuerdo ACE')
+        partner = self._partner('Cliente Color Gana ACE')
         partner.discount = 0.05
+        tint_rule = self._tint_rule(partner, discount=5.0)
         self.Rule.create([
             {'partner_id': partner.id, 'applied_on': '0_product', 'rule_type': 'fixed_price',
              'product_id': self.base.id, 'fixed_price': 250.0},
@@ -399,7 +400,75 @@ class TestPartnerTintAgreements(TransactionCase):
 
         result = partner._get_partner_tint_rule(self.base, self.color)
 
-        self.assertEqual((result['type'], result['origin_type'], result['rule']), ('none', 'none', False))
+        self.assertEqual((result['type'], result['scope'], result['rule']), ('discount', 'tint', tint_rule))
+
+    def test_tint_rule_base_fixed_price(self):
+        partner = self._partner('Cliente Fijo Base ACE')
+        rule = self.Rule.create({
+            'partner_id': partner.id, 'applied_on': '0_product', 'rule_type': 'fixed_price',
+            'product_id': self.base.id, 'fixed_price': 250.0,
+        })
+
+        result = partner._get_partner_tint_rule(self.base, self.color)
+
+        self.assertEqual(
+            (result['type'], result['origin_type'], result['origin_label'], result['price'],
+             result['rule'], result['scope']),
+            ('base_fixed_price', 'base_fixed_price', 'Precio fijo base', 250.0, rule, 'base'))
+
+    def test_tint_rule_base_discounts(self):
+        """Producto, línea y esquema de la base llegan con su % sin ajustar y ``scope`` 'base'."""
+        scheme = self.env['tint.schema'].create({'name': 'Esquema Resolución ACE'})
+        line = self.env['lines.product'].create({'name': 'Línea Resolución ACE', 'scheme': scheme.id})
+        self.base.product_tmpl_id.lines_product_id = line
+        cases = [
+            ({'applied_on': '0_product', 'product_id': self.base.id}, 'product'),
+            ({'applied_on': '1_line', 'line_id': line.id}, 'line'),
+            ({'applied_on': '2_scheme', 'scheme_id': scheme.id}, 'scheme'),
+        ]
+        for values, origin_type in cases:
+            with self.subTest(origin_type=origin_type):
+                partner = self._partner(f'Cliente Base {origin_type} ACE')
+                rule = self.Rule.create(dict(
+                    values, partner_id=partner.id, rule_type='discount', discount=10.0))
+
+                result = partner._get_partner_tint_rule(self.base, self.color)
+
+                self.assertEqual(
+                    (result['type'], result['origin_type'], result['discount'], result['rule'],
+                     result['scope']),
+                    ('discount', origin_type, 10.0, rule, 'base'))
+
+    def test_tint_rule_global_discount(self):
+        partner = self._partner('Cliente Global ACE')
+        partner.discount = 0.1
+
+        result = partner._get_partner_tint_rule(self.base, self.color)
+
+        self.assertEqual(
+            (result['type'], result['origin_type'], result['discount'], result['scope']),
+            ('discount', 'global', 10.0, 'order'))
+
+    def test_tint_rule_none_without_agreement(self):
+        partner = self._partner('Cliente Sin Acuerdo ACE')
+
+        result = partner._get_partner_tint_rule(self.base, self.color)
+
+        self.assertEqual(
+            (result['type'], result['origin_type'], result['rule'], result['scope']),
+            ('none', 'none', False, False))
+
+    def test_tint_rule_without_color_takes_base_agreement(self):
+        partner = self._partner('Cliente Color Desconocido ACE')
+        self._tint_rule(partner, discount=5.0)
+        rule = self.Rule.create({
+            'partner_id': partner.id, 'applied_on': '0_product', 'rule_type': 'discount',
+            'product_id': self.base.id, 'discount': 10.0,
+        })
+
+        result = partner._get_partner_tint_rule(self.base, self.env['tint.color'])
+
+        self.assertEqual((result['rule'], result['scope']), (rule, 'base'))
 
     def test_tint_rule_none_for_other_color_or_base(self):
         partner = self._partner('Cliente Otro Color ACE')

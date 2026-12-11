@@ -2549,3 +2549,53 @@ class TestSaleTintPromotion(TransactionCase):
         self.assertEqual((options[0]['kind'], options[0]['discount']), ('specific', 9.0))
         plain_option = plain_base.promo_available_info['options'][0]
         self.assertEqual((plain_option['kind'], plain_option['discount']), ('specific', 10.0))
+
+    # --- Acuerdos de la base ---------------------------------------------
+
+    def test_promotion_replaces_base_agreement_and_restores_it(self):
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'discount',
+            'product_id': self.base.id, 'discount': 10.0,
+        })
+        tint_reward = self._tint_program(10.0, 'Tinta')
+        order = self._create_order()
+        line = self._tint(order)
+        self._assert_tint(line, 8.0, 'product', 'Base: Producto · 8%')
+
+        line.action_set_line_promotion(tint_reward.id)
+        self._assert_tint(line, 10.0, 'promo', 'Tinta · 10%', tint_reward)
+
+        line.action_set_line_promotion(False)
+        self._assert_tint(line, 8.0, 'product', 'Base: Producto · 8%')
+
+    def test_promotion_replaces_global_discount_and_restores_it(self):
+        self.partner.discount = 0.05
+        reward = self._create_program(10.0, 'Esp', self.base)
+        order = self._create_order()
+        line = self._tint(order)
+        self._assert_tint(line, 5.0, 'global', 'Cliente · 5%')
+
+        line.action_set_line_promotion(reward.id)
+        self._assert_tint(line, 8.0, 'promo', 'Promo base: Esp · 8%', reward)
+
+        line.action_set_line_promotion(False)
+        self._assert_tint(line, 5.0, 'global', 'Cliente · 5%')
+
+    def test_base_fixed_price_of_new_partner_drops_promotion(self):
+        reward = self._tint_program(10.0, 'Tinta')
+        order = self._create_order()
+        line = self._tint(order)
+        line.action_set_line_promotion(reward.id)
+        other = self.env['res.partner'].create({
+            'name': 'Cliente Precio Fijo Base Tinta Promo', 'is_customer': True,
+            'phone': '1234567892', 'property_product_pricelist': self.pricelist.id,
+        })
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': other.id, 'applied_on': '0_product', 'rule_type': 'fixed_price',
+            'product_id': self.base.id, 'fixed_price': 200.0,
+        })
+
+        order.write({'partner_id': other.id, 'pricelist_id': self.pricelist.id})
+
+        self._assert_tint(line, 0.0, 'base_fixed_price', 'Precio fijo base', price=260.0)
+        self.assertFalse(order._get_line_promotion_rewards()[line])

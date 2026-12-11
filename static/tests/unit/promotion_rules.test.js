@@ -109,6 +109,7 @@ describe("entintados_pdv: promotion_rules", () => {
             "recompensa por reward_id": line(regular, { reward_id: { id: 1 } }),
             "precio fijo": line(regular, { pricing_rule_type: "fixed_price" }),
             "precio fijo bloqueado": line(regular, { fixed_price_locked: true }),
+            "precio fijo de la base": line(regular, { pricing_rule_type: "base_fixed_price" }),
             "anticipo contable": line(advance),
             "aplicación de anticipo": line(regular, { advance_source_ref: 12 }),
             "anticipo nativo": line(downPayment, { order_id: { config_id: config } }),
@@ -333,6 +334,13 @@ describe("entintados_pdv: promotion_rules", () => {
             expect(info(orderRecord, orderLine, fixed).fallback).toEqual({
                 label: "Precio fijo",
                 difference: 10,
+                scope: "specific",
+            });
+
+            const baseFixed = () => ({ type: "base_fixed_price", discount: 0, originLabel: "Precio fijo base" });
+            expect(info(orderRecord, orderLine, baseFixed).fallback).toEqual({
+                label: "Precio fijo base",
+                difference: -20,
                 scope: "specific",
             });
 

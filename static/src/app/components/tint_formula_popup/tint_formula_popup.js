@@ -4,6 +4,8 @@ import { _t } from "@web/core/l10n/translation";
 import { useService } from "@web/core/utils/hooks";
 import { makeAwaitable } from "@point_of_sale/app/utils/make_awaitable_dialog";
 import { formatPoints } from "@entintados_pdv/app/utils/tint_points";
+import { tintEffectiveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import { formatDiscountPercent } from "@entintados_pdv/app/utils/origin_badge";
 import {
     formulaDoses,
     resolvePresentationRange,
@@ -267,22 +269,38 @@ export class TintFormulaPopup extends Component {
         };
     }
 
+    /** Precio fijo de acuerdo de la base, que reemplaza su precio de lista, o `false`. */
+    get baseFixedPrice() {
+        return this.tintedPriceDetails?.baseFixedPrice || false;
+    }
+
     /**
-     * Renglón del acuerdo de descuento del cliente para la base y el color: «Acuerdo Entintado
-     * · 10%», lo que descuenta por envase y el precio neto. Va aparte del precio a cobrar, como el descuento
-     * de la línea.
+     * Renglón del acuerdo de descuento que tomará la línea: «Acuerdo Entintado · 10%», «Acuerdo
+     * Cliente · 10%» o, el de la base, «Acuerdo de la base: Producto 10% (8% del entintado)»;
+     * lo que descuenta por envase y el precio neto. Va aparte del precio a cobrar, como el
+     * descuento de la línea.
      */
     get agreementDiscountRow() {
-        const agreement = this.tintedPriceDetails?.agreement;
-        if (agreement?.type !== "discount") {
+        const details = this.tintedPriceDetails;
+        if (!details) {
+            return null;
+        }
+        const listTotal = details.listBasePrice + details.colorantsPrice;
+        const share = listTotal > 0 ? details.listBasePrice / listTotal : 0;
+        const agreement = tintEffectiveAgreement(details.agreement, share, this.pos.models);
+        if (agreement.type !== "discount") {
             return null;
         }
         const amount = (this.finalPrice * Number(agreement.discount || 0)) / 100;
-        return {
-            label: _t("Acuerdo %(agreement)s", { agreement: agreement.originLabel }),
-            amount,
-            netPrice: this.finalPrice - amount,
-        };
+        const label =
+            agreement.scope === "base"
+                ? _t("Acuerdo de la base: %(name)s %(discount)s (%(effective)s del entintado)", {
+                      name: agreement.baseName,
+                      discount: formatDiscountPercent(agreement.baseDiscount),
+                      effective: formatDiscountPercent(agreement.discount),
+                  })
+                : _t("Acuerdo %(agreement)s", { agreement: agreement.originLabel });
+        return { label, amount, netPrice: this.finalPrice - amount };
     }
 
     get isPricelistFixed() {

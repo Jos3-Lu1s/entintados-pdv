@@ -831,3 +831,197 @@ class TestSaleTint(TransactionCase):
         base_move = order.picking_ids.move_ids.filtered(lambda move: move.product_id == self.base)
         with self.assertRaises(ValidationError), self.cr.savepoint():
             base_move.copy({'tint_base_move_id': base_move.id})
+
+
+@tagged('post_install', '-at_install')
+class TestSaleTintBaseAgreements(TransactionCase):
+    """Un entintado sin acuerdo con color toma los acuerdos de su base: el descuento de
+    producto, línea o esquema sobre la parte de la base y el global completo."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        base_type = cls.env['tint.base.type'].search([('code', '=', 'W')], limit=1)
+        size = cls.env['tint.size'].search([('code', '=', 'G')], limit=1)
+        point = cls.env.ref('entintados_pdv.uom_tint_point')
+        cls.scheme = cls.env['tint.schema'].create({'name': 'Esquema acuerdos base'})
+        cls.product_line = cls.env['lines.product'].create({
+            'name': 'Línea acuerdos base', 'scheme': cls.scheme.id})
+        cls.base = cls.env['product.product'].create({
+            'name': 'Base acuerdos base', 'default_code': 'TEST-BASE-AGR',
+            'tint_role': 'base', 'tint_base_type_id': base_type.id, 'tint_size_id': size.id,
+            'list_price': 240, 'taxes_id': [Command.clear()], 'is_storable': True,
+            'lines_product_id': cls.product_line.id,
+        })
+        cls.colorant = cls.env['product.product'].create({
+            'name': 'Colorante acuerdos base', 'default_code': 'TEST-COL-AGR',
+            'tint_role': 'colorant', 'uom_id': point.id, 'list_price': 5,
+            'taxes_id': [Command.clear()], 'is_storable': True,
+        })
+        gallery = cls.env['tint.gallery'].search([], limit=1)
+        cls.color = cls.env['tint.color'].create({
+            'name': 'Aguamarina acuerdos base', 'gallery_id': gallery.id, 'code_number': '9871'})
+        cls.other_color = cls.env['tint.color'].create({
+            'name': 'Ocre acuerdos base', 'gallery_id': gallery.id, 'code_number': '9872'})
+        cls.formula, cls.other_formula = cls.env['tint.color.formula'].create([{
+            'color_id': color.id, 'base_type_id': base_type.id, 'size_id': size.id,
+            'line_ids': [Command.create({'colorant_id': cls.colorant.id, 'points': 12})],
+        } for color in (cls.color, cls.other_color)])
+        cls.partner = cls.env['res.partner'].create({
+            'name': 'Cliente acuerdos base', 'is_customer': True, 'phone': '5555555556'})
+
+    def _rule(self, **values):
+        values.setdefault('applied_on', '0_product')
+        values.setdefault('rule_type', 'discount')
+        if values['applied_on'] == '0_product':
+            values.setdefault('product_id', self.base.id)
+        return self.env['res.partner.discount.rule'].create({'partner_id': self.partner.id, **values})
+
+    def _tint(self, formula=None):
+        order = self.env['sale.order'].create({'partner_id': self.partner.id})
+        return order._apply_tint(formula or self.formula, self.base, 1)
+
+    def test_product_discount_applies_on_base_share(self):
+        self._rule(discount=10)
+        line = self._tint()
+        self.assertEqual((line.price_unit, line.discount), (300, 8))
+        self.assertEqual(line.price_subtotal, 276)
+        self.assertEqual(
+            (line.pricing_rule_type, line.pricing_rule_origin), ('product', 'Base: Producto · 8%'))
+        alone = line.order_id.order_line.create({
+            'order_id': line.order_id.id, 'product_id': self.base.id, 'product_uom_qty': 1})
+        self.assertEqual(alone.discount, 10)
+
+    def test_line_and_scheme_discounts_apply_on_base_share(self):
+        cases = [
+            ({'applied_on': '1_line', 'line_id': self.product_line.id},
+             'line', 'Base: Línea Línea acuerdos base · 8%'),
+            ({'applied_on': '2_scheme', 'scheme_id': self.scheme.id},
+             'scheme', 'Base: Esquema Esquema acuerdos base · 8%'),
+        ]
+        for values, rule_type, badge in cases:
+            with self.subTest(rule_type=rule_type):
+                rule = self._rule(discount=10, **values)
+                line = self._tint()
+                self.assertEqual(line.discount, 8)
+                self.assertEqual((line.pricing_rule_type, line.pricing_rule_origin), (rule_type, badge))
+                rule.unlink()
+
+    def test_global_discount_applies_in_full(self):
+        self.partner.discount = 0.1
+        line = self._tint()
+        self.assertEqual((line.discount, line.pricing_rule_type), (10, 'global'))
+        self.assertEqual(line.price_subtotal, 270)
+
+    def test_color_agreement_excludes_base_agreement(self):
+        self._rule(discount=10)
+        self._rule(discount=5, tint_color_id=self.color.id)
+        line = self._tint()
+        self.assertEqual((line.discount, line.pricing_rule_type), (5, 'tint'))
+        self.assertEqual(line.pricing_rule_origin, 'Entintado · 5%')
+        other = self._tint(self.other_formula)
+        self.assertEqual((other.discount, other.pricing_rule_type), (8, 'product'))
+
+    def test_zero_list_price_takes_no_base_discount(self):
+        self._rule(discount=10)
+        self.base.list_price = 0
+        self.colorant.list_price = 0
+        line = self._tint()
+        self.assertEqual((line.discount, line.pricing_rule_type), (0, 'none'))
+
+    def test_partner_change_takes_new_partner_base_agreement(self):
+        other = self.env['res.partner'].create({
+            'name': 'Otro cliente acuerdos base', 'is_customer': True, 'phone': '5555555557'})
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': other.id, 'applied_on': '0_product', 'rule_type': 'discount',
+            'product_id': self.base.id, 'discount': 10,
+        })
+        line = self._tint()
+        order = line.order_id
+        self.assertEqual((line.discount, line.pricing_rule_type), (0, 'none'))
+
+        order.write({'partner_id': other.id})
+        self.assertEqual((line.discount, line.pricing_rule_type), (8, 'product'))
+
+        with Form(order) as order_form:
+            order_form.partner_id = self.partner
+        self.assertEqual((line.discount, line.pricing_rule_type), (0, 'none'))
+
+    def test_pricelist_change_keeps_base_share_discount(self):
+        self._rule(discount=10)
+        pricelist = self.env['product.pricelist'].create({'name': 'Tarifa acuerdos base'})
+        self.env['product.pricelist.item'].create({
+            'pricelist_id': pricelist.id, 'display_applied_on': '4_entintado',
+            'tint_base_product_id': self.base.id, 'compute_price': 'percentage', 'percent_price': 10,
+        })
+        line = self._tint()
+
+        line.order_id.write({'pricelist_id': pricelist.id})
+
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (270, 8, 'product'))
+        self.assertAlmostEqual(line.price_subtotal, 248.4)
+
+    def test_confirmed_order_keeps_discount_without_base_agreement(self):
+        line = self._tint()
+        order = line.order_id
+        location = order.warehouse_id.lot_stock_id
+        for product in (self.base, self.colorant):
+            self.env['stock.quant']._update_available_quantity(product, location, 100)
+        order.action_confirm()
+        self._rule(discount=10)
+
+        order._recompute_prices()
+
+        self.assertEqual((line.discount, line.pricing_rule_type), (0, 'none'))
+
+    def _wizard(self):
+        order = self.env['sale.order'].create({'partner_id': self.partner.id})
+        wizard = Form(self.env['sale.tint.wizard'].with_context(default_order_id=order.id))
+        wizard.color_id = self.color
+        wizard.formula_id = self.formula
+        wizard.base_id = self.base
+        return wizard
+
+    def test_wizard_shows_base_discount_agreement(self):
+        self._rule(discount=10)
+        wizard = self._wizard()
+        label = 'Acuerdo de la base: Producto 10% (8% del entintado)'
+        self.assertEqual(wizard.unit_price, 300)
+        self.assertAlmostEqual(wizard.amount_total, 276)
+        self.assertIn(label, wizard.price_notice)
+        self.assertIn(label, wizard.preview_html)
+        self.assertIn('Precio neto por envase', wizard.preview_html)
+
+    def test_wizard_shows_global_discount_agreement(self):
+        self.partner.discount = 0.1
+        wizard = self._wizard()
+        self.assertAlmostEqual(wizard.amount_total, 270)
+        self.assertIn('Acuerdo Cliente · 10%', wizard.preview_html)
+
+    def test_wizard_shows_base_fixed_price(self):
+        self._rule(rule_type='fixed_price', fixed_price=200)
+        wizard = self._wizard()
+        self.assertEqual(wizard.unit_price, 260)
+        self.assertEqual(wizard.amount_total, 260)
+        self.assertIn('Base (precio fijo de acuerdo)', wizard.preview_html)
+        self.assertIn('Precio de lista (base más colorantes)', wizard.preview_html)
+
+    def _parity_pricelist(self):
+        pricelist = self.env['product.pricelist'].create({'name': 'Tarifa paridad acuerdos base'})
+        self.env['product.pricelist.item'].create({
+            'pricelist_id': pricelist.id, 'display_applied_on': '4_entintado',
+            'tint_base_product_id': self.base.id, 'compute_price': 'percentage', 'percent_price': 10,
+        })
+        return self.env['sale.order'].create({'partner_id': self.partner.id, 'pricelist_id': pricelist.id})
+
+    def test_same_base_discount_as_pos(self):
+        """Mismos datos que la prueba de paridad de caja en `tint_order.test.js`: base 240,
+        colorantes 60, regla -10 % y acuerdo de producto de la base del 10 %."""
+        self._rule(discount=10)
+        line = self._parity_pricelist()._apply_tint(self.formula, self.base, 1)
+        self.assertEqual((line.price_unit, line.discount), (270, 8))
+
+    def test_same_base_fixed_price_as_pos(self):
+        self._rule(rule_type='fixed_price', fixed_price=200)
+        line = self._parity_pricelist()._apply_tint(self.formula, self.base, 1)
+        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (234, 0, 'base_fixed_price'))

@@ -6,7 +6,7 @@ from odoo import Command, _, api, fields, models
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tools import float_compare
 
-from ..utils.origin_badge import FIXED_PRICE_LABEL, format_origin_badge
+from ..utils.origin_badge import BASE_FIXED_PRICE_LABEL, FIXED_PRICE_LABEL, format_origin_badge
 
 PHONE_REGEX = re.compile(r'^\d{10}$')
 
@@ -209,27 +209,39 @@ class ResPartner(models.Model):
     def _get_partner_tint_rule(self, base, color):
         """Acuerdo del cliente para el entintado de `base` con `color`.
 
-        Solo cuenta el acuerdo de producto de la base con ese color: los de producto sin color,
-        línea, esquema y el descuento global no aplican a un entintado.
+        El acuerdo de producto de la base con ese color es el del entintado y excluye a los
+        demás. Sin él, el entintado toma los acuerdos de su base con la jerarquía de
+        ``_get_partner_pricing_rule``: el precio fijo de la base llega como 'base_fixed_price'
+        (entra a la lista del entintado, que sigue con tarifa y rango) y el descuento de
+        producto, línea o esquema llega sin ajustar: la línea lo reduce a la parte de la base.
 
         :param base: recordset de product.product (la base del entintado)
         :param color: recordset de tint.color; vacío si no se conoce
-        :return: el mismo dict que ``_get_partner_pricing_rule``; el descuento lleva
-            ``origin_type`` 'tint' y el precio fijo, 'fixed_price'
+        :return: el mismo dict que ``_get_partner_pricing_rule`` más ``scope``:
+            'tint' (acuerdo con color), 'base' (acuerdo de la base), 'order' (descuento
+            global del cliente) o False sin acuerdo
         """
         self.ensure_one()
-        if not base or not color:
-            return _pricing_result('none', 'none')
-        rule = self.discount_rule_ids.filtered(
+        if not base:
+            return dict(_pricing_result('none', 'none'), scope=False)
+        rule = color and self.discount_rule_ids.filtered(
             lambda r: r.applied_on == '0_product' and r.product_id == base and r.tint_color_id == color
         )[:1]
-        if not rule:
-            return _pricing_result('none', 'none')
-        if rule.rule_type == 'fixed_price':
-            return _pricing_result(
-                'fixed_price', 'fixed_price', FIXED_PRICE_LABEL, price=rule.fixed_price, rule=rule,
-            )
-        return _discount_result('tint', 'Entintado', rule)
+        if rule:
+            if rule.rule_type == 'fixed_price':
+                result = _pricing_result(
+                    'fixed_price', 'fixed_price', FIXED_PRICE_LABEL, price=rule.fixed_price, rule=rule,
+                )
+            else:
+                result = _discount_result('tint', 'Entintado', rule)
+            return dict(result, scope='tint')
+        result = self._get_partner_pricing_rule(base)
+        if result['type'] == 'fixed_price':
+            return dict(result, type='base_fixed_price', origin_type='base_fixed_price',
+                        origin_label=BASE_FIXED_PRICE_LABEL, scope='base')
+        if result['type'] == 'none':
+            return dict(result, scope=False)
+        return dict(result, scope='order' if result['origin_type'] == 'global' else 'base')
 
     @api.depends('is_customer', 'is_distributor')
     def _compute_is_sales_contact(self):

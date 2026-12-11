@@ -62,6 +62,10 @@ patch(PosOrder.prototype, {
             line.fixed_price_locked = true;
             line.price_origin = "fixed_price";
             line.price_origin_label = rule.originLabel || "";
+        } else if (rule.type === "base_fixed_price") {
+            line.discount = 0;
+            line.pricing_rule_type = "base_fixed_price";
+            line.pricing_rule_origin = rule.originLabel || "";
         } else if (rule.type === "discount") {
             line.discount = Number(rule.discount || 0);
             line.pricing_rule_type = rule.originType;

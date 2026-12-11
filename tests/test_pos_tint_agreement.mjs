@@ -96,10 +96,35 @@ function order(rules, lines, { orderPartner = partner } = {}) {
     return record;
 }
 
-test('sin acuerdo de entintado, la base entintada no toma el descuento de esquema del cliente', () => {
+// Lista del entintado: base 200 + colorantes 80 = 280; la base es 200/280 del entintado.
+
+test('sin acuerdo con color, la base entintada toma el esquema de su base sobre la parte de la base', () => {
     const line = tintedBase();
     order([schemeRule], [line]).refreshOrderPricing();
-    assert.deepEqual([line.discount, line.pricing_rule_type, line.pricing_rule_id], [0, 'none', false]);
+    assert.deepEqual(
+        [line.discount, line.pricing_rule_type, line.pricing_rule_origin, line.pricing_rule_id],
+        [10.71, 'scheme', 'Base: Esquema Arquitectónico · 10.71%', schemeRule]);
+});
+
+test('sin acuerdos de la base, el descuento global del cliente va completo', () => {
+    const line = tintedBase();
+    order([], [line]).refreshOrderPricing();
+    assert.deepEqual([line.discount, line.pricing_rule_type, line.pricing_rule_origin], [5, 'global', 'Cliente · 5%']);
+});
+
+test('el precio fijo de la base entra al precio del entintado y quita la promoción', () => {
+    const line = tintedBase({ promo_reward_id: { id: 70 }, discount: 20, pricing_rule_type: 'promo' });
+    const fixedBase = {
+        id: 5, partner_id: partner, applied_on: '0_product', rule_type: 'fixed_price', product_id: base,
+        fixed_price: 150, discount: 0,
+    };
+    order([fixedBase, schemeRule], [line]).refreshOrderPricing({ partnerChanged: true, repriceTints: true });
+    // 150 + 80 = 230, dentro del rango 150-260.
+    assert.equal(line.price_unit, 230);
+    assert.deepEqual(
+        [line.discount, line.pricing_rule_type, line.pricing_rule_origin, line.promo_reward_id, line.fixed_price_locked],
+        [0, 'base_fixed_price', 'Precio fijo base', false, false]);
+    assert.ok(line.price_origin_label.startsWith('Base $ 150.00 (precio fijo de acuerdo)'));
 });
 
 test('con acuerdo de entintado de descuento, la base lo toma con su badge', () => {
@@ -137,7 +162,8 @@ test('las promociones vuelven al acuerdo de entintado de la base entintada', () 
     const line = tintedBase();
     const result = agreementForLine(order([schemeRule, rule], [line]), line);
     assert.deepEqual([result.type, result.originType, result.discount], ['discount', 'tint', 10]);
-    assert.equal(agreementForLine(order([schemeRule], [line]), line).type, 'none');
+    const base = agreementForLine(order([schemeRule], [line]), line);
+    assert.deepEqual([base.originType, base.discount, base.scope], ['scheme', 10.71, 'base']);
 });
 
 test('«Liquidar» toma el acuerdo del cliente del pedido de caja', () => {

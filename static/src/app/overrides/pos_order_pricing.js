@@ -4,7 +4,8 @@ import { PosOrder } from "@point_of_sale/app/models/pos_order";
 import { OrderSummary } from "@point_of_sale/app/screens/product_screen/order_summary/order_summary";
 import { patch } from "@web/core/utils/patch";
 import { _t } from "@web/core/l10n/translation";
-import { resolveAgreement, resolveTintAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import { resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import { agreementForLine } from "@entintados_pdv/app/utils/pricing_rules";
 import { findPricelistRule, pricelistOriginLabel } from "@entintados_pdv/app/utils/pricelist_rules";
 import {
     applyTintPriceOrigin,
@@ -55,6 +56,14 @@ function writeFixedPriceAgreement(line, agreement) {
     line.pricing_rule_id = agreement.rule || false;
     line.promo_reward_id = false;
     line.fixed_price_locked = true;
+}
+
+/** Badge del precio fijo de la base de un entintado, que no admite descuento. */
+function writeBaseFixedPriceAgreement(line, agreement) {
+    line.discount = 0;
+    line.pricing_rule_type = "base_fixed_price";
+    line.pricing_rule_origin = agreement.originLabel;
+    line.pricing_rule_id = agreement.rule || false;
 }
 
 /** Descuento del acuerdo con su badge, o ninguno. */
@@ -144,11 +153,8 @@ patch(PosOrder.prototype, {
                 });
             }
             refreshTintedBaseOrigin(line);
-            // Solo el acuerdo de producto de su base con su color, como en Ventas.
-            const tintAgreement = resolveTintAgreement(this.models, partner, line.product_id, line.tint_color_id, {
-                currency: this.currency,
-            });
-            this._refreshTintedBaseAgreement(line, tintAgreement);
+            // El acuerdo de su base con su color o el de su base, como en Ventas.
+            this._refreshTintedBaseAgreement(line, agreementForLine(this, line));
             return;
         }
 
@@ -247,6 +253,13 @@ patch(PosOrder.prototype, {
             return;
         }
         line.fixed_price_locked = false;
+        if (agreement.type === "base_fixed_price") {
+            // El precio fijo de la base ya está en el precio del entintado: sin descuento ni
+            // promoción.
+            line.promo_reward_id = false;
+            writeBaseFixedPriceAgreement(line, agreement);
+            return;
+        }
         if (line.promo_reward_id) {
             return;
         }
