@@ -14,6 +14,9 @@ COMBO_ORIGIN_PREFIX = '↳ '
 
 FIXED_PRICE_LABEL = 'Precio fijo'
 
+#: Badge del entintado cuya base tiene precio fijo de acuerdo.
+BASE_FIXED_PRICE_LABEL = 'Precio fijo base'
+
 #: Decimales de la precisión ``Discount``.
 DISCOUNT_DIGITS = 2
 

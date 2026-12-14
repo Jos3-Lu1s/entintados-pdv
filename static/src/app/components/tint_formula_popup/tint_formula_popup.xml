@@ -218,6 +218,10 @@
                                         <strong class="text-dark"><t t-esc="formatCurrency(theoreticalPrice)"/></strong>
                                     </div>
                                     <t t-else="">
+                                        <div t-if="baseFixedPrice" class="d-flex align-items-center justify-content-between px-1 py-1 border-top small text-secondary-emphasis">
+                                            <span>Base (precio fijo de acuerdo):</span>
+                                            <strong class="text-dark"><t t-esc="formatCurrency(baseFixedPrice)"/></strong>
+                                        </div>
                                         <div class="d-flex align-items-center justify-content-between px-1 py-1 border-top border-bottom small text-secondary-emphasis">
                                             <span>Precio de lista (base más colorantes):</span>
                                             <strong class="text-dark"><t t-esc="formatCurrency(listPrice)"/></strong>

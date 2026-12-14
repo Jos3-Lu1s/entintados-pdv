@@ -1,5 +1,9 @@
 import { describe, expect, test } from "@odoo/hoot";
-import { resolveAgreement, resolveTintAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import {
+    resolveAgreement,
+    resolveTintAgreement,
+    tintEffectiveAgreement,
+} from "@entintados_pdv/app/utils/agreement_rules";
 
 // Datos planos con la forma de los modelos del PDV: sin `setupPosEnv`, los modelos propios
 // (acuerdos, líneas, esquemas) no tienen datos simulados.
@@ -91,20 +95,54 @@ describe("entintados_pdv: agreement_rules", () => {
             expect([discounted.type, discounted.originType, discounted.originLabel, discounted.discount])
                 .toEqual(["discount", "tint", "Entintado · 10%", 10]);
 
-            expect(resolveTintAgreement(models([]), partner, product, color).type).toBe("none");
+            expect(resolveTintAgreement(models([]), otherPartner, product, color).type).toBe("none");
         });
 
-        test("solo la base y el color exactos, y solo del cliente", () => {
+        test("el acuerdo con color solo aplica a su base y su color, y solo del cliente", () => {
             const discount = tintRule(12, { rule_type: "discount", discount: 10 });
-            expect(resolveTintAgreement(models([discount]), partner, product, otherColor).type).toBe("none");
-            expect(resolveTintAgreement(models([discount]), partner, { id: 12 }, color).type).toBe("none");
-            expect(resolveTintAgreement(models([discount]), otherPartner, product, color).type).toBe("none");
-            expect(resolveTintAgreement(models([discount]), partner, product, false).type).toBe("none");
+            const scope = (...args) => resolveTintAgreement(models([discount]), ...args);
+            expect(scope(partner, product, color).scope).toBe("tint");
+            // Sin el acuerdo con color queda el descuento global del cliente.
+            expect(scope(partner, product, otherColor).scope).toBe("order");
+            expect(scope(partner, { id: 12 }, color).scope).toBe("order");
+            expect(scope(partner, product, false).scope).toBe("order");
+            expect(scope(otherPartner, product, color).type).toBe("none");
         });
 
-        test("los acuerdos de la base, de línea, de esquema y el global no son de entintado", () => {
-            const all = [schemeRule, lineRule, productRule];
-            expect(resolveTintAgreement(models(all), partner, product, color).type).toBe("none");
+        test("el acuerdo con color excluye a los de la base", () => {
+            const tint = tintRule(15, { rule_type: "discount", discount: 5 });
+            const result = resolveTintAgreement(models([tint, fixedRule, productRule]), partner, product, color);
+            expect([result.originType, result.rule, result.scope]).toEqual(["tint", tint, "tint"]);
+        });
+
+        test("sin acuerdo con color: los de la base y el global, como `_get_partner_tint_rule`", () => {
+            const fixed = resolveTintAgreement(models([fixedRule, productRule]), partner, product, color);
+            expect([fixed.type, fixed.originType, fixed.originLabel, fixed.price, fixed.rule, fixed.scope])
+                .toEqual(["base_fixed_price", "base_fixed_price", "Precio fijo base", 80, fixedRule, "base"]);
+            for (const [rules, originType] of [
+                [[productRule], "product"], [[lineRule], "line"], [[schemeRule], "scheme"],
+            ]) {
+                const result = resolveTintAgreement(models(rules), partner, product, color);
+                expect([result.type, result.originType, result.discount, result.scope])
+                    .toEqual(["discount", originType, rules[0].discount, "base"]);
+            }
+            const global = resolveTintAgreement(models([]), partner, product, color);
+            expect([global.originType, global.discount, global.scope]).toEqual(["global", 5, "order"]);
+            const none = resolveTintAgreement(models([]), otherPartner, product, color);
+            expect([none.type, none.scope]).toEqual(["none", false]);
+        });
+
+        test("el descuento de la base se reduce a la parte de la base, como en Ventas", () => {
+            const productAgreement = resolveTintAgreement(models([productRule]), partner, product, color);
+            const effective = tintEffectiveAgreement(productAgreement, 0.8);
+            expect([effective.discount, effective.originLabel, effective.baseDiscount, effective.baseName])
+                .toEqual([8, "Base: Producto · 8%", 10, "Producto"]);
+            const lineAgreement = resolveTintAgreement(models([lineRule]), partner, product, color);
+            expect(tintEffectiveAgreement(lineAgreement, 0.8).originLabel).toBe("Base: Línea Vinílica · 9.6%");
+            expect(tintEffectiveAgreement(productAgreement, 2 / 3).discount).toBe(6.67);
+            expect(tintEffectiveAgreement(productAgreement, 0).type).toBe("none");
+            const global = resolveTintAgreement(models([]), partner, product, color);
+            expect(tintEffectiveAgreement(global, 0.8)).toBe(global);
         });
 
         test("el acuerdo con color no aplica al producto vendido solo", () => {

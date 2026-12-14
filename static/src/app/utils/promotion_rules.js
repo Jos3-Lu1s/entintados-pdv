@@ -65,6 +65,7 @@ export function admitsLinePromotion(line) {
         line.is_reward_line ||
         line.reward_id ||
         line.pricing_rule_type === "fixed_price" ||
+        line.pricing_rule_type === "base_fixed_price" ||
         line.fixed_price_locked ||
         isAdvanceLine(line)
     );
@@ -481,8 +482,9 @@ export function linePromotionInfo(order, line, options = {}) {
                 difference: round(current - (Number(agreement.price) || 0) * (Number(line.qty) || 0)),
             };
         } else {
+            const withAgreement = agreement.type === "discount" || agreement.type === "base_fixed_price";
             fallback = {
-                label: (agreement.type === "discount" && agreement.originLabel) || _t("sin acuerdo"),
+                label: (withAgreement && agreement.originLabel) || _t("sin acuerdo"),
                 difference: difference(agreement.type === "discount" ? agreement.discount : 0),
             };
         }

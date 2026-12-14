@@ -447,23 +447,43 @@ class SaleOrderLine(models.Model):
                         cost, line.currency_id, line.company_id,
                         (line.order_id.date_order or fields.Datetime.now()).date(),
                     )
-            doses = line._tint_recipe().get('doses', [])
-            if doses:
-                point = self.env.ref('entintados_pdv.uom_tint_point')
-                products = self.env['product.product'].with_company(line.company_id)
-                colorant_cost = 0
-                for dose in doses:
-                    colorant = products.browse(dose['product_id'])
-                    quantity = point._compute_quantity(dose['points'], colorant.uom_id, round=False)
-                    colorant_cost += colorant.standard_price * quantity
-                unit_cost += line.company_id.currency_id._convert(
-                    colorant_cost, line.currency_id, line.company_id,
-                    (line.order_id.date_order or fields.Datetime.now()).date(), round=False,
-                )
+            unit_cost += line._tint_colorant_cost(
+                line.company_id, line.currency_id, (line.order_id.date_order or fields.Datetime.now()).date())
             line.osel_cost_amount = unit_cost * line.product_uom_qty
             line.osel_margin_amount = line.price_subtotal - line.osel_cost_amount
             line.osel_margin_ratio = line.osel_margin_amount / line.price_subtotal if line.price_subtotal else (
                 -1 if line.osel_cost_amount else 0)
+
+    def _tint_colorant_cost(self, company, currency, date):
+        """Costo de los colorantes de la receta por unidad de la línea, en `currency`.
+
+        Usa el costo estándar de cada colorante en `company`. Sin receta, 0.
+        """
+        self.ensure_one()
+        breakdown = self._tint_colorant_breakdown(company)
+        if not breakdown:
+            return 0.0
+        colorant_cost = sum(dose['cost'] for dose in breakdown)
+        return company.currency_id._convert(colorant_cost, currency, company, date, round=False)
+
+    def _tint_colorant_breakdown(self, company):
+        """Colorantes de la receta por unidad de la línea, en el orden de sus dosis.
+
+        Cada elemento trae `product` y `uom` (la del colorante), `quantity` en esa UdM y `cost`
+        con el costo estándar en `company`, en su moneda. Sin receta, lista vacía.
+        """
+        self.ensure_one()
+        point = self.env.ref('entintados_pdv.uom_tint_point')
+        products = self.env['product.product'].with_company(company)
+        breakdown = []
+        for dose in self._tint_recipe().get('doses', []):
+            colorant = products.browse(dose['product_id'])
+            quantity = point._compute_quantity(dose['points'], colorant.uom_id, round=False)
+            breakdown.append({
+                'product': colorant, 'uom': colorant.uom_id, 'points': dose['points'],
+                'quantity': quantity, 'cost': colorant.standard_price * quantity,
+            })
+        return breakdown
 
 
 class AccountMove(models.Model):

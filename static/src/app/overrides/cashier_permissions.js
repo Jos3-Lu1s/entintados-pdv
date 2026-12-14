@@ -35,7 +35,7 @@ function keyboardBlockMessage(pos, mode, line) {
         if (!pos.canEditDiscount) {
             return DISCOUNT_DENIED();
         }
-        if (line?.fixed_price_locked) {
+        if (line?.fixed_price_locked || line?.pricing_rule_type === "base_fixed_price") {
             return FIXED_PRICE_NO_DISCOUNT();
         }
     }
@@ -89,7 +89,10 @@ patch(ProductScreen.prototype, {
         const buttons = super.getNumpadButtons();
         const line = this.currentOrder?.getSelectedOrderline();
         const canEditPrice = this.pos.canEditUnitPrice && !line?.fixed_price_locked;
-        const canEditDiscount = this.pos.canEditDiscount && !line?.fixed_price_locked;
+        const canEditDiscount =
+            this.pos.canEditDiscount &&
+            !line?.fixed_price_locked &&
+            line?.pricing_rule_type !== "base_fixed_price";
 
         if (!canEditPrice && this.pos.numpadMode === "price") {
             this.pos.numpadMode = "quantity";

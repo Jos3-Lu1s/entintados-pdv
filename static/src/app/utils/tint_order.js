@@ -90,7 +90,9 @@ export function resolvePresentationRange(pos, baseProduct) {
  * Un acuerdo de precio fijo del cliente para la base y el color gana: es el precio del
  * entintado, sin tarifa ni rango. Si no, la regla «Entintado» de la tarifa se aplica al precio
  * de lista (base más colorantes) y el resultado se ajusta al rango de la presentación, salvo que la regla sea de
- * precio fijo. El descuento del acuerdo va aparte, en el descuento de la línea (`agreement`).
+ * precio fijo. Un precio fijo de la base sola reemplaza el precio de lista de la base en ese
+ * cálculo (`baseFixedPrice`). El descuento del acuerdo va aparte, en el descuento de la línea
+ * (`agreement`, sin reducir a la parte de la base: ver `tintEffectiveAgreement`).
  * `doses` permite reutilizar las dosis que el llamador ya calculó.
  *
  * @param {Object} options
@@ -114,18 +116,19 @@ export function computeTintedPriceDetails(
 ) {
     const listBasePrice =
         baseProduct?.lst_price ?? baseProduct?.product_tmpl_id?.list_price ?? 0;
-    const basePrice = listBasePrice;
-    // Solo el acuerdo de producto de la base con el color: su precio fijo es el del entintado.
+    // El acuerdo de la base con el color (su precio fijo es el del entintado) o el de la base.
     const agreement = resolveTintAgreement(pos?.models, partner, baseProduct, colorId, {
         currency: pos?.currency,
     });
     const isFixedPrice = agreement.type === "fixed_price";
+    const baseFixedPrice = agreement.type === "base_fixed_price" ? agreement.price : false;
+    const basePrice = baseFixedPrice === false ? listBasePrice : baseFixedPrice;
 
     const colorantsPrice = doses.reduce(
         (acc, dose) => acc + dose.points * colorantPointPrice(dose.colorant),
         0
     );
-    const listPrice = listBasePrice + colorantsPrice;
+    const listPrice = basePrice + colorantsPrice;
     const range = resolvePresentationRange(pos, baseProduct);
 
     let theoreticalPrice = isFixedPrice ? agreement.price : listPrice;
@@ -156,6 +159,8 @@ export function computeTintedPriceDetails(
 
     return {
         basePrice,
+        listBasePrice,
+        baseFixedPrice,
         colorantsPrice,
         listPrice,
         theoreticalPrice,
@@ -197,12 +202,15 @@ export function tintPriceOrigin(details, { formatMoney, pricelist = false }) {
             }),
         };
     }
+    const amounts = {
+        base: money(details.basePrice),
+        colorants: money(details.colorantsPrice),
+        total: money(details.listPrice),
+    };
     const steps = [
-        _t("Base %(base)s + colorantes %(colorants)s = %(total)s", {
-            base: money(details.basePrice),
-            colorants: money(details.colorantsPrice),
-            total: money(details.listPrice),
-        }),
+        details.baseFixedPrice
+            ? _t("Base %(base)s (precio fijo de acuerdo) + colorantes %(colorants)s = %(total)s", amounts)
+            : _t("Base %(base)s + colorantes %(colorants)s = %(total)s", amounts),
     ];
     if (rule) {
         const values = { pricelist: pricelist?.name || "", rule: rule.name || "", price: money(details.theoreticalPrice) };

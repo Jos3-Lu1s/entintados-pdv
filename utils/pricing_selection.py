@@ -8,6 +8,7 @@ descuento manual y la promoción viven en ``PRICING_RULE_TYPES``.
 PRICING_RULE_TYPES = [
     ('none', 'Sin acuerdo'),
     ('fixed_price', 'Precio Fijo'),
+    ('base_fixed_price', 'Precio fijo de la base'),
     ('product', 'Descuento por Producto'),
     ('line', 'Descuento por Línea'),
     ('scheme', 'Descuento por Esquema'),

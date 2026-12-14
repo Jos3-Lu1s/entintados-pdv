@@ -1,0 +1,167 @@
+from odoo import api, fields, models
+
+from ..utils.pricing_selection import PRICE_ORIGINS, PRICING_RULE_TYPES
+
+
+class AccountMoveLine(models.Model):
+    _inherit = 'account.move.line'
+
+    # Se copian al revertir: la nota de crédito conserva el origen de la factura.
+    price_origin = fields.Selection(selection=PRICE_ORIGINS, string='Origen del precio', readonly=True)
+    price_origin_label = fields.Char(string='Detalle origen del precio', readonly=True)
+    pricing_rule_type = fields.Selection(selection=PRICING_RULE_TYPES, string='Tipo de acuerdo', readonly=True)
+    pricing_rule_origin = fields.Char(string='Origen del acuerdo', readonly=True)
+    promotion_reward_id = fields.Many2one(
+        'loyalty.reward', string='Promoción', readonly=True, ondelete='set null')
+    # Costo al publicar, en moneda de la compañía: el margen no cambia si después cambia el costo.
+    historical_cost = fields.Monetary(
+        string='Costo histórico', currency_field='company_currency_id', readonly=True, copy=False)
+    historical_cost_source = fields.Selection([
+        ('cogs', 'Costo de venta contable'),
+        ('standard', 'Costo estándar'),
+        ('none', 'Sin costo'),
+    ], string='Fuente del costo', readonly=True, copy=False)
+    # Se copian al revertir: la nota de crédito reparte el entintado igual que la factura.
+    tint_part = fields.Selection([
+        ('base', 'Base'),
+        ('colorant', 'Colorante'),
+    ], string='Parte del entintado', readonly=True)
+    tint_name = fields.Char(string='Entintado', readonly=True)
+    # Colorantes de un entintado de Ventas por unidad de la línea: producto, UdM, cantidad,
+    # participación en el importe y costo.
+    tint_colorant_breakdown = fields.Json(string='Desglose de colorantes', readonly=True)
+
+    def _capture_historical_cost(self):
+        for line in self:
+            if line.promotion_reward_id or not line.product_id:
+                line.write({'historical_cost': 0.0, 'historical_cost_source': 'none'})
+                continue
+            company = line.company_id
+            product = line.product_id.with_company(company)
+            cogs = line.move_id.line_ids.filtered(
+                lambda cogs_line: cogs_line.display_type == 'cogs' and cogs_line.cogs_origin_id == line)
+            if cogs:
+                stock_account = product.product_tmpl_id.get_product_accounts(
+                    fiscal_pos=line.move_id.fiscal_position_id)['stock_valuation']
+                cost = abs(sum(cogs.filtered(lambda cogs_line: cogs_line.account_id != stock_account).mapped('balance')))
+                source = 'cogs'
+            else:
+                unit_cost = product.uom_id._compute_price(product.standard_price, line.product_uom_id)
+                cost = unit_cost * abs(line.quantity)
+                source = 'standard'
+            line._capture_tint_breakdown()
+            cost += sum(colorant['unit_cost'] for colorant in line.tint_colorant_breakdown or []) * abs(line.quantity)
+            line.write({'historical_cost': company.currency_id.round(cost), 'historical_cost_source': source})
+
+    def _capture_tint_breakdown(self):
+        """Reparte el entintado de Ventas de la línea entre su base y sus colorantes.
+
+        La participación de cada colorante sale del precio de lista guardado en la receta. Sin
+        receta de Ventas (p. ej. una nota de crédito por reversión) se conserva el desglose copiado.
+        """
+        self.ensure_one()
+        tint_line = self.sale_line_ids.filtered(
+            lambda sale_line: sale_line._tint_recipe().get('doses')
+            and sale_line._tint_recipe().get('base_id') == self.product_id.id)[:1]
+        if not tint_line:
+            return
+        company = self.company_id
+        recipe = tint_line._tint_recipe()
+        colorants = tint_line._tint_colorant_breakdown(company)
+        point = self.env.ref('entintados_pdv.uom_tint_point')
+
+        def current_list_weight(colorant):
+            product = colorant['product'].with_company(company)
+            return product.uom_id._compute_price(product.lst_price, point) * colorant['points']
+
+        if 'base_list_price' in recipe:
+            base_weight = recipe['base_list_price'] or 0.0
+            doses = recipe['doses']
+            relative = [(dose.get('unit_price') or 0.0) * dose['points'] for dose in doses]
+            if not any(relative):
+                relative = [current_list_weight(colorant) for colorant in colorants]
+            if not any(relative):
+                relative = [colorant['points'] for colorant in colorants]
+            relative_total = sum(relative)
+            colorants_total = recipe.get('colorants_list_price') or 0.0
+            weights = [colorants_total * weight / relative_total if relative_total else 0.0
+                       for weight in relative]
+        else:
+            base_weight = self.product_id.with_company(company).lst_price
+            weights = [current_list_weight(colorant) for colorant in colorants]
+        total = base_weight + sum(weights)
+        # Unidades de la venta por unidad de la factura: la receta va por envase de la venta.
+        factor = self.product_uom_id._compute_quantity(1.0, tint_line.product_uom_id, round=False)
+        self.tint_colorant_breakdown = [{
+            'sequence': index,
+            'product_id': colorant['product'].id,
+            'uom_id': colorant['uom'].id,
+            'quantity_per_unit': colorant['quantity'] * factor,
+            'price_share': weight / total if total > 0 else 0.0,
+            'unit_cost': colorant['cost'] * factor,
+        } for index, (colorant, weight) in enumerate(zip(colorants, weights), start=1)]
+
+
+class AccountMove(models.Model):
+    _inherit = 'account.move'
+
+    def _post(self, soft=True):
+        posted = super()._post(soft=soft)
+        invoices = posted.filtered(lambda move: move.move_type in ('out_invoice', 'out_refund'))
+        invoices.sudo().invoice_line_ids.filtered(
+            lambda line: line.display_type == 'product')._capture_historical_cost()
+        return posted
+
+
+def _price_origin_values(line):
+    """Origen del precio y del acuerdo de una línea de venta o de caja para su línea de factura."""
+    if line.reward_id:
+        return {
+            'price_origin': line.price_origin or False,
+            'price_origin_label': line.price_origin_label or False,
+            'pricing_rule_type': 'promo',
+            'pricing_rule_origin': line.reward_id.description or False,
+            'promotion_reward_id': line.reward_id.id,
+        }
+    return {
+        'price_origin': line.price_origin or False,
+        'price_origin_label': line.price_origin_label or False,
+        'pricing_rule_type': line.pricing_rule_type or False,
+        'pricing_rule_origin': line.pricing_rule_origin or False,
+        'promotion_reward_id': False,
+    }
+
+
+class SaleOrderLine(models.Model):
+    _inherit = 'sale.order.line'
+
+    def _prepare_invoice_line(self, **optional_values):
+        values = super()._prepare_invoice_line(**optional_values)
+        if not self.display_type:
+            values.update(_price_origin_values(self))
+            recipe = self._tint_recipe()
+            if recipe.get('doses') and recipe.get('base_id') == self.product_id.id:
+                values.update(tint_part='base', tint_name=self._tint_invoice_name(recipe))
+        return values
+
+    def _tint_invoice_name(self, recipe):
+        """«Base + [código] color» del entintado, con el formato de las facturas del PDV."""
+        self.ensure_one()
+        color = ' '.join(filter(None, [
+            '[%s]' % recipe['color_code'] if recipe.get('color_code') else '',
+            recipe.get('color_name') or '',
+        ]))
+        return '%s + %s' % (self.product_id.display_name, color) if color else self.product_id.display_name
+
+
+class PosOrder(models.Model):
+    _inherit = 'pos.order'
+
+    @api.model
+    def _get_invoice_lines_values(self, line_values, pos_line, move_type):
+        values = super()._get_invoice_lines_values(line_values, pos_line, move_type)
+        if values.get('display_type') in (None, False, 'product'):
+            values.update(_price_origin_values(pos_line))
+            tint_part = pos_line.tint_line_role if pos_line.tint_line_role in ('base', 'colorant') else False
+            values.update(tint_part=tint_part, tint_name=pos_line.tint_group_name if tint_part else False)
+        return values

@@ -467,24 +467,91 @@ class TestTintPricelistPrice(TransactionCase):
         line.order_id.action_apply_tint_price_ranges()
         self.assertEqual((line.price_unit, line.discount), (280, 10))
 
-    def test_base_agreements_do_not_apply_to_tint(self):
-        """Ni el precio fijo de la base ni los descuentos de producto, línea, esquema o global."""
+    def _base_fixed_price(self, price=150):
+        return self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'fixed_price',
+            'product_id': self.base.id, 'fixed_price': price,
+        })
+
+    def test_base_fixed_price_enters_tint_list_price(self):
+        """Lista del entintado: precio fijo de la base 150 + colorantes 100 = 250."""
         self.partner.discount = 0.05
-        rules = self.env['res.partner.discount.rule']
-        rules.create([
-            {'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'fixed_price',
-             'product_id': self.base.id, 'fixed_price': 100},
-            {'partner_id': self.partner.id, 'applied_on': '1_line', 'rule_type': 'discount',
-             'line_id': self.line.id, 'discount': 7},
-            {'partner_id': self.partner.id, 'applied_on': '2_scheme', 'rule_type': 'discount',
-             'scheme_id': self.scheme.id, 'discount': 8},
-        ])
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '2_scheme', 'rule_type': 'discount',
+            'scheme_id': self.scheme.id, 'discount': 8,
+        })
+        rule = self._base_fixed_price()
 
         details = self._details()
-        self.assertEqual((details['price'], details['status']), (300, 'normal'))
+        self.assertEqual((details['price'], details['status'], details['base_fixed_price']), (250, 'normal', 150))
         line = self._tint()
-        self.assertEqual((line.price_unit, line.discount, line.pricing_rule_type), (300, 0, 'none'))
+        self.assertEqual((line.price_unit, line.discount), (250, 0))
+        self.assertEqual((line.pricing_rule_type, line.pricing_rule_origin, line.pricing_rule_id),
+                         ('base_fixed_price', 'Precio fijo base', rule))
         self.assertEqual(line.price_origin, 'tint')
+        money = lambda amount: format_amount(self.env, amount, line.currency_id)
+        self.assertEqual(line.price_origin_label, 'Base %s (precio fijo de acuerdo) + colorantes %s = %s'
+                         % (money(150), money(100), money(250)))
+        self.assertEqual(line.tint_snapshot['base_list_price'], 200)
+        self.assertEqual(line.tint_snapshot['base_fixed_price'], 150)
+
+    def test_base_fixed_price_follows_pricelist_and_range(self):
+        self._base_fixed_price()
+        self._rule(percent_price=10)
+        self.assertEqual(self._price(), 225)
+
+        self.range.write({'price_min': 280, 'price_max': 400})
+        order = self._order()
+        line = self._tint(order)
+        self.assertEqual(line.price_unit, 280)
+        order.action_apply_tint_price_ranges()
+        self.assertEqual(line.price_unit, 280)
+
+    def test_pricelist_fixed_rule_beats_base_fixed_price(self):
+        self._base_fixed_price()
+        self._rule(compute_price='fixed', fixed_price=250)
+
+        details = self._details()
+        self.assertEqual((details['price'], details['status']), (250, 'pricelist_fixed'))
+
+    def test_base_fixed_price_in_pricelist_currency(self):
+        company = self.env.company
+        currency = self.env['res.currency'].with_context(active_test=False).search(
+            [('id', '!=', company.currency_id.id)], limit=1)
+        currency.active = True
+        currency.rate_ids.unlink()
+        self.env['res.currency.rate'].create({
+            'currency_id': currency.id, 'company_id': company.id,
+            'name': '2000-01-01', 'rate': 0.5,
+        })
+        foreign = self.env['product.pricelist'].create({
+            'name': 'Tarifa en otra moneda base fija', 'currency_id': currency.id,
+        })
+        self._base_fixed_price()
+
+        self.assertEqual(self._price(order=self._order(foreign)), 125)
+
+    def test_base_fixed_price_blocks_promotions(self):
+        self._base_fixed_price()
+
+        line = self._tint()
+
+        self.assertEqual(line._get_line_promotion_block_reason(), 'Precio fijo de acuerdo')
+        self.assertFalse(line._admits_line_promotion())
+
+    def test_base_fixed_price_follows_partner_change(self):
+        self._base_fixed_price()
+        other = self.env['res.partner'].create({
+            'name': 'Cliente sin precio fijo base', 'is_customer': True, 'phone': '5512340002',
+        })
+        order = self._order()
+        line = self._tint(order)
+        self.assertEqual((line.price_unit, line.pricing_rule_type), (250, 'base_fixed_price'))
+
+        order.write({'partner_id': other.id, 'pricelist_id': self.pricelist.id})
+
+        self.assertEqual((line.price_unit, line.pricing_rule_type), (300, 'none'))
+        self.assertFalse(line.tint_snapshot['base_fixed_price'])
 
     def test_other_color_has_no_agreement(self):
         self.env['tint.color.formula'].create({

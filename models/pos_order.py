@@ -107,7 +107,7 @@ class PosOrder(models.Model):
             for line in order.lines.filtered(lambda l: l.qty > 0):
                 values = {'product': line.product_id.display_name, 'order': order.name}
                 is_colorant = line.product_id.tint_role == 'colorant'
-                if line.pricing_rule_type == 'fixed_price' and not float_is_zero(
+                if line.pricing_rule_type in ('fixed_price', 'base_fixed_price') and not float_is_zero(
                     line.discount, precision_digits=digits,
                 ):
                     raise UserError(_(
