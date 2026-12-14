@@ -56,6 +56,22 @@ class TestOselOperationControls(TransactionCase):
         self.source.purchase_receipt_role = 'principal'
         request.line_ids.write({'route_method': 'purchase', 'route_warehouse_id': self.source.id})
 
+    def test_purchase_delivery_address_can_be_in_another_active_company(self):
+        self.destination.purchase_receipt_role = 'veracruz'
+        purchase = self.env['purchase.order'].with_context(
+            allowed_company_ids=(self.company | self.destination_company).ids,
+        ).new({
+            'company_id': self.company.id,
+            'picking_type_id': self.source.in_type_id.id,
+            'delivery_warehouse_id': self.destination.id,
+        })
+        purchase._onchange_delivery_warehouse_id()
+        purchase._check_delivery_warehouse_role()
+        purchase._check_branch_purchase_receipt()
+        self.assertEqual(purchase.company_id, self.company)
+        self.assertEqual(purchase.picking_type_id, self.source.in_type_id)
+        self.assertEqual(purchase.delivery_warehouse_id, self.destination)
+
     def test_purchase_route_can_receive_at_request_warehouse(self):
         self.destination.purchase_receipt_role = 'veracruz'
         request = self._request().with_context(

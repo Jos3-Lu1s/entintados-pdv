@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<templates xml:space="preserve">
+    <t t-name="entintados_pdv.CommissionReport" t-inherit="web.ListView" t-inherit-mode="primary">
+        <xpath expr="//t[@t-set-slot='control-panel-always-buttons']" position="inside">
+            <Dropdown>
+                <button type="button" class="btn btn-primary text-nowrap">
+                    <i class="fa fa-calendar me-1" aria-hidden="true"/>
+                    Fecha de cobro
+                </button>
+                <t t-set-slot="content">
+                    <DropdownItem onSelected="() => this.clearCommissionDates()">Todas las fechas</DropdownItem>
+                    <DropdownItem onSelected="() => this.selectCommissionPeriod('day')">Hoy</DropdownItem>
+                    <DropdownItem onSelected="() => this.selectCommissionPeriod('month')">Este mes</DropdownItem>
+                    <DropdownItem onSelected="() => this.selectCommissionPeriod('quarter')">Este trimestre</DropdownItem>
+                    <DropdownItem onSelected="() => this.selectCommissionPeriod('year')">Este año</DropdownItem>
+                    <div class="dropdown-divider"/>
+                    <div class="px-3 py-2">
+                        <label class="d-block mb-2">Desde
+                            <input type="date" class="form-control" t-model="commissionDates.from"/>
+                        </label>
+                        <label class="d-block mb-2">Hasta
+                            <input type="date" class="form-control" t-model="commissionDates.to"/>
+                        </label>
+                        <button type="button" class="btn btn-primary w-100"
+                                t-att-disabled="!canApplyCommissionDates"
+                                t-on-click="() => this.applyCommissionDates(commissionDates.from, commissionDates.to)">
+                            Aplicar fechas
+                        </button>
+                    </div>
+                </t>
+            </Dropdown>
+            <button type="button" class="btn btn-secondary text-nowrap" t-on-click="exportCommissionReport">Exportar Excel</button>
+        </xpath>
+    </t>
+</templates>

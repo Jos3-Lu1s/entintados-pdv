@@ -168,7 +168,7 @@
                             Activa la sucursal en el selector de compañías o pide a tu administrador que revise la configuración de resurtido.
                         </div>
                     </div>
-                    <group>
+                    <group invisible="1">
                         <group string="¿Quién recibe?">
                             <field name="company_id" readonly="state != 'draft' or is_sale_shortage" string="Sucursal"
                                    placeholder="Elige la sucursal que recibe"
@@ -213,7 +213,13 @@
                                            options="{'no_create': True, 'no_open': True}"/>
                                     <field name="route_name" column_invisible="True"/>
                                     <field name="route_purchase_id" column_invisible="True"/>
-                                    <field name="route_vendor_id" optional="show" column_invisible="not parent.has_purchase_lines"
+                                    <field name="route_purchase_state" column_invisible="True"/>
+                                    <field name="purchase_vendor_id" column_invisible="not parent.has_purchase_lines"
+                                           invisible="route_method != 'purchase'"
+                                           readonly="route_purchase_id and route_purchase_state != 'cancel'"
+                                           options="{'no_create': True}"/>
+                                    <field name="route_vendor_id" optional="hide" column_invisible="not parent.has_purchase_lines"
+                                           string="Proveedor de la orden"
                                            invisible="route_method != 'purchase'"
                                            groups="purchase.group_purchase_user"/>
                                     <field name="quantity_progress" optional="hide"/>
@@ -242,6 +248,8 @@
                                     <field name="expected_date" readonly="state != 'draft'"/>
                                     <field name="delivery_policy" readonly="state != 'draft'"/>
                                     <field name="user_id"/>
+                                    <field name="sale_order_id" string="Documento de origen" readonly="1"
+                                           invisible="not sale_order_id" groups="sales_team.group_sale_salesman"/>
                                 </group>
                                 <group>
                                     <field name="destination_location_id" options="{'no_open': True}"/>
@@ -249,15 +257,11 @@
                                     <field name="route_name" invisible="supply_route_issue and state == 'draft'"/>
                                 </group>
                             </group>
-                        </page>
-                        <page name="request_followup" string="Compra y cierre">
-                            <group>
-                                <group string="Compra por faltante" groups="purchase.group_purchase_user">
+                            <group invisible="state in ('done', 'cancel') and not closure_reason and not remainder_closed">
+                                <group string="Compra por faltante" groups="purchase.group_purchase_user"
+                                       invisible="has_line_routes or state in ('done', 'cancel')">
                                     <div colspan="2" class="text-muted" invisible="has_line_routes or purchase_id or state in ('done', 'cancel')">
                                         Si el almacén que envía no tiene suficiente producto, elige un proveedor para preparar la compra por la cantidad faltante.
-                                    </div>
-                                    <div colspan="2" class="text-muted" invisible="not has_line_routes or not has_pending_line_purchase">
-                                        El proveedor se toma de las tarifas de cada producto. Las solicitudes se agrupan por proveedor y almacén receptor.
                                     </div>
                                     <field name="partner_id" domain="[('is_purchase_contact', '=', True)]"
                                            readonly="purchase_id" invisible="has_line_routes"/>
