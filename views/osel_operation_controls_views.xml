@@ -92,6 +92,19 @@
                            invisible="picking_type_code != 'internal' and branch_direction != 'outbound'">
                         <field name="evidence_attachment_ids" widget="many2many_binary" readonly="state in ('done', 'cancel')"/>
                     </group>
+                    <group string="Formatos del traslado"
+                           invisible="picking_type_code != 'internal' and branch_direction != 'outbound'">
+                        <field name="transfer_delivery_slip_attachment_ids" widget="many2many_binary"
+                               readonly="state == 'cancel'"/>
+                        <field name="transfer_collection_attachment_ids" widget="many2many_binary"
+                               readonly="state == 'cancel'"/>
+                        <div colspan="2" class="d-flex flex-wrap gap-2" invisible="state != 'done'">
+                            <button name="%(stock.action_report_delivery)d" type="action"
+                                    string="Recibo de entrega" icon="fa-print" class="btn btn-secondary"/>
+                            <button name="%(stock.action_report_picking)d" type="action"
+                                    string="Operaciones de recolección" icon="fa-print" class="btn btn-secondary"/>
+                        </div>
+                    </group>
                     <group string="Evidencias y comentarios" invisible="not purchase_receipt">
                         <field name="evidence_attachment_ids" widget="many2many_binary" readonly="state in ('done', 'cancel')"/>
                         <field name="physical_review_notes" readonly="state in ('done', 'cancel')"/>

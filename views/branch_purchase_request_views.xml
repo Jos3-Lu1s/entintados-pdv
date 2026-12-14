@@ -321,6 +321,78 @@
         <field name="view_mode">list,form</field>
         <field name="search_view_id" ref="branch_purchase_request_search"/>
     </record>
+    <record id="branch_replenishment_report_list" model="ir.ui.view">
+        <field name="name">branch.purchase.request.report.list</field>
+        <field name="model">branch.purchase.request</field>
+        <field name="priority">90</field>
+        <field name="arch" type="xml">
+            <list create="0" edit="0" delete="0" duplicate="0">
+                <field name="name" string="Folio de resurtido"/>
+                <field name="requisition_ref" optional="show"/>
+                <field name="company_id"/>
+                <field name="expected_date"/>
+                <field name="state" widget="badge"/>
+                <field name="sale_order_id" column_invisible="True"/>
+                <field name="sale_line_id" column_invisible="True"/>
+                <field name="pos_order_id" column_invisible="True"/>
+                <field name="picking_count" column_invisible="True"/>
+                <field name="purchase_count" column_invisible="True" groups="purchase.group_purchase_user"/>
+                <button name="action_view_origin_sale" type="object" icon="fa-shopping-cart" string="Venta de origen"
+                        invisible="not sale_order_id and not sale_line_id" groups="sales_team.group_sale_salesman"/>
+                <button name="action_view_origin_pos" type="object" icon="fa-ticket" string="Ticket de origen"
+                        invisible="not pos_order_id" groups="point_of_sale.group_pos_user"/>
+                <button name="action_view_transfers" type="object" icon="fa-truck" string="Transferencias"
+                        invisible="not picking_count"/>
+                <button name="action_view_linked_purchases" type="object" icon="fa-file-text-o" string="Compras relacionadas"
+                        invisible="not purchase_count" groups="purchase.group_purchase_user"/>
+            </list>
+        </field>
+    </record>
+    <record id="branch_purchase_report_list" model="ir.ui.view">
+        <field name="name">purchase.order.branch.report.list</field>
+        <field name="model">purchase.order</field>
+        <field name="priority">90</field>
+        <field name="arch" type="xml">
+            <list create="0" edit="0" delete="0" duplicate="0">
+                <field name="name" string="Folio de compra"/>
+                <field name="branch_request_id" string="Resurtido"/>
+                <field name="partner_id"/>
+                <field name="date_order"/>
+                <field name="amount_total" widget="monetary"/>
+                <field name="currency_id" column_invisible="True"/>
+                <field name="state" widget="badge"/>
+                <field name="has_branch_origin_sale" column_invisible="True"/>
+                <field name="has_branch_origin_pos" column_invisible="True"/>
+                <button name="action_view_branch_replenishment" type="object" icon="fa-exchange" string="Resurtido relacionado"/>
+                <button name="action_view_branch_origin_sale" type="object" icon="fa-shopping-cart" string="Venta de origen"
+                        invisible="not has_branch_origin_sale" groups="sales_team.group_sale_salesman"/>
+                <button name="action_view_branch_origin_pos" type="object" icon="fa-ticket" string="Ticket de origen"
+                        invisible="not has_branch_origin_pos" groups="point_of_sale.group_pos_user"/>
+            </list>
+        </field>
+    </record>
+    <record id="action_branch_replenishment_report" model="ir.actions.act_window">
+        <field name="name">Reporte de resurtidos</field>
+        <field name="res_model">branch.purchase.request</field>
+        <field name="view_mode">list,form</field>
+        <field name="view_id" ref="branch_replenishment_report_list"/>
+        <field name="search_view_id" ref="branch_purchase_request_search"/>
+    </record>
+    <record id="action_branch_purchase_report" model="ir.actions.act_window">
+        <field name="name">Reporte de compras de resurtido</field>
+        <field name="res_model">purchase.order</field>
+        <field name="view_mode">list,form</field>
+        <field name="view_id" ref="branch_purchase_report_list"/>
+        <field name="domain">[('branch_request_id', '!=', False)]</field>
+    </record>
+    <menuitem id="menu_branch_operation_reports" name="Reportes de resurtido"
+              parent="stock.menu_stock_root" sequence="90"/>
+    <menuitem id="menu_branch_replenishment_report" name="Resurtidos"
+              parent="menu_branch_operation_reports" action="action_branch_replenishment_report"
+              groups="stock.group_stock_user,purchase.group_purchase_user" sequence="10"/>
+    <menuitem id="menu_branch_purchase_report" name="Compras"
+              parent="menu_branch_operation_reports" action="action_branch_purchase_report"
+              groups="purchase.group_purchase_user" sequence="20"/>
     <record id="view_branch_supply_roles_list" model="ir.ui.view">
         <field name="name">res.company.branch.supply.roles.list</field>
         <field name="model">res.company</field>
