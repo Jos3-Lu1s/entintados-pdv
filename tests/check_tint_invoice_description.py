@@ -23,7 +23,7 @@ with Registry(database).cursor() as cr:
             'amount_paid': 0, 'amount_return': 0,
             'lines': [Command.create({'product_id': base.id, 'qty': 1, 'price_unit': 100,
                 'price_subtotal': 100, 'price_subtotal_incl': 100,
-                'tint_color_code': 'COLOR-QA', 'customer_note': 'Color: [COLOR-QA] Azul QA',
+                'tint_color_code': 'COLOR-QA', 'tint_color_name': 'Azul QA',
                 'tax_ids': [Command.clear()]})]})
         line = order.lines
         expected = '[BASE-QA] Base factura QA + [COLOR-QA] Azul QA'
@@ -73,19 +73,19 @@ with Registry(database).cursor() as cr:
         assert 'name="action_open_document"' not in view.arch_db
         print('PASS: recipe hidden in rendered invoice, accounting totals intact, POS and quotation navigation.')
         (order.lines - line).unlink()
-        line.customer_note += '\nPara fachada'
+        line.customer_note = 'Para fachada'
         result = values()
         assert result[0]['name'] == expected
         assert [item['name'] for item in result if item.get('display_type') == 'line_note'] == ['Para fachada']
-        line.write({'tint_color_code': False, 'customer_note': 'Para fachada'})
+        line.write({'tint_color_code': False, 'tint_color_name': False})
         result = values()
         assert ' + ' not in result[0]['name']
         assert result[-1]['name'] == 'Para fachada'
         line.write({'customer_note': 'Color: [OLD-QA] Color anterior'})
-        assert line._tint_invoice_description()[0] == ''
+        assert line._tint_description() == ''
         line.tint_color_code = 'OLD-QA'
-        assert line._tint_invoice_description()[0].endswith('+ [OLD-QA] Color anterior')
-        print('PASS: base + color, no duplicated note, other notes retained, amounts unchanged, ordinary base unchanged, legacy code supported.')
+        assert line._tint_description().endswith('+ [OLD-QA]')
+        print('PASS: base + color, no duplicated note, other notes retained, amounts unchanged, ordinary base unchanged, color never read from the note.')
     finally:
         cr.rollback()
         print('ROLLBACK: invoice description fixtures reverted.')

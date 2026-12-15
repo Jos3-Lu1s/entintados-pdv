@@ -5,7 +5,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 from odoo import Command, fields
-from odoo.exceptions import AccessError
+from odoo.exceptions import AccessError, UserError
 from odoo.tests import new_test_user
 from odoo.tests.common import HttpCase, TransactionCase, tagged
 
@@ -55,6 +55,11 @@ class InvoiceDiscountReportCommon:
             name, price, cost, tint_role='base', is_storable=True,
             tint_base_type_id=self.env['tint.base.type'].search([('code', '=', 'W')], limit=1).id,
             tint_size_id=self.env['tint.size'].search([], limit=1).id)
+
+    def _tint_color(self, code_number, name):
+        gallery = self.env['tint.gallery'].create({'name': 'Carta Reporte Descuentos', 'code_prefix': 'QRD'})
+        return self.env['tint.color'].create({
+            'name': name, 'gallery_id': gallery.id, 'code_number': code_number, 'code': 'QRD%s' % code_number})
 
     def _tint_sale_line(self, base, snapshot, quantity=1, price=320.0):
         order = self.env['sale.order'].create({'partner_id': self.partner.id})
@@ -185,8 +190,9 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
                                         is_storable=True, uom_id=point.id)
         self.colorant_b = self._product('Colorante B Reporte Descuentos', 120.0, 48.0, tint_role='colorant',
                                         is_storable=True, uom_id=ounce.id)
+        self.color = self._tint_color('0827', 'Azul QA')
         self.tint_line = self._tint_sale_line(base, {
-            'base_list_price': 300.0, 'colorants_list_price': 100.0,
+            'base_list_price': 300.0, 'colorants_list_price': 100.0, 'color_id': self.color.id,
             'color_code': 'QA-AZUL', 'color_name': 'Azul QA',
             'doses': [
                 {'product_id': self.colorant_a.id, 'points': 20, 'unit_price': 2.0},
@@ -197,6 +203,7 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         values = self.tint_line._prepare_invoice_line()
         self.assertEqual(values['tint_part'], 'base')
         self.assertEqual(values['tint_name'], '%s + [QA-AZUL] Azul QA' % base.display_name)
+        self.assertEqual((values['tint_color_id'], values['tint_color_code']), (self.color.id, 'QA-AZUL'))
         return self._invoice([{**values, 'quantity': 2, 'price_unit': 500.0, 'discount': 10.0}])
 
     def _parts(self, invoice):
@@ -204,6 +211,56 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         by_product = {row.product_id: row for row in rows}
         return (rows, rows.filtered(lambda row: row.tint_part == 'base'),
                 by_product[self.colorant_a], by_product[self.colorant_b])
+
+    def test_invoice_line_keeps_tint_color(self):
+        invoice = self._breakdown_invoice()
+        line = invoice.invoice_line_ids
+        self.color.code_number = '0999'
+        self.assertNotEqual(self.color.code, 'QA-AZUL')
+        self.assertEqual((line.tint_color_id, line.tint_color_code), (self.color, 'QA-AZUL'))
+        refund_line = invoice._reverse_moves().invoice_line_ids
+        self.assertEqual((refund_line.tint_color_id, refund_line.tint_color_code), (self.color, 'QA-AZUL'))
+
+    def test_printed_code_comes_from_tint_color(self):
+        invoice = self._breakdown_invoice()
+        invoice.button_draft()
+        line = invoice.invoice_line_ids
+        line.product_id.default_code = 'BASE-QRD'
+        self.assertEqual(invoice._mat_invoice_line_values(line)['code'], 'BASE-QRD + QA-AZUL')
+        line.name = 'Pintura para fachada'
+        self.assertEqual(invoice._mat_invoice_line_values(line)['code'], 'BASE-QRD + QA-AZUL')
+
+        base = self._tint_base('Base sin entintar Reporte')
+        base.default_code = 'BASE-SOLA'
+        self.product.default_code = 'PROD-QRD'
+        plain = self._invoice([
+            {'product_id': product.id, 'name': 'Producto + [XYZ]', 'quantity': 1, 'price_unit': 100.0}
+            for product in (base, self.product)], post=False)
+        self.assertEqual([plain._mat_invoice_line_values(item)['code'] for item in plain.invoice_line_ids],
+                         ['BASE-SOLA', 'PROD-QRD'])
+
+    def test_tint_product_is_locked_on_draft_invoice(self):
+        base = self._tint_base()
+        colorant = self._product('Colorante bloqueo Reporte', 2.0, 0.5, tint_role='colorant', is_storable=True,
+                                 uom_id=self.env.ref('entintados_pdv.uom_tint_point').id)
+        for move_type in ('out_invoice', 'out_refund'):
+            invoice = self._invoice([
+                {'product_id': base.id, 'quantity': 1, 'price_unit': 300.0, 'tint_part': 'base'},
+                {'product_id': colorant.id, 'quantity': 8, 'price_unit': 0.0, 'tint_part': 'colorant'},
+                {'product_id': self.product.id, 'quantity': 1, 'price_unit': 100.0},
+            ], move_type=move_type, post=False)
+            lines = {line.product_id: line for line in invoice.invoice_line_ids}
+            for product in (base, colorant):
+                for new_product in (self.product.id, False):
+                    with self.assertRaisesRegex(UserError, 'producto de un entintado'), self.cr.savepoint():
+                        invoice.write({'invoice_line_ids': [
+                            Command.update(lines[product].id, {'product_id': new_product})]})
+                self.assertEqual(lines[product].product_id, product)
+            lines[base].write({'product_id': base.id, 'name': 'Pintura para fachada'})
+            self.assertEqual((lines[base].name, lines[base].tint_part), ('Pintura para fachada', 'base'))
+            lines[self.product].product_id = self._product('Otro producto Reporte', 100.0, 60.0)
+            invoice.write({'invoice_line_ids': [Command.delete(lines[base].id)]})
+            self.assertEqual(len(invoice.invoice_line_ids), 2)
 
     def test_tinted_sale_line_breaks_down_colorants(self):
         invoice = self._breakdown_invoice()
@@ -406,6 +463,7 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         base = self._tint_base('Base PDV Reporte Descuentos')
         colorant = self._product('Colorante PDV Reporte Descuentos', 2.0, 0.5, tint_role='colorant',
                                  is_storable=True, uom_id=point.id)
+        color = self._tint_color('0828', 'Azul PDV QA')
         cash_journal = self.env['account.journal'].search([
             ('type', '=', 'cash'), ('company_id', '=', self.company.id)], limit=1)
         cash = self.env['pos.payment.method'].create({
@@ -422,7 +480,8 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
             'lines': [
                 Command.create({**line_values, 'product_id': base.id, 'price_unit': 300.0,
                                 'price_subtotal': 300.0, 'price_subtotal_incl': 300.0,
-                                'tint_color_code': 'QA-PDV'}),
+                                'tint_color_code': 'QA-PDV', 'tint_color_name': 'Azul caja QA',
+                                'tint_color_id': color.id}),
                 Command.create({**line_values, 'product_id': self.product.id, 'price_unit': 100.0,
                                 'price_subtotal': 100.0, 'price_subtotal_incl': 100.0}),
             ],
@@ -434,11 +493,15 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         })
         values = {command[2]['product_id']: command[2] for command in order._prepare_invoice_lines('out_invoice')
                   if command[2].get('product_id')}
-        name = '%s + [QA-PDV]' % base.display_name
+        name = '%s + [QA-PDV] Azul caja QA' % base.display_name
         self.assertEqual((values[base.id]['tint_part'], values[base.id]['tint_name']), ('base', name))
         self.assertEqual((values[colorant.id]['tint_part'], values[colorant.id]['tint_name']), ('colorant', name))
         self.assertEqual((values[self.product.id]['tint_part'], values[self.product.id]['tint_name']),
                          (False, False))
+        self.assertEqual(
+            [(values[product.id]['tint_color_id'], values[product.id]['tint_color_code'])
+             for product in (base, colorant, self.product)],
+            [(color.id, 'QA-PDV'), (False, False), (False, False)])
         self.assertEqual(values[base.id]['price_unit'], 300.0)
 
     def test_access_and_company_rule(self):

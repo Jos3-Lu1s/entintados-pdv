@@ -496,8 +496,9 @@ class PosOrder(models.Model):
         for original in source.lines:
             if original.combo_parent_id and original.id in copies and original.combo_parent_id.id in copies:
                 copies[original.id].combo_parent_id = copies[original.combo_parent_id.id]
-            if original.tint_color_code and original.id in copies:
+            if (original.tint_color_code or original.tint_color_id) and original.id in copies:
                 copies[original.id].tint_color_code = original.tint_color_code
+                copies[original.id].tint_color_name = original.tint_color_name
                 copies[original.id].tint_color_id = original.tint_color_id
         return refund
 
@@ -585,7 +586,8 @@ class PosOrder(models.Model):
                 'product_id': line.product_id.id, 'qty': line.qty, 'price_unit': line.price_unit,
                 'discount': line.discount, 'tax_ids': [Command.set(line.tax_ids.ids)],
                 'customer_note': line.customer_note, 'full_product_name': line.full_product_name,
-                'tint_color_code': line.tint_color_code, 'tint_color_id': line.tint_color_id.id,
+                'tint_color_code': line.tint_color_code, 'tint_color_name': line.tint_color_name,
+                'tint_color_id': line.tint_color_id.id,
                 'price_type': 'manual',
                 'combo_item_id': line.combo_item_id.id,
                 'attribute_value_ids': [Command.set(line.attribute_value_ids.ids)],
@@ -603,7 +605,9 @@ class PosOrder(models.Model):
             rows.append((line.id, line.linked_line_id.id if line.combo_item_id else False, {
                 'product_id': line.product_id.id, 'qty': line.product_uom_qty, 'price_unit': line.price_unit,
                 'discount': line.discount, 'tax_ids': [Command.set(line.tax_ids.ids)],
-                'customer_note': line.name, 'tint_color_code': recipe.get('color_code') if recipe.get('base_only') else False,
+                'customer_note': line.tint_note if recipe.get('base_only') else line.name,
+                'tint_color_code': recipe.get('color_code') if recipe.get('base_only') else False,
+                'tint_color_name': recipe.get('color_name') if recipe.get('base_only') else False,
                 'tint_color_id': recipe.get('color_id') if recipe.get('base_only') else False,
                 'price_type': 'manual', 'combo_item_id': line.combo_item_id.id,
                 'attribute_value_ids': [Command.set(line.product_no_variant_attribute_value_ids.ids)],

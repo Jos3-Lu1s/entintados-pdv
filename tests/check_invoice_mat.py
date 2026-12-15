@@ -53,8 +53,7 @@ with Registry(database).cursor() as cr:
         product = invoice.invoice_line_ids.filtered(lambda line: line.display_type == 'product')[:1]
         original = (invoice.amount_untaxed, invoice.amount_tax, invoice.amount_total)
         values = invoice._mat_invoice_line_values(product)
-        if product.product_id.tint_role == 'base' and '+ [' in product.name:
-            assert ' + ' in values['code']
+        assert values['code'] == ' + '.join(filter(None, [product.product_id.default_code, product.tint_color_code]))
         # Tax-included prices must display a net value, with a separate discount.
         tax = env['account.tax'].create({'name': 'IVA incluido QA', 'amount': 16,
             'type_tax_use': 'sale', 'price_include_override': 'tax_included'})
@@ -71,7 +70,8 @@ with Registry(database).cursor() as cr:
             'partner_id': invoice.partner_id.id, 'journal_id': invoice.journal_id.id,
             'invoice_date': invoice.invoice_date,
             'invoice_line_ids': [Command.create({'product_id': product.product_id.id,
-                'name': product.name, 'account_id': product.account_id.id,
+                'name': 'Pintura para fachada', 'account_id': product.account_id.id,
+                'tint_part': 'base', 'tint_color_code': 'B0827',
                 'quantity': 2, 'price_unit': 116, 'discount': 10,
                 'tax_ids': [Command.set(tax.ids)]})]})
         summary = discounted._mat_invoice_discount_summary()
@@ -79,6 +79,8 @@ with Registry(database).cursor() as cr:
         assert abs(summary['gross'] - 200) < .01, summary
         discounted_html, _ = env['ir.actions.report']._render_qweb_html('account.account_invoices', discounted.ids)
         assert b'Descuento' in discounted_html
+        printed = html_parser.fromstring(discounted_html).xpath('//table[@name="mat_invoice_lines"]//tbody')[0]
+        assert 'B0827' in printed.text_content(), 'Tint color code on the printed invoice'
         with open('/mnt/extra-addons/modules/entintados_pdv/tmp/pdfs/invoice_mat_preview.html', 'wb') as stream:
             stream.write(html)
         pdf, _ = env['ir.actions.report']._render_qweb_pdf('account.account_invoices', invoice.ids)

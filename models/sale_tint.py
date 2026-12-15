@@ -6,6 +6,7 @@ from odoo.tools import float_round, format_amount
 
 from ..utils.origin_badge import format_origin_badge
 from ..utils.pricing_selection import TINT_PRICE_ORIGINS
+from ..utils.tint_label import color_label, tint_label
 from .sale_order import SaleStockShortage
 
 # An RPC context cannot impersonate an internal recipe operation.
@@ -326,18 +327,13 @@ class SaleOrder(models.Model):
             return _('Ajustado al mínimo de la presentación: %(price)s', price=price)
         return _('Ajustado al máximo de la presentación: %(price)s', price=price)
 
-    def _tint_base_description(self, snapshot):
+    def _tint_base_description(self, snapshot, separator='\n'):
         self.ensure_one()
         base = self.env['product.product'].browse(snapshot.get('base_id')).exists()
-        color = self._tint_color_description(snapshot)
-        return '\n'.join(filter(None, [base.display_name, color and '+ ' + color]))
+        return tint_label(base.display_name, self._tint_color_description(snapshot), separator)
 
     def _tint_color_description(self, snapshot):
-        code = (snapshot.get('color_code') or '').strip()
-        name = (snapshot.get('color_name') or '').strip()
-        if code and name.startswith('[%s] ' % code):
-            name = name[len(code) + 3:]
-        return ' '.join(filter(None, ['[%s]' % code if code else '', name]))
+        return color_label(snapshot.get('color_code'), snapshot.get('color_name'))
 
     def _check_stock_availability(self):
         result = super()._check_stock_availability()
@@ -423,6 +419,8 @@ class SaleOrderLine(models.Model):
     tint_display_name = fields.Char(string='Entintado', compute='_compute_tint_display_name')
     tint_color_description = fields.Char(string='Color del entintado', compute='_compute_tint_display_name')
 
+    tint_note = fields.Char(string='Nota del entintado', compute='_compute_tint_note')
+
     def action_add_tint(self):
         order = self.order_id or self.env['sale.order'].browse(self.env.context.get('order_id'))
         return order.action_add_tint()
@@ -436,11 +434,20 @@ class SaleOrderLine(models.Model):
             color = line.order_id._tint_color_description(recipe) if is_base else ''
             line.tint_color_description = '+ ' + color if color else False
 
+    @api.depends('name', 'tint_snapshot', 'product_id.display_name')
+    def _compute_tint_note(self):
+        for line in self:
+            recipe = line._tint_recipe()
+            description = line.order_id._tint_base_description(recipe) if recipe else ''
+            name = line.name or ''
+            line.tint_note = (name[len(description):].strip()
+                              if description and name.startswith(description + '\n') else False)
+
     def _prepare_invoice_line(self, **optional_values):
         values = super()._prepare_invoice_line(**optional_values)
         recipe = self._tint_recipe()
         if recipe.get('base_only') and self.product_id.id == recipe.get('base_id'):
-            values['name'] = self.order_id._tint_base_description(recipe).replace('\n', ' ')
+            values['name'] = self.order_id._tint_base_description(recipe, separator=' ')
         return values
 
     def _tint_recipe(self):

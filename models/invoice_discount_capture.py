@@ -1,4 +1,5 @@
-from odoo import api, fields, models
+from odoo import _, api, fields, models
+from odoo.exceptions import UserError
 
 from ..utils.pricing_selection import PRICE_ORIGINS, PRICING_RULE_TYPES
 
@@ -27,9 +28,22 @@ class AccountMoveLine(models.Model):
         ('colorant', 'Colorante'),
     ], string='Parte del entintado', readonly=True)
     tint_name = fields.Char(string='Entintado', readonly=True)
+    tint_color_id = fields.Many2one(
+        'tint.color', string='Color del entintado', readonly=True, ondelete='set null')
+    # Código al facturar: no cambia aunque después cambie el del catálogo.
+    tint_color_code = fields.Char(string='Código del color', readonly=True)
     # Colorantes de un entintado de Ventas por unidad de la línea: producto, UdM, cantidad,
     # participación en el importe y costo.
     tint_colorant_breakdown = fields.Json(string='Desglose de colorantes', readonly=True)
+
+    def write(self, vals):
+        if 'product_id' in vals and self.filtered(
+                lambda line: line.tint_part and line.move_id.move_type in ('out_invoice', 'out_refund')
+                and line.product_id.id != (vals['product_id'] or False)):
+            raise UserError(_(
+                'No se puede cambiar el producto de un entintado. Elimina la línea y agrégalo de nuevo '
+                'desde la venta o el Punto de Venta.'))
+        return super().write(vals)
 
     def _capture_historical_cost(self):
         for line in self:
@@ -141,17 +155,13 @@ class SaleOrderLine(models.Model):
             values.update(_price_origin_values(self))
             recipe = self._tint_recipe()
             if recipe.get('doses') and recipe.get('base_id') == self.product_id.id:
-                values.update(tint_part='base', tint_name=self._tint_invoice_name(recipe))
+                values.update(
+                    tint_part='base',
+                    tint_name=self.order_id._tint_base_description(recipe, separator=' '),
+                    tint_color_id=self.env['tint.color'].browse(recipe.get('color_id') or []).exists().id,
+                    tint_color_code=recipe.get('color_code') or False,
+                )
         return values
-
-    def _tint_invoice_name(self, recipe):
-        """«Base + [código] color» del entintado, con el formato de las facturas del PDV."""
-        self.ensure_one()
-        color = ' '.join(filter(None, [
-            '[%s]' % recipe['color_code'] if recipe.get('color_code') else '',
-            recipe.get('color_name') or '',
-        ]))
-        return '%s + %s' % (self.product_id.display_name, color) if color else self.product_id.display_name
 
 
 class PosOrder(models.Model):
@@ -163,5 +173,11 @@ class PosOrder(models.Model):
         if values.get('display_type') in (None, False, 'product'):
             values.update(_price_origin_values(pos_line))
             tint_part = pos_line.tint_line_role if pos_line.tint_line_role in ('base', 'colorant') else False
-            values.update(tint_part=tint_part, tint_name=pos_line.tint_group_name if tint_part else False)
+            is_base = tint_part == 'base'
+            values.update(
+                tint_part=tint_part,
+                tint_name=pos_line.tint_group_name if tint_part else False,
+                tint_color_id=pos_line.tint_color_id.id if is_base else False,
+                tint_color_code=pos_line.tint_color_code if is_base else False,
+            )
         return values

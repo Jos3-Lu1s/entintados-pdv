@@ -295,8 +295,9 @@ patch(PosStore.prototype, {
             // Colorant children only show the formula; its stock comes from the frozen recipe.
             colorants = tintColorantChildValues(snapshotDoses(this.models, recipe), values.qty);
             values = { ...values, is_tinted_base: true, tint_color_code: recipe.color_code || false,
+                       tint_color_name: recipe.color_name || false,
                        tint_color_id: this.models["tint.color"]?.get(recipe.color_id) || false,
-                       customer_note: saleLine.name,
+                       customer_note: saleLine.tint_note || "",
                        combo_line_ids: colorants.map((child) => ["create", {
                            ...child,
                            order_id: this.getOrder(),

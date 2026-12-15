@@ -1,5 +1,4 @@
 import base64
-import re
 from urllib.parse import parse_qs, urlsplit
 
 from odoo import models, api, fields, _
@@ -25,10 +24,7 @@ class AccountMove(models.Model):
         unit = line.tax_ids.with_context(round=False).compute_all(
             line.price_unit, currency=self.currency_id, quantity=1,
             product=line.product_id, partner=self.partner_id)['total_excluded']
-        code = line.product_id.default_code or ''
-        color = re.search(r'\+\s*\[([^\]]+)\]', line.name or '')
-        if color and line.product_id.tint_role == 'base':
-            code = ' + '.join(filter(None, [code, color.group(1)]))
+        code = ' + '.join(filter(None, [line.product_id.default_code, line.tint_color_code]))
         return {'code': code, 'unit': unit, 'gross': gross,
                 'discount': self.currency_id.round(gross - line.price_subtotal)}
 

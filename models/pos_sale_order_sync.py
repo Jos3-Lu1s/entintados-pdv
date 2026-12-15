@@ -114,9 +114,12 @@ class PosOrderSaleSync(models.Model):
             taxes = pos_lines[0].tax_ids_after_fiscal_position
             vals.update(product_uom_qty=qty)
             name = sale_line.name
-            if previous_note := previous_notes.get(sale_line.id):
+            if previous_note := sale_line.tint_note or previous_notes.get(sale_line.id):
                 name = name.removesuffix('\n' + previous_note)
-            if (note := pos_lines[0].customer_note) and note not in name:
+            # La nota de un entintado puede repetir parte del color: se compara por renglón completo.
+            note = pos_lines[0].customer_note
+            has_note = '\n%s\n' % note in '\n%s\n' % name if sale_line.tint_snapshot else note and note in name
+            if note and not has_note:
                 name += '\n' + note
             vals['name'] = name
             if sale_line.tint_snapshot:
@@ -136,11 +139,12 @@ class PosOrderSaleSync(models.Model):
             vals = dict(line._charged_sale_line_values(SaleLine.new({'product_uom_id': line.product_id.uom_id.id})))
             vals.update(order_id=sale_order.id, product_id=line.product_id.id,
                         product_uom_id=line.product_id.uom_id.id, product_uom_qty=line.qty,
-                        tax_ids=[Command.set(line.tax_ids_after_fiscal_position.ids)],
-                        name='\n'.join(filter(None, [line.full_product_name or line.product_id.display_name,
-                                                    line.customer_note])))
+                        tax_ids=[Command.set(line.tax_ids_after_fiscal_position.ids)])
+            description = line.full_product_name or line.product_id.display_name
             if snapshot := self._quotation_tint_snapshot(line):
                 vals.update(tint_snapshot=snapshot, tint_container_qty=line.qty)
+                description = sale_order._tint_base_description(snapshot)
+            vals['name'] = '\n'.join(filter(None, [description, line.customer_note]))
             sale_line = SaleLine.create(vals)
             line.write({'sale_order_line_id': sale_line.id, 'sale_order_origin_id': sale_order.id})
             updated.append(sale_line)

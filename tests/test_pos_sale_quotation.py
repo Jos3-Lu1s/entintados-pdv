@@ -26,6 +26,10 @@ class TestPosSaleQuotation(TransactionCase):
         cls.colorant = cls.env['product.product'].create({'name': 'Colorante caja QA', 'tint_role': 'colorant',
             'uom_id': cls.point.id, 'is_storable': True, 'taxes_id': [Command.clear()]})
 
+        gallery = cls.env['tint.gallery'].create({'name': 'Carta cotización caja QA', 'code_prefix': 'QCC'})
+        cls.color = cls.env['tint.color'].create({
+            'name': 'Rojo catálogo QA', 'gallery_id': gallery.id, 'code': 'QA-ROJO'})
+
     def _ticket(self, tinted=False, discount=0, taxes=None):
         product = self.base if tinted else self.product
         price = 224 if tinted else 100
@@ -37,7 +41,9 @@ class TestPosSaleQuotation(TransactionCase):
             'lines': [Command.create({'product_id': product.id, 'qty': 2, 'price_unit': price,
                 'discount': discount, 'price_subtotal': totals['total_excluded'], 'price_subtotal_incl': totals['total_included'],
                 'tax_ids': [Command.set(taxes.ids)], 'tint_color_code': 'QA-ROJO' if tinted else False,
-                'customer_note': 'Color: Rojo caja QA' if tinted else 'Para fachada'})]})
+                'tint_color_name': 'Rojo caja QA' if tinted else False,
+                'tint_color_id': self.color.id if tinted else False,
+                'customer_note': False if tinted else 'Para fachada'})]})
         if tinted:
             self.env['pos.order.line'].create({'order_id': order.id, 'product_id': self.colorant.id,
                 'qty': 24, 'price_unit': 0, 'price_subtotal': 0, 'price_subtotal_incl': 0,
@@ -107,6 +113,88 @@ class TestPosSaleQuotation(TransactionCase):
         self.assertAlmostEqual(quote.amount_total, 403.2)
         self.assertFalse(ticket.picking_ids | quote.picking_ids)
 
+    def test_reinvoice_ticket_keeps_tint_color(self):
+        ticket = self._ticket(tinted=True)
+        rows = {row[2]['product_id']: row[2] for row in ticket._reinvoice_pos_lines(ticket)}
+        fields = ('tint_color_code', 'tint_color_name', 'tint_color_id')
+        self.assertEqual([rows[self.base.id][field] for field in fields],
+                         ['QA-ROJO', 'Rojo caja QA', self.color.id])
+        self.assertFalse(any(rows[self.colorant.id][field] for field in fields))
+        self.assertIn('tint_color_name', self.env['pos.order.line']._load_pos_data_fields(self.config))
+
+    def test_tint_color_reaches_quotation_recipe_and_reinvoice(self):
+        ticket = self._ticket(tinted=True)
+        self.assertEqual(ticket.lines.filtered('tint_color_code').tint_group_name,
+                         '%s + [QA-ROJO] Rojo caja QA' % self.base.display_name)
+        ticket.action_create_sale_quotation()
+        quote = ticket.generated_quotation_id
+        recipe = quote.order_line._tint_recipe()
+        self.assertEqual([recipe[key] for key in ('color_id', 'color_code', 'color_name')],
+                         [self.color.id, 'QA-ROJO', 'Rojo caja QA'])
+        self.assertEqual(quote.order_line.name, '%s\n+ [QA-ROJO] Rojo caja QA' % self.base.display_name)
+        values = ticket._reinvoice_sale_lines(quote)[0][2]
+        self.assertEqual([values[key] for key in ('tint_color_id', 'tint_color_code', 'tint_color_name')],
+                         [self.color.id, 'QA-ROJO', 'Rojo caja QA'])
+
+    def test_tint_invoice_keeps_only_real_notes(self):
+        ticket = self._ticket(tinted=True)
+        base_line = ticket.lines.filtered('tint_color_code')
+        for note in (False, 'Para fachada', '+ brocha de regalo', 'Color: igual al de la muestra'):
+            base_line.customer_note = note
+            values = [command[2] for command in ticket._prepare_invoice_lines('out_invoice')]
+            self.assertEqual(values[0]['name'], '%s + [QA-ROJO] Rojo caja QA' % self.base.display_name)
+            self.assertEqual([item['name'] for item in values if item.get('display_type') == 'line_note'],
+                             [note] if note else [])
+
+    def test_quotation_from_ticket_keeps_tint_note(self):
+        ticket = self._ticket(tinted=True)
+        ticket.lines.filtered('tint_color_code').customer_note = 'Para fachada'
+        ticket.action_create_sale_quotation()
+        line = ticket.generated_quotation_id.order_line
+        self.assertEqual(line.name, '%s\n+ [QA-ROJO] Rojo caja QA\nPara fachada' % self.base.display_name)
+        self.assertEqual(line.tint_note, 'Para fachada')
+        self.assertEqual(ticket._reinvoice_sale_lines(line.order_id)[0][2]['customer_note'], 'Para fachada')
+        self.base.name = 'Base renombrada QA'
+        self.assertFalse(line.tint_note)
+
+    def test_tint_added_to_existing_quotation_keeps_sale_format(self):
+        quote = self.env['sale.order'].create({
+            'partner_id': self.partner.id, 'pricelist_id': self.pricelist.id,
+            'order_line': [Command.create({'product_id': self.product.id, 'product_uom_qty': 1})]})
+        ticket = self._ticket(tinted=True)
+        tint = ticket.lines.filtered('tint_color_code')
+        self.env['pos.order.line'].create({
+            'order_id': ticket.id, 'product_id': self.product.id, 'qty': 1, 'price_unit': 100,
+            'price_subtotal': 100, 'price_subtotal_incl': 100, 'tax_ids': [Command.clear()],
+            'sale_order_origin_id': quote.id, 'sale_order_line_id': quote.order_line.id})
+        description = '%s\n+ [QA-ROJO] Rojo caja QA' % self.base.display_name
+
+        def save(note):
+            tint.customer_note = note
+            ticket.with_context(pos_save_quotation_uuid=ticket.uuid)._sync_pos_sale_changes(True)
+            return quote.order_line.filtered('tint_snapshot').name
+
+        self.assertEqual(save(False), description)
+        self.assertEqual(save(False), description)
+        # El texto de la nota también aparece en el color, pero no como renglón propio.
+        self.assertEqual(save('Rojo caja QA'), description + '\nRojo caja QA')
+        self.assertEqual(save('Rojo caja QA'), description + '\nRojo caja QA')
+        self.assertEqual(save('Para sala'), description + '\nPara sala')
+        self.assertEqual(save(False), description)
+        self.assertEqual(quote.order_line.filtered('tint_snapshot').tint_snapshot['color_id'], self.color.id)
+
+    def test_tint_sales_report_groups_sale_and_pos_color(self):
+        quoted, sold = self._ticket(tinted=True), self._ticket(tinted=True)
+        quoted.action_create_sale_quotation()
+        sold.write({'state': 'paid', 'lines': [
+            Command.update(sold.lines.filtered('tint_color_code').id, {'customer_note': 'Para fachada'})]})
+        self.env.flush_all()
+        rows = self.env['tint.sales.report'].search([
+            '|', ('sale_order_id', '=', quoted.generated_quotation_id.id), ('pos_order_id', '=', sold.id)])
+        self.assertEqual(sorted(rows.mapped('source')), ['pos', 'sale'])
+        self.assertEqual(rows.mapped('color'), ['[QA-ROJO] Rojo caja QA'] * 2)
+        self.assertEqual(rows.filtered(lambda row: row.source == 'pos').color_id, self.color)
+
     def test_pos_ticket_tint_line_price_origin_is_tint(self):
         ticket = self._ticket(tinted=True)
         self.env['pos.order.line'].create({'order_id': ticket.id, 'product_id': self.product.id,
@@ -151,9 +239,7 @@ class TestPosSaleQuotation(TransactionCase):
 
     def test_tint_sales_report_counts_only_sold_bases_and_deduplicates_pos_payment(self):
         report = self.env['tint.sales.report']
-        gallery = self.env['tint.gallery'].create({'name': 'Ventas de color QA', 'code': 'SALE-QA'})
-        color = self.env['tint.color'].create({
-            'name': 'Rojo caja QA', 'gallery_id': gallery.id, 'code': 'QA-ROJO'})
+        color = self.color
         ticket = self._ticket(tinted=True)
         ticket.action_create_sale_quotation()
         quote = ticket.generated_quotation_id

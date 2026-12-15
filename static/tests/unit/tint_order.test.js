@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, test } from "@odoo/hoot";
-import { allowTranslations } from "@web/../tests/web_test_helpers";
+import { allowTranslations, patchWithCleanup } from "@web/../tests/web_test_helpers";
+import { localization } from "@web/core/l10n/localization";
 import { tintEffectiveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
+import { PosOrderline } from "@point_of_sale/app/models/pos_order_line";
 import {
+    addTintedBaseToOrder,
     applyTintPriceOrigin,
+    colorLabel,
     computeTintedPriceDetails,
     refreshTintedBaseOrigin,
     repriceTintedBase,
     syncTintColorantsOrigin,
     TINT_PRICE_LABEL,
+    tintedProductName,
+    tintLabel,
     tintPriceOrigin,
 } from "@entintados_pdv/app/utils/tint_order";
 
@@ -449,5 +455,71 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
             expect(repriceTintedBase(fixedPos, { ...order, getPartner: () => null }, tintedLine()).finalPrice)
                 .toBe(252);
         });
+    });
+});
+
+describe("entintados_pdv: color del entintado en la caja", () => {
+    beforeEach(allowTranslations);
+
+    // Los mismos casos se prueban para Ventas y facturas en `test_tint_label.py`.
+    test("texto del color y del entintado", () => {
+        const name = "[1261G] GALON DE VINILICA MATE";
+        for (const [code, color, expectedColor, expectedLabel] of [
+            ["B0827", "AGUAMARINA", "[B0827] AGUAMARINA", `${name} + [B0827] AGUAMARINA`],
+            ["B0827", false, "[B0827]", `${name} + [B0827]`],
+            [false, "AGUAMARINA", "AGUAMARINA", `${name} + AGUAMARINA`],
+            [false, false, "", name],
+        ]) {
+            expect(colorLabel(code, color)).toBe(expectedColor);
+            expect(tintLabel(name, expectedColor)).toBe(expectedLabel);
+        }
+    });
+
+    test("el nombre de la línea usa el color guardado, no la nota ni el catálogo", () => {
+        const tinted = tintedLine({
+            product_id: { ...base, default_code: "1261G", name: "Vinílica mate" },
+            tint_color_code: "B0827",
+            tint_color_name: "AGUAMARINA",
+            tint_color_id: { id: 60, name: "Aguamarina renombrado" },
+            customer_note: "+ [XYZ] brocha de regalo",
+        });
+        expect(tintedProductName(tinted)).toBe("[1261G] Vinílica mate + [B0827] AGUAMARINA");
+    });
+
+    test("agregar un entintado guarda el color y deja la nota libre", async () => {
+        // El origen del precio se escribe con importes, que necesitan el formato regional.
+        patchWithCleanup(localization, { decimalPoint: ".", thousandsSep: ",", grouping: [3, 0] });
+        let values;
+        const order = { getPartner: () => null, refreshOrderPricing() {} };
+        const store = {
+            getOrder: () => order,
+            models: {
+                ...pos.models,
+                "tint.color": { get: (id) => ({ id }) },
+                "tint.color.formula.line": { getAll: () => [] },
+            },
+            addLineToCurrentOrder: async (vals) => {
+                values = vals;
+                return { ...vals, combo_line_ids: [], setUnitPrice() {}, setCustomerNote: () => expect.step("note") };
+            },
+        };
+        await addTintedBaseToOrder(store, {
+            baseProduct: base,
+            formula: { id: 3, color_id: { id: 60 }, line_ids: [] },
+            color: { id: 60, code: "B0827", name: "AGUAMARINA" },
+        });
+        expect([values.tint_color_id.id, values.tint_color_code, values.tint_color_name]).toEqual([
+            60, "B0827", "AGUAMARINA",
+        ]);
+        expect(values.customer_note || "").toBe("");
+        expect.verifySteps([]);
+    });
+
+    test("dos colores de la misma base no se juntan en una línea", () => {
+        // Recargada la caja, la línea solo conserva lo guardado en el servidor.
+        const aqua = { product_id: base, tint_color_code: "B0827", tint_color_name: "AGUAMARINA" };
+        const red = { product_id: base, tint_color_code: "B0001", tint_color_name: "ROJO" };
+        expect(PosOrderline.prototype.canBeMergedWith.call(aqua, red)).toBe(false);
+        expect(PosOrderline.prototype.canBeMergedWith.call(tintedLine(), tintedLine())).toBe(false);
     });
 });

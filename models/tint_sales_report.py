@@ -175,9 +175,8 @@ class TintSalesReport(models.Model):
                   JOIN sale_order orders ON orders.id = line.order_id
                  WHERE line.display_type IS NULL
             ), tint_bases AS (
-                SELECT *, COALESCE(NULLIF(CONCAT_WS(' ',
-                           NULLIF(recipe->>'color_code', ''), NULLIF(recipe->>'color_name', '')), ''),
-                           recipe->>'name') AS color
+                SELECT *, NULLIF(CONCAT_WS(' ', '[' || NULLIF(recipe->>'color_code', '') || ']',
+                           NULLIF(recipe->>'color_name', '')), '') AS color
                   FROM sale_tints
                  WHERE recipe->>'base_id' = product_id::text
             ), sale_quantities AS (
@@ -194,7 +193,7 @@ class TintSalesReport(models.Model):
             SELECT tint.id * 4 + CASE WHEN bucket.invoiced THEN 2 ELSE 0 END AS id,
                    tint.company_id, tint.date_order,
                    'sale' AS source, tint.name AS reference, tint.product_id AS base_id,
-                   tint.color, template.tint_base_type_id AS base_type_id,
+                   COALESCE(tint.color, 'Sin identificar') AS color, template.tint_base_type_id AS base_type_id,
                    bucket.quantity, bucket.invoiced,
                    CASE WHEN tint.state IN ('draft', 'sent') THEN 'quotation'
                         WHEN bucket.invoiced THEN 'invoiced' ELSE 'pending' END AS status,
@@ -224,11 +223,8 @@ class TintSalesReport(models.Model):
             UNION ALL
             SELECT line.id * 4 + 1, orders.company_id, orders.date_order,
                    'pos', orders.name, line.product_id,
-                   COALESCE(linked.color, NULLIF(CONCAT_WS(' ',
-                       CASE WHEN STRPOS(COALESCE(line.customer_note, ''), line.tint_color_code) = 0
-                            THEN NULLIF(line.tint_color_code, '') END,
-                       NULLIF(regexp_replace(line.customer_note, '^Color:[[:space:]]*', ''), '')
-                   ), ''), 'Sin identificar'),
+                   COALESCE(linked.color, NULLIF(CONCAT_WS(' ', '[' || NULLIF(line.tint_color_code, '') || ']',
+                       NULLIF(line.tint_color_name, '')), ''), 'Sin identificar'),
                    template.tint_base_type_id, line.qty, revenue.invoiced,
                    CASE WHEN revenue.invoiced THEN 'invoiced' ELSE 'pending' END,
                    FALSE, COALESCE(journal.currency_id, company.currency_id),
@@ -236,7 +232,7 @@ class TintSalesReport(models.Model):
                    CASE WHEN revenue.invoiced THEN amounts.invoiced_total END,
                    revenue.amount - amounts.cost,
                    amounts.cost IS NOT NULL AND (NOT revenue.invoiced OR amounts.invoiced_amount IS NOT NULL),
-                   NULL::integer, orders.id, COALESCE(linked_formula.color_id, catalog_color.id),
+                   NULL::integer, orders.id, COALESCE(line.tint_color_id, linked_formula.color_id, catalog_color.id),
                    orders.partner_id, orders.user_id,
                    COALESCE(template.tint_category_id, linked_formula.tint_category_id)
               FROM pos_order_line line
