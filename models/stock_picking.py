@@ -130,6 +130,14 @@ class StockPicking(models.Model):
         string="Nombre del documento",
     )
     
+    transfer_delivery_slip_attachment_ids = fields.Many2many(
+        'ir.attachment', 'stock_picking_delivery_slip_attachment_rel',
+        'picking_id', 'attachment_id', string='Recibo de entrega adjunto', copy=False,
+    )
+    transfer_collection_attachment_ids = fields.Many2many(
+        'ir.attachment', 'stock_picking_collection_attachment_rel',
+        'picking_id', 'attachment_id', string='Operaciones de recolección adjuntas', copy=False,
+    )
     evidence_attachment_ids = fields.Many2many(
         "ir.attachment",
         relation="stock_picking_evidence_attachment_rel",

@@ -1,5 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
+    <template id="ppd_receivable_pdf_layout" inherit_id="account_reports.pdf_export_main" primary="True">
+        <xpath expr="//header" position="attributes">
+            <attribute name="style">font-family: 'Times New Roman', 'DejaVu Serif', serif; font-size: 19px; line-height: 1.15;</attribute>
+        </xpath>
+        <xpath expr="//header//div[hasclass('o_title')]" position="attributes">
+            <attribute name="style">font-family: Verdana, 'DejaVu Sans', sans-serif; font-size: 21px; white-space: nowrap;</attribute>
+        </xpath>
+        <xpath expr="//table[colgroup]" position="attributes">
+            <attribute name="style">font-family: Verdana, 'DejaVu Sans', sans-serif; font-size: 14px; table-layout: auto;</attribute>
+        </xpath>
+        <xpath expr="//div[t/table[colgroup]]" position="attributes">
+            <attribute name="class" add="ppd_table_frame" separator=" "/>
+        </xpath>
+        <xpath expr="//head" position="inside">
+            <style>
+                .o_content .ppd_table_frame {
+                    display: block !important;
+                    margin: 0 24px 0 10px;
+                }
+                .o_content .ppd_table_frame .o_table .largest_column {
+                    width: 24%;
+                }
+                .o_content .ppd_table_frame .o_table > :not(caption) > * > * {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    white-space: nowrap;
+                }
+                .o_content .ppd_table_frame .o_table thead th,
+                .o_content .ppd_table_frame .o_table tbody td:first-child {
+                    white-space: normal;
+                    word-wrap: break-word;
+                }
+            </style>
+        </xpath>
+    </template>
+    <template id="ppd_receivable_pdf_company" inherit_id="account_reports.company_information" primary="True">
+        <xpath expr="//div[div[@t-out=&quot;', '.join(company_names)&quot;]]" position="replace"/>
+        <xpath expr="//img[hasclass('o_company_logo')]" position="attributes">
+            <attribute name="t-if">ppd_company_logo</attribute>
+            <attribute name="t-att-src">image_data_uri(ppd_company_logo)</attribute>
+            <attribute name="style">display: block; width: auto; height: auto; max-width: 240px; max-height: 64px;</attribute>
+        </xpath>
+    </template>
     <template id="ppd_receivable_pdf_filters" inherit_id="account_reports.pdf_export_filters" primary="True">
         <xpath expr="//t[@t-if='partner_value']/div" position="attributes">
             <attribute name="t-if">ppd_customer_credit_limit is None</attribute>

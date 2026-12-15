@@ -746,39 +746,18 @@ class BranchPurchaseRequest(models.Model):
                                                 and (not line.route_purchase_id or line.route_purchase_id.state == 'cancel')
                                                 and line.quantity_pending > 0)
         purchase_date = fields.Datetime.now()
-        vendor_date = fields.Date.context_today(self, timestamp=purchase_date)
-        groups = {}
-        missing = []
-        for line in purchase_lines:
-            warehouse = line.route_warehouse_id
-            product = line.product_id.with_company(warehouse.company_id)
-            seller = product._select_seller(
-                quantity=line.quantity_pending, date=vendor_date, uom_id=line.product_uom_id,
-            )
-            if not seller:
-                candidates = product._get_filtered_sellers(
-                    quantity=None, date=vendor_date, uom_id=line.product_uom_id,
-                )
-                if candidates:
-                    minimums = ', '.join(dict.fromkeys(
-                        f"{formatLang(self.env, tariff.min_qty, dp='Product Unit')} {tariff.product_uom_id.name}"
-                        for tariff in candidates
-                    ))
-                    reason = _('La cantidad no alcanza los mínimos de las tarifas vigentes (%s).', minimums)
-                else:
-                    reason = _('No hay una tarifa vigente para esta variante y compañía en la fecha indicada.')
-                missing.append(_(
-                    '%(product)s · %(quantity)s %(unit)s · %(company)s · %(date)s. %(reason)s',
-                    product=product.display_name,
-                    quantity=formatLang(self.env, line.quantity_pending, dp='Product Unit'),
-                    unit=line.product_uom_id.name, company=warehouse.company_id.display_name,
-                    date=vendor_date, reason=reason,
-                ))
-                continue
-            key = warehouse, seller.partner_id
-            groups[key] = groups.get(key, self.env['branch.purchase.request.line']) | line
+        missing = purchase_lines.filtered(lambda line: not line.purchase_vendor_id)
         if missing:
-            raise UserError(_('Configura una tarifa de proveedor vigente que aplique al faltante.\n\n%s', '\n'.join(missing)))
+            raise UserError(_('Selecciona un proveedor de compra para los siguientes productos:\n%s',
+                              '\n'.join(missing.product_id.mapped('display_name'))))
+
+        groups = {}
+        for line in purchase_lines:
+            if not line.purchase_vendor_id.is_supplier:
+                raise UserError(_('El contacto %s debe estar marcado como Proveedor.',
+                                  line.purchase_vendor_id.display_name))
+            key = line.route_warehouse_id, line.purchase_vendor_id
+            groups[key] = groups.get(key, self.env['branch.purchase.request.line']) | line
 
         for (warehouse, vendor), lines in groups.items():
             company = warehouse.company_id
@@ -845,6 +824,8 @@ class BranchPurchaseRequestLine(models.Model):
     route_method = fields.Selection([('transfer', 'Traslado'), ('purchase', 'Compra')], string='Operación')
     route_warehouse_id = fields.Many2one('stock.warehouse', string='Almacén de origen o recepción')
     route_purchase_id = fields.Many2one('purchase.order', string='Orden de compra', readonly=True, copy=False)
+    route_purchase_state = fields.Selection(related='route_purchase_id.state')
+    purchase_vendor_id = fields.Many2one('res.partner', string='Proveedor de compra', domain=[('is_supplier', '=', True)])
     route_vendor_id = fields.Many2one(related='route_purchase_id.partner_id', string='Proveedor de compra')
     # The route domain only needs IDs. A relational field rechecks warehouse access
     # in the form's active-company context when Odoo caches its computed value.
@@ -1022,6 +1003,33 @@ class StockMoveBranchRequest(models.Model):
 
 class PurchaseOrderBranchReceipt(models.Model):
     _inherit = 'purchase.order'
+
+    delivery_warehouse_id = fields.Many2one(
+        'stock.warehouse', string='Entregar a', compute='_compute_delivery_warehouse_id',
+        store=True, readonly=False,
+        help='Destino indicado al proveedor. La recepción de inventario pertenece a la compañía de la compra.',
+    )
+
+    @api.depends('picking_type_id')
+    def _compute_delivery_warehouse_id(self):
+        for order in self:
+            warehouse = order.picking_type_id.warehouse_id
+            order.delivery_warehouse_id = warehouse if warehouse.purchase_receipt_role in PURCHASE_RECEIPT_ROLES else False
+
+    @api.onchange('delivery_warehouse_id')
+    def _onchange_delivery_warehouse_id(self):
+        for order in self:
+            warehouse = order.delivery_warehouse_id
+            if warehouse and warehouse.company_id == order.company_id and warehouse.in_type_id:
+                order.picking_type_id = warehouse.in_type_id
+
+    @api.constrains('delivery_warehouse_id')
+    def _check_delivery_warehouse_role(self):
+        for order in self.filtered('delivery_warehouse_id'):
+            warehouse = order.delivery_warehouse_id
+            warehouse.check_access('read')
+            if warehouse.purchase_receipt_role not in PURCHASE_RECEIPT_ROLES:
+                raise ValidationError(_('Selecciona un almacén con rol Principal o Veracruz como destino de entrega.'))
     branch_request_id = fields.Many2one(
         'branch.purchase.request', string='Solicitud de resurtido',
         readonly=True, copy=False, ondelete='restrict', index=True,
@@ -1104,8 +1112,11 @@ class PurchaseOrderBranchReceipt(models.Model):
     def _check_branch_purchase_receipt(self):
         for order in self:
             warehouse = order.picking_type_id.warehouse_id
-            if warehouse.company_id != order.company_id or warehouse.purchase_receipt_role not in PURCHASE_RECEIPT_ROLES:
-                raise ValidationError(_('Las compras deben recibirse en Principal o Veracruz. Selecciona su operación de recepción en Entregar a.'))
+            destination = order.delivery_warehouse_id or warehouse
+            if destination.purchase_receipt_role not in PURCHASE_RECEIPT_ROLES:
+                raise ValidationError(_('Selecciona un almacén Principal o Veracruz en Entregar a.'))
+            if warehouse.company_id != order.company_id or order.picking_type_id.code != 'incoming':
+                raise ValidationError(_('Selecciona una recepción de inventario de la compañía de la compra.'))
 
     def button_confirm(self):
         self._check_branch_purchase_receipt()

@@ -137,19 +137,20 @@ class TestPpdReceivableReport(AccountTestInvoicingCommon):
             self.env.flush_all()
             invoice.l10n_mx_edi_payment_policy = 'PPD'
             aml = invoice.line_ids.filtered(lambda l: l.account_id.account_type == 'asset_receivable')
-            expected[aml.id] = (due_date, days)
+            expected[aml.id] = (due_date, days, (fields.Date.to_date(due_date) - invoice.invoice_date).days)
         for basis in ['base_on_maturity_date', 'base_on_invoice_date']:
             options = self.report.get_options({**self._options(unfold=True), 'aging_based_on': basis})
             labels = [c['expression_label'] for c in options['columns']]
             index = labels.index('invoice_date')
-            self.assertEqual(labels[index + 1:index + 3], ['ppd_due_date', 'ppd_days_overdue'])
+            self.assertEqual(labels[index + 1:index + 4], ['ppd_credit_days', 'ppd_due_date', 'ppd_days_overdue'])
             found = {}
             for row in self.report._get_lines(options):
                 model, rid = self.report._get_model_info_from_id(row['id'])
                 values = {c['expression_label']: c['no_format'] for c in row['columns']}
                 if model == 'account.move.line':
-                    found[rid] = (str(values['ppd_due_date']), values['ppd_days_overdue'])
+                    found[rid] = (str(values['ppd_due_date']), values['ppd_days_overdue'], values['ppd_credit_days'])
                 else:
+                    self.assertIsNone(values['ppd_credit_days'])
                     self.assertIsNone(values['ppd_due_date'])
                     self.assertIsNone(values['ppd_days_overdue'])
             self.assertEqual(found, expected)

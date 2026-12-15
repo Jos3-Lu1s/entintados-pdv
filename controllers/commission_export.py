@@ -5,13 +5,50 @@ from io import BytesIO
 import xlsxwriter
 from werkzeug.exceptions import BadRequest, Forbidden
 
-from odoo import http
+from odoo import fields, http
 from odoo.fields import Domain
 from odoo.http import content_disposition, request
+from odoo.tools import date_utils, format_date
 from odoo.tools.safe_eval import safe_eval
 
 
 class CommissionExport(http.Controller):
+    @staticmethod
+    def _filename(env, domain):
+        starts, ends = [], []
+        for condition in domain:
+            if not isinstance(condition, (list, tuple)) or len(condition) != 3:
+                continue
+            field, operator, value = condition
+            if field != 'osel_payment_date' or operator not in ('>=', '<=') or not isinstance(value, str):
+                continue
+            try:
+                date = fields.Date.to_date(value)
+            except ValueError:
+                continue
+            if date:
+                (starts if operator == '>=' else ends).append(date)
+        start = max(starts, default=None)
+        end = min(ends, default=None)
+        if start and end:
+            if start == end:
+                period = start.isoformat()
+            elif start == date_utils.start_of(start, 'year') and end == date_utils.end_of(start, 'year'):
+                period = str(start.year)
+            elif start == date_utils.start_of(start, 'month') and end == date_utils.end_of(start, 'month'):
+                period = format_date(env, start, date_format='MMMM yyyy')
+            elif start == date_utils.start_of(start, 'quarter') and end == date_utils.end_of(start, 'quarter'):
+                period = f'T{(start.month - 1) // 3 + 1} {start.year}'
+            else:
+                period = f'{start.isoformat()} a {end.isoformat()}'
+        elif start:
+            period = f'desde {start.isoformat()}'
+        elif end:
+            period = f'hasta {end.isoformat()}'
+        else:
+            period = 'todas las fechas'
+        return f'Comisiones Osel - {period}.xlsx'
+
     @http.route('/entintados_pdv/commissions/xlsx', type='http', auth='user', methods=['GET'])
     def download_commissions(self, domain='[]'):
         env = request.env
@@ -19,7 +56,8 @@ class CommissionExport(http.Controller):
             raise Forbidden()
         action = env.ref('entintados_pdv.action_invoice_commissions')
         try:
-            filters = Domain(json.loads(domain))
+            raw_domain = json.loads(domain)
+            filters = Domain(raw_domain)
         except (TypeError, ValueError):
             raise BadRequest('Filtro inválido') from None
         invoices = env['account.move'].search(
@@ -78,6 +116,6 @@ class CommissionExport(http.Controller):
                 book.add_worksheet('Comisiones').write('A1', 'Sin facturas para los filtros seleccionados.')
         return request.make_response(output.getvalue(), headers=[
             ('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
-            ('Content-Disposition', content_disposition('Comisiones por vendedor.xlsx')),
+            ('Content-Disposition', content_disposition(self._filename(env, raw_domain))),
             ('Cache-Control', 'no-store'),
         ])

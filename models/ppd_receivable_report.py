@@ -1,4 +1,11 @@
-from odoo import api, fields, models
+from base64 import b64decode, b64encode
+from binascii import Error as Base64Error
+from io import BytesIO
+from unicodedata import combining, normalize
+
+from PIL import Image
+
+from odoo import _, api, fields, models
 from odoo.fields import Domain
 from odoo.tools import format_amount
 
@@ -45,7 +52,8 @@ class PpdReceivableReport(models.Model):
                 'expression_label': 'ppd_credit_limit', 'figure_type': 'monetary',
                 'sequence': 0, 'sortable': False,
             })
-        extra_columns = [('ppd_due_date', 'Fecha de vencimiento', 'date'),
+        extra_columns = [('ppd_credit_days', 'Días de crédito', 'integer'),
+                         ('ppd_due_date', 'Fecha de vencimiento', 'date'),
                          ('ppd_days_overdue', 'Días de vencimiento', 'integer')]
         for label, name, figure_type in extra_columns:
             if not report.column_ids.filtered(lambda c: c.expression_label == label):
@@ -53,9 +61,8 @@ class PpdReceivableReport(models.Model):
                     'report_id': report.id, 'name': name, 'expression_label': label,
                     'figure_type': figure_type, 'sortable': False,
                 })
-        columns = list(report.column_ids.filtered(
-            lambda c: c.expression_label not in ('ppd_due_date', 'ppd_days_overdue')
-        ))
+        extra_labels = {label for label, _name, _figure_type in extra_columns}
+        columns = list(report.column_ids.filtered(lambda c: c.expression_label not in extra_labels))
         invoice_index = next(i for i, c in enumerate(columns) if c.expression_label == 'invoice_date')
         for offset, (label, _name, _figure_type) in enumerate(extra_columns, 1):
             columns.insert(invoice_index + offset,
@@ -83,6 +90,8 @@ class PpdReceivableReport(models.Model):
             options = {**options, 'custom_display_config': {
                 **options['custom_display_config'], 'pdf_export': {
                     **options['custom_display_config'].get('pdf_export', {}),
+                    'pdf_export_main': 'entintados_pdv.ppd_receivable_pdf_layout',
+                    'company_information': 'entintados_pdv.ppd_receivable_pdf_company',
                     'pdf_export_filters': 'entintados_pdv.ppd_receivable_pdf_filters',
                 },
             }}
@@ -96,7 +105,20 @@ class PpdReceivableReport(models.Model):
                     date = fields.Date.to_date(options['date']['date_to'])
                     amount = self.env[HANDLER]._credit_limit(partner, companies, currency, date)
                     limit = format_amount(self.env, amount, currency)
-            additional_context = {**(additional_context or {}), 'ppd_customer_credit_limit': limit}
+            company = self.env.company.with_context(bin_size=False, bin_size_logo=False, bin_size_image_1920=False)
+            logo = company.logo or company._get_logo()
+            try:
+                with Image.open(BytesIO(b64decode(logo, validate=True))) as image:
+                    png = BytesIO()
+                    image.convert('RGBA').save(png, format='PNG')
+                    logo = b64encode(png.getvalue())
+            except (Base64Error, OSError):
+                logo = company._get_logo()
+            additional_context = {
+                **(additional_context or {}),
+                'ppd_customer_credit_limit': limit,
+                'ppd_company_logo': logo,
+            }
         return super()._get_pdf_export_html(options, lines, additional_context, template)
 
     def _get_options_domain(self, options, date_scope):
@@ -116,6 +138,34 @@ class PpdReceivableReportHandler(models.AbstractModel):
     _inherit = 'account.aged.receivable.report.handler'
     _description = 'Cuentas por cobrar PPD de clientes de crédito'
 
+    def _get_custom_groupby_map(self):
+        groupby_map = super()._get_custom_groupby_map()
+        if self.env.context.get('ppd_receivable_pdf'):
+            return groupby_map
+        return {
+            **groupby_map,
+            'partner_id': {
+                'model': 'res.partner',
+                'domain_builder': lambda partner_id: [('partner_id', '=', partner_id)],
+                'label_builder': self._ppd_customer_labels,
+            },
+        }
+
+    def _ppd_customer_labels(self, partner_ids):
+        partners = self.env['res.partner'].browse([partner_id for partner_id in partner_ids if partner_id])
+        partners = partners.sorted(lambda partner: (
+            ''.join(char for char in normalize('NFD', partner.name or '') if not combining(char)).casefold(),
+            partner.id,
+        ))
+        labels = {
+            partner.id: f'{partner.name or partner.display_name} · {partner.company_registry}'
+            if partner.company_registry else partner.display_name
+            for partner in partners
+        }
+        if None in partner_ids:
+            labels[None] = _('Unknown')
+        return labels
+
     def _credit_limit(self, partner, companies, currency, date):
         commercial = partner.commercial_partner_id
         return sum(
@@ -129,10 +179,17 @@ class PpdReceivableReportHandler(models.AbstractModel):
         super()._custom_options_initializer(report, options, previous_options)
         if self.env.context.get('ppd_receivable_pdf'):
             options['columns'] = [column for column in options['columns']
-                                  if column['expression_label'] != 'ppd_credit_limit']
+                                  if column['expression_label'] not in ('ppd_credit_limit', 'ppd_credit_days')]
         options['custom_display_config']['templates']['AccountReportLineCell'] = (
             'entintados_pdv.PpdReceivableLineCell'
         )
+        if self.env.context.get('ppd_receivable_pdf'):
+            return
+        options['custom_display_config']['templates']['AccountReportHeader'] = 'entintados_pdv.PpdReceivableHeader'
+        options['ppd_header_company_id'] = self.env.company.id
+        options['order_column'] = None
+        for column in options['columns']:
+            column['sortable'] = False
 
     def _custom_line_postprocessor(self, report, options, lines):
         lines = super()._custom_line_postprocessor(report, options, lines)
@@ -162,9 +219,11 @@ class PpdReceivableReportHandler(models.AbstractModel):
         installments = self.env['account.move.line'].browse([rid for _, rid in invoice_lines])
         due_dates = {aml.id: aml.date_maturity or aml.move_id.invoice_date_due or aml.date
                      for aml in installments}
+        invoice_dates = {aml.id: aml.move_id.invoice_date or aml.date for aml in installments}
         for line, aml_id in invoice_lines:
             due_date = due_dates[aml_id]
             values = {'ppd_due_date': due_date,
+                      'ppd_credit_days': max((due_date - invoice_dates[aml_id]).days, 0),
                       'ppd_days_overdue': max((date - due_date).days, 0)}
             for index, column in enumerate(options['columns']):
                 if column['expression_label'] in values:

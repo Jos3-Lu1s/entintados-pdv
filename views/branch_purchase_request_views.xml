@@ -168,7 +168,7 @@
                             Activa la sucursal en el selector de compañías o pide a tu administrador que revise la configuración de resurtido.
                         </div>
                     </div>
-                    <group>
+                    <group invisible="1">
                         <group string="¿Quién recibe?">
                             <field name="company_id" readonly="state != 'draft' or is_sale_shortage" string="Sucursal"
                                    placeholder="Elige la sucursal que recibe"
@@ -213,7 +213,13 @@
                                            options="{'no_create': True, 'no_open': True}"/>
                                     <field name="route_name" column_invisible="True"/>
                                     <field name="route_purchase_id" column_invisible="True"/>
-                                    <field name="route_vendor_id" optional="show" column_invisible="not parent.has_purchase_lines"
+                                    <field name="route_purchase_state" column_invisible="True"/>
+                                    <field name="purchase_vendor_id" column_invisible="not parent.has_purchase_lines"
+                                           invisible="route_method != 'purchase'"
+                                           readonly="route_purchase_id and route_purchase_state != 'cancel'"
+                                           options="{'no_create': True}"/>
+                                    <field name="route_vendor_id" optional="hide" column_invisible="not parent.has_purchase_lines"
+                                           string="Proveedor de la orden"
                                            invisible="route_method != 'purchase'"
                                            groups="purchase.group_purchase_user"/>
                                     <field name="quantity_progress" optional="hide"/>
@@ -242,6 +248,8 @@
                                     <field name="expected_date" readonly="state != 'draft'"/>
                                     <field name="delivery_policy" readonly="state != 'draft'"/>
                                     <field name="user_id"/>
+                                    <field name="sale_order_id" string="Documento de origen" readonly="1"
+                                           invisible="not sale_order_id" groups="sales_team.group_sale_salesman"/>
                                 </group>
                                 <group>
                                     <field name="destination_location_id" options="{'no_open': True}"/>
@@ -249,15 +257,11 @@
                                     <field name="route_name" invisible="supply_route_issue and state == 'draft'"/>
                                 </group>
                             </group>
-                        </page>
-                        <page name="request_followup" string="Compra y cierre">
-                            <group>
-                                <group string="Compra por faltante" groups="purchase.group_purchase_user">
+                            <group invisible="state in ('done', 'cancel') and not closure_reason and not remainder_closed">
+                                <group string="Compra por faltante" groups="purchase.group_purchase_user"
+                                       invisible="has_line_routes or state in ('done', 'cancel')">
                                     <div colspan="2" class="text-muted" invisible="has_line_routes or purchase_id or state in ('done', 'cancel')">
                                         Si el almacén que envía no tiene suficiente producto, elige un proveedor para preparar la compra por la cantidad faltante.
-                                    </div>
-                                    <div colspan="2" class="text-muted" invisible="not has_line_routes or not has_pending_line_purchase">
-                                        El proveedor se toma de las tarifas de cada producto. Las solicitudes se agrupan por proveedor y almacén receptor.
                                     </div>
                                     <field name="partner_id" domain="[('is_purchase_contact', '=', True)]"
                                            readonly="purchase_id" invisible="has_line_routes"/>
@@ -317,6 +321,78 @@
         <field name="view_mode">list,form</field>
         <field name="search_view_id" ref="branch_purchase_request_search"/>
     </record>
+    <record id="branch_replenishment_report_list" model="ir.ui.view">
+        <field name="name">branch.purchase.request.report.list</field>
+        <field name="model">branch.purchase.request</field>
+        <field name="priority">90</field>
+        <field name="arch" type="xml">
+            <list create="0" edit="0" delete="0" duplicate="0">
+                <field name="name" string="Folio de resurtido"/>
+                <field name="requisition_ref" optional="show"/>
+                <field name="company_id"/>
+                <field name="expected_date"/>
+                <field name="state" widget="badge"/>
+                <field name="sale_order_id" column_invisible="True"/>
+                <field name="sale_line_id" column_invisible="True"/>
+                <field name="pos_order_id" column_invisible="True"/>
+                <field name="picking_count" column_invisible="True"/>
+                <field name="purchase_count" column_invisible="True" groups="purchase.group_purchase_user"/>
+                <button name="action_view_origin_sale" type="object" icon="fa-shopping-cart" string="Venta de origen"
+                        invisible="not sale_order_id and not sale_line_id" groups="sales_team.group_sale_salesman"/>
+                <button name="action_view_origin_pos" type="object" icon="fa-ticket" string="Ticket de origen"
+                        invisible="not pos_order_id" groups="point_of_sale.group_pos_user"/>
+                <button name="action_view_transfers" type="object" icon="fa-truck" string="Transferencias"
+                        invisible="not picking_count"/>
+                <button name="action_view_linked_purchases" type="object" icon="fa-file-text-o" string="Compras relacionadas"
+                        invisible="not purchase_count" groups="purchase.group_purchase_user"/>
+            </list>
+        </field>
+    </record>
+    <record id="branch_purchase_report_list" model="ir.ui.view">
+        <field name="name">purchase.order.branch.report.list</field>
+        <field name="model">purchase.order</field>
+        <field name="priority">90</field>
+        <field name="arch" type="xml">
+            <list create="0" edit="0" delete="0" duplicate="0">
+                <field name="name" string="Folio de compra"/>
+                <field name="branch_request_id" string="Resurtido"/>
+                <field name="partner_id"/>
+                <field name="date_order"/>
+                <field name="amount_total" widget="monetary"/>
+                <field name="currency_id" column_invisible="True"/>
+                <field name="state" widget="badge"/>
+                <field name="has_branch_origin_sale" column_invisible="True"/>
+                <field name="has_branch_origin_pos" column_invisible="True"/>
+                <button name="action_view_branch_replenishment" type="object" icon="fa-exchange" string="Resurtido relacionado"/>
+                <button name="action_view_branch_origin_sale" type="object" icon="fa-shopping-cart" string="Venta de origen"
+                        invisible="not has_branch_origin_sale" groups="sales_team.group_sale_salesman"/>
+                <button name="action_view_branch_origin_pos" type="object" icon="fa-ticket" string="Ticket de origen"
+                        invisible="not has_branch_origin_pos" groups="point_of_sale.group_pos_user"/>
+            </list>
+        </field>
+    </record>
+    <record id="action_branch_replenishment_report" model="ir.actions.act_window">
+        <field name="name">Reporte de resurtidos</field>
+        <field name="res_model">branch.purchase.request</field>
+        <field name="view_mode">list,form</field>
+        <field name="view_id" ref="branch_replenishment_report_list"/>
+        <field name="search_view_id" ref="branch_purchase_request_search"/>
+    </record>
+    <record id="action_branch_purchase_report" model="ir.actions.act_window">
+        <field name="name">Reporte de compras de resurtido</field>
+        <field name="res_model">purchase.order</field>
+        <field name="view_mode">list,form</field>
+        <field name="view_id" ref="branch_purchase_report_list"/>
+        <field name="domain">[('branch_request_id', '!=', False)]</field>
+    </record>
+    <menuitem id="menu_branch_operation_reports" name="Reportes de resurtido"
+              parent="stock.menu_stock_root" sequence="90"/>
+    <menuitem id="menu_branch_replenishment_report" name="Resurtidos"
+              parent="menu_branch_operation_reports" action="action_branch_replenishment_report"
+              groups="stock.group_stock_user,purchase.group_purchase_user" sequence="10"/>
+    <menuitem id="menu_branch_purchase_report" name="Compras"
+              parent="menu_branch_operation_reports" action="action_branch_purchase_report"
+              groups="purchase.group_purchase_user" sequence="20"/>
     <record id="view_branch_supply_roles_list" model="ir.ui.view">
         <field name="name">res.company.branch.supply.roles.list</field>
         <field name="model">res.company</field>
