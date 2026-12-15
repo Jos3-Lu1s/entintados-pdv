@@ -1,3 +1,5 @@
+import { tintParent } from "@entintados_pdv/app/utils/tint_order";
+
 /**
  * Permiso del cajero activo para teclear precio y descuento en la caja.
  *
@@ -18,4 +20,15 @@ export function cashierEditRights(cashier, config) {
         price: cashier._can_edit_price === true && corePrice && !minimal,
         discount: cashier._can_edit_discount === true && Boolean(config?.manual_discount) && !minimal,
     };
+}
+
+/**
+ * Motivo por el que el precio de la línea no se teclea, con cualquier permiso: `"fixed_price"`
+ * (pactado con el cliente), `"tint"` (base entintada o sus colorantes) o `null`.
+ */
+export function linePriceLock(line) {
+    if (line?.fixed_price_locked) {
+        return "fixed_price";
+    }
+    return tintParent(line) ? "tint" : null;
 }

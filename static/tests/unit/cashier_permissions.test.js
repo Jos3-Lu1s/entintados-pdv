@@ -1,5 +1,5 @@
 import { describe, expect, test } from "@odoo/hoot";
-import { cashierEditRights } from "@entintados_pdv/app/utils/cashier_permissions";
+import { cashierEditRights, linePriceLock } from "@entintados_pdv/app/utils/cashier_permissions";
 
 const openConfig = { restrict_price_control: false, manual_discount: true };
 
@@ -53,5 +53,24 @@ describe("entintados_pdv: cashier_permissions", () => {
             discount: false,
         });
         expect(cashierEditRights(cashier({ _can_edit_price: 1 }), openConfig).price).toBe(false);
+    });
+
+    test("el precio de un entintado y de sus colorantes no se teclea", () => {
+        const base = { is_tinted_base: true };
+        const colorant = { is_tint_colorant: true, combo_parent_id: base };
+        base.combo_line_ids = [colorant];
+        expect(linePriceLock(base)).toBe("tint");
+        expect(linePriceLock(colorant)).toBe("tint");
+    });
+
+    test("el precio fijo pactado no se teclea, tampoco en un entintado", () => {
+        expect(linePriceLock({ fixed_price_locked: true })).toBe("fixed_price");
+        expect(linePriceLock({ is_tinted_base: true, fixed_price_locked: true })).toBe("fixed_price");
+    });
+
+    test("un producto normal y una base sin entintar sí se teclean", () => {
+        expect(linePriceLock({ product_id: {} })).toBe(null);
+        expect(linePriceLock({ product_id: { product_tmpl_id: { tint_role: "base" } } })).toBe(null);
+        expect(linePriceLock(undefined)).toBe(null);
     });
 });
