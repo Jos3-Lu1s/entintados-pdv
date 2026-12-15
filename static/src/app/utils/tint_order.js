@@ -17,7 +17,10 @@ export const TINT_PRICE_LABEL = "Precio del entintado: base más colorantes";
 
 const NO_RANGE = Object.freeze({ priceMin: 0, priceMax: 0, priceOsel: 0, hasRange: false });
 
-/** Obtiene el precio de venta por punto del colorante. */
+/**
+ * Precio de venta por punto del colorante. Su precio está en su unidad de medida (punto u onza)
+ * y el punto es la unidad de referencia: el factor son los puntos que contiene.
+ */
 export function colorantPointPrice(colorant) {
     if (!colorant) {
         return 0;
@@ -32,7 +35,7 @@ export function colorantPointPrice(colorant) {
             colorant.display_name || colorant.name || colorant.id
         );
     }
-    return price;
+    return price / (tmpl?.uom_id?.factor || 1);
 }
 
 /** Obtiene los impuestos configurados en el producto o plantilla. */

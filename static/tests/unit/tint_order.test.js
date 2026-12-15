@@ -12,6 +12,7 @@ import {
     repriceTintedBase,
     syncTintColorantsOrigin,
     TINT_PRICE_LABEL,
+    tintBaseShare,
     tintedProductName,
     tintLabel,
     tintPriceOrigin,
@@ -77,6 +78,20 @@ describe("entintados_pdv: precio del entintado en la caja", () => {
         expect(details.listPrice).toBe(280);
         expect(details.finalPrice).toBe(252);
         expect(details.status).toBe("normal");
+    });
+
+    test("paridad con Ventas: el colorante en onzas se cobra por punto", () => {
+        // Mismos datos que `test_ounce_colorant_same_price_as_pos` en Python: base 200,
+        // 24 puntos de un colorante a 96 la onza (2 por punto).
+        const colorant = { id: 8, lst_price: 96, product_tmpl_id: { uom_id: { factor: 48 } } };
+        const ounceDoses = [{ points: 24, colorant }];
+        const details = computeTintedPriceDetails(pos, base, null, null, ounceDoses, { colorId: 60 });
+        expect(details.colorantsPrice).toBe(48);
+        expect(details.listPrice).toBe(248);
+        expect(details.finalPrice).toBe(248);
+
+        const children = [{ is_tint_colorant: true, product_id: colorant, unit_points: 24 }];
+        expect(tintBaseShare(tintedLine({ combo_line_ids: children }))).toBe(200 / 248);
     });
 
     test("la regla de base y color toma el color de la fórmula", () => {

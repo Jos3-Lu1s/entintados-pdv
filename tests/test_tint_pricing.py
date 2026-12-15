@@ -664,6 +664,24 @@ class TestTintPricelistPrice(TransactionCase):
         self.assertEqual(details['list_price'], 280)
         self.assertEqual((details['price'], details['status']), (252, 'normal'))
 
+    def test_ounce_colorant_same_price_as_pos(self):
+        """Mismos datos que «paridad con Ventas: el colorante en onzas se cobra por punto» en
+        `static/tests/unit/tint_order.test.js`: base 200, 24 puntos de un colorante a 96 la onza
+        (2 por punto), rango 150-260. Ventas y caja cobran 248."""
+        self.colorant.write({'uom_id': self.env.ref('entintados_pdv.uom_tint_ounce').id, 'list_price': 96})
+        self.formula.line_ids.points = 24
+        self.range.write({'price_min': 150, 'price_max': 260})
+
+        details = self._details()
+
+        self.assertEqual(details['colorants_price'], 48)
+        self.assertEqual(details['list_price'], 248)
+        self.assertEqual((details['price'], details['status']), (248, 'normal'))
+
+    def test_uom_factor_loaded_in_pos(self):
+        """La caja convierte el precio del colorante con el factor de su unidad."""
+        self.assertIn('factor', self.env['uom.uom']._load_pos_data_fields(self.env['pos.config']))
+
     def test_same_agreement_as_pos(self):
         """Mismos datos que «paridad con Ventas: acuerdo de entintado» en
         `static/tests/unit/tint_order.test.js`: base 200, colorantes 50 puntos a 2 (lista 300),
