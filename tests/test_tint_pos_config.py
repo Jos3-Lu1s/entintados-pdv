@@ -70,7 +70,7 @@ class TestTintPosConfig(TransactionCase):
 
     def test_res_config_settings_related_field(self):
         """Verifica que res.config.settings interactúe con el pos.config mediante el related field."""
-        settings = self.env['res.config.settings'].create({
+        self.env['res.config.settings'].create({
             'pos_config_id': self.pos_config.id,
             'pos_tint_default_gallery_id': self.gallery_secondary.id,
         })

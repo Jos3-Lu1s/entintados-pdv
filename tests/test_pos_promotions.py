@@ -62,7 +62,7 @@ class TestPosPromotions(TransactionCase):
             'config_id': self.pos_config.id,
             'user_id': self.env.uid,
         })
-        pos_order = self.env['pos.order'].create({
+        self.env['pos.order'].create({
             'session_id': session.id,
             'company_id': self.company.id,
             'partner_id': self.partner.id,

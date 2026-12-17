@@ -16,12 +16,12 @@ class TestCommercialAgreementsAccess(TransactionCase):
         # Facturación: `l10n_mx_edi` exige acceso a las adendas para duplicar un contacto.
         base_groups = 'base.group_user,sales_team.group_sale_salesman,base.group_partner_manager,' \
             'product.group_product_pricelist,sale.group_discount_per_so_line,account.group_account_invoice'
-        cls.salesman = new_test_user(cls.env, login='spec17_salesman', groups=base_groups)
+        cls.salesman = new_test_user(cls.env, login='agreements_salesman', groups=base_groups)
         cls.agreements_manager = new_test_user(
-            cls.env, login='spec17_agreements',
+            cls.env, login='agreements_manager',
             groups=base_groups + ',entintados_pdv.group_sale_commercial_agreements')
         cls.cashier = new_test_user(
-            cls.env, login='spec17_cashier', groups='base.group_user,point_of_sale.group_pos_user')
+            cls.env, login='agreements_cashier', groups='base.group_user,point_of_sale.group_pos_user')
         cls.product = cls.env['product.template'].create({
             'name': 'Brocha Acuerdos', 'list_price': 100.0,
         }).product_variant_ids[0]

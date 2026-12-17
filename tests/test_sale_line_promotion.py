@@ -1417,14 +1417,14 @@ class TestSaleLinePromotion(TransactionCase):
     def test_order_discount_totals_include_fixed_reward_line(self):
         # Descuento total e Importe antes de descuento incluyen recompensas de importe fijo
         order = self._create_order()
-        prod_line = self._create_line(order, qty=1.0)  # 1 x 100.0 = 100.0 con 10% acuerdo = 90.0
+        self._create_line(order, qty=1.0)  # 1 x 100.0 = 100.0 con 10% acuerdo = 90.0
         self.assertEqual(order.amount_untaxed, 90.0)
 
         # Simular línea de recompensa de importe fijo
         program = self._create_program([{'discount': 10.0}])
         reward = program.reward_ids[0]
         reward_prod = self._create_product('Recompensa $10', 0.0)
-        reward_line = self.lines.create({
+        self.lines.create({
             'order_id': order.id,
             'product_id': reward_prod.id,
             'name': 'Recompensa $10',

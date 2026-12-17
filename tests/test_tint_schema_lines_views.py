@@ -36,7 +36,7 @@ class TestTintSchemaLinesViews(TransactionCase):
             'name': 'Línea Satinada',
             'scheme': schema.id,
         })
-        line2 = self.lines.create({
+        self.lines.create({
             'name': 'Línea Mate',
             'scheme': schema.id,
         })

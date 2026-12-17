@@ -5,9 +5,10 @@ from odoo.tests.common import TransactionCase, tagged
 
 @tagged('post_install', '-at_install')
 class TestPosBankPayments(TransactionCase):
-    def setUp(self):
-        super().setUp()
-        self.config = self.env['pos.config'].create({'name': 'Bancos PDV QA'})
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.config = cls.env['pos.config'].create({'name': 'Bancos PDV QA'})
 
     def _prepare(self):
         action = self.config.action_prepare_bank_payments()

@@ -4,11 +4,10 @@ from odoo import Command
 from odoo.exceptions import AccessError, UserError
 from odoo.tests.common import new_test_user, tagged
 
-from .test_advance_accounting import TestAdvanceAccounting
+from .test_advance_accounting import AdvanceAccountingCommon
 
 
-@tagged('post_install', '-at_install')
-class TestSaleCredit(TestAdvanceAccounting):
+class SaleCreditCommon(AdvanceAccountingCommon):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -44,6 +43,9 @@ class TestSaleCredit(TestAdvanceAccounting):
         self.assertEqual(invoice.state, 'draft')
         return invoice
 
+
+@tagged('post_install', '-at_install')
+class TestSaleCredit(SaleCreditCommon):
     def test_sales_invoice_opens_with_credit_approval_reference(self):
         order = self._sale_order(1100)
         order.action_confirm()

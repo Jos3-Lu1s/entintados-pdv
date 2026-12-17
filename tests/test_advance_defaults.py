@@ -8,10 +8,11 @@ from odoo.tools.convert import convert_file
 
 @tagged('post_install', '-at_install')
 class TestAdvanceDefaults(TransactionCase):
-    def setUp(self):
-        super().setUp()
-        self.company = self.env['res.company'].create({'name': 'Automatic advance setup'})
-        self.company = self.company.with_company(self.company)
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        company = cls.env['res.company'].create({'name': 'Automatic advance setup'})
+        cls.company = company.with_company(company)
 
     def _account(self, code, kind, reconcile=True):
         return self.env['account.account'].with_company(self.company).create({

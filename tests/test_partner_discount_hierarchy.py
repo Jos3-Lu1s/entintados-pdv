@@ -159,7 +159,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         self.assertEqual(rule_p1['discount'], 5.0)
 
         # Nivel 4: Regla en Esquema A (10%)
-        rule_scheme = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '2_scheme',
             'rule_type': 'discount',
@@ -172,7 +172,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         self.assertEqual(self.partner._get_partner_pricing_rule(self.prod_3)['discount'], 5.0)
 
         # Nivel 3: Regla en Línea 1 (18%)
-        rule_line1 = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '1_line',
             'rule_type': 'discount',
@@ -196,7 +196,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
 
         # Nivel 1: Precio Fijo en Producto 1 ($350.00)
         rule_prod1_disc.unlink()
-        rule_prod1_fixed = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '0_product',
             'rule_type': 'fixed_price',
@@ -677,7 +677,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
 
     def test_pos_order_line_fields_persistence(self):
         """Validar persistencia de pricing_rule_* en pos.order.line y exposición en _load_pos_data_fields."""
-        fixed_rule = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '0_product',
             'rule_type': 'fixed_price',
@@ -694,7 +694,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
     def test_sent_quotation_change_partner_updates_pricing_rule_origin(self):
         """Reproducir bug: en cotización 'sent', cambiar partner_id debe actualizar precio, descuento y pricing_rule_origin."""
         self.partner.discount_rule_ids.unlink()
-        fixed_rule = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '0_product',
             'rule_type': 'fixed_price',
@@ -736,7 +736,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
     def test_sent_quotation_change_partner_with_onchange_and_save(self):
         """Simular el ciclo completo del cliente web en estado 'sent': onchange + save con líneas."""
         self.partner.discount_rule_ids.unlink()
-        fixed_rule = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '0_product',
             'rule_type': 'fixed_price',
@@ -1223,7 +1223,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         self.assertAlmostEqual(line.price_subtotal, 85.50)
 
     def test_update_prices_keeps_agreement_discount(self):
-        """AUD-0021: "Actualizar precios" reaplica el acuerdo vigente sobre el precio de tarifa."""
+        """"Actualizar precios" reaplica el acuerdo vigente sobre el precio de tarifa."""
         self._enable_line_discounts()
         partner = self._create_pricelist_partner(
             'Cliente Tarifa Lista', self.env['product.pricelist'].create({'name': 'Tarifa Lista'}))
@@ -1465,7 +1465,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
             self.assertEqual(self._line_values(order.order_line), (475.0, 0.0, 'none', 'pricelist'))
 
     def test_manual_price_survives_partner_change_in_same_edit(self):
-        """AUD-0026: cambiar el cliente y teclear un precio en la misma edición del formulario
+        """Cambiar el cliente y teclear un precio en la misma edición del formulario
         conserva el precio tecleado al guardar, en cualquier orden. Sin él, B tendría 100."""
         self._enable_line_discounts()
         partner = self._create_agreement_partner('Cliente Misma Edición A', self._create_percentage_pricelist())
@@ -2222,7 +2222,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         self.assertEqual(line.technical_price_unit, line.price_unit)
 
     def test_write_product_batch_keeps_each_partner_agreement(self):
-        """AUD-0027: cambiar el producto de líneas de varios clientes en un solo `write` aplica a
+        """Cambiar el producto de líneas de varios clientes en un solo `write` aplica a
         cada una su propio acuerdo, en cualquier orden."""
         pricelist = self.env['product.pricelist'].create({'name': 'Tarifa Lote'})
         partner_a = self._create_fixed_price_partner('Cliente Lote A', pricelist, price=60.0)
