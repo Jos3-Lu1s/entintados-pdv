@@ -67,7 +67,7 @@ function basePrice(line) {
 }
 
 /** `price_extra` de los atributos del producto. */
-function attributesExtra(line) {
+export function attributesExtra(line) {
     return (line.attribute_value_ids || []).reduce(
         (total, value) => total + Number(value?.price_extra || 0),
         0

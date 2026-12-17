@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import zipfile
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
@@ -101,7 +102,7 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         invoice = self._sale_invoice(order)
         row = self._rows(invoice)
         self.assertEqual(len(row), 1)
-        self.assertAlmostEqual(row.price_unit, 100.0)
+        self.assertEqual((row.price_original, row.price_sold), (100.0, 90.0))
         self.assertAlmostEqual(row.discount, 10.0)
         self.assertAlmostEqual(row.discount_amount, 20.0)
         self.assertAlmostEqual(row.price_subtotal, 180.0)
@@ -273,14 +274,14 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         self.assertEqual(rows.move_line_id, line)
         self.assertEqual(
             [(row.price_subtotal, row.discount_amount, row.discount) for row in (base_row, row_a, row_b)],
-            [(675.0, 75.0, 10.0), (90.0, 10.0, 10.0), (135.0, 15.0, 10.0)])
+            [(675.0, -75.0, -12.5), (90.0, -10.0, -12.5), (135.0, -15.0, -12.5)])
         self.assertAlmostEqual(sum(rows.mapped('price_subtotal')), -line.balance)
-        self.assertEqual((base_row.quantity, base_row.price_unit), (2.0, 375.0))
-        self.assertEqual((row_a.quantity, row_a.product_uom_id, row_a.price_unit),
-                         (40.0, self.env.ref('entintados_pdv.uom_tint_point'), 2.5))
+        self.assertEqual((base_row.quantity, base_row.price_original, base_row.price_sold), (2.0, 300.0, 337.5))
+        self.assertEqual((row_a.quantity, row_a.product_uom_id, row_a.price_original, row_a.price_sold),
+                         (40.0, self.env.ref('entintados_pdv.uom_tint_point'), 2.0, 2.25))
         self.assertAlmostEqual(row_b.quantity, 1.0)
         self.assertEqual(row_b.product_uom_id, self.env.ref('entintados_pdv.uom_tint_ounce'))
-        self.assertAlmostEqual(row_b.price_unit, 150.0)
+        self.assertEqual((row_b.price_original, row_b.price_sold), (120.0, 135.0))
         self.assertEqual([(row.cost, row.cost_source) for row in (base_row, row_a, row_b)],
                          [(300.0, 'standard'), (20.0, 'standard'), (48.0, 'standard')])
         self.assertAlmostEqual(sum(rows.mapped('cost')), line.historical_cost)
@@ -307,6 +308,8 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         self.assertEqual([row.price_subtotal for row in (base_row, row_a, row_b)], [-675.0, -90.0, -135.0])
         self.assertEqual([row.cost for row in (base_row, row_a, row_b)], [-300.0, -20.0, -48.0])
         self.assertEqual((base_row.quantity, row_a.quantity), (-2.0, -40.0))
+        self.assertEqual([(row.discount, row.discount_amount) for row in (base_row, row_a, row_b)],
+                         [(-12.5, 75.0), (-12.5, 10.0), (-12.5, 15.0)])
         partial = invoice._reverse_moves([{'invoice_date': fields.Date.today()}])
         partial.invoice_line_ids.quantity = 1
         partial.action_post()
@@ -377,13 +380,140 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         row = self._rows(refund)
         self.assertEqual(row.move_type, 'out_refund')
         self.assertAlmostEqual(row.quantity, -2.0)
-        self.assertAlmostEqual(row.price_unit, 100.0)
+        self.assertEqual((row.price_original, row.price_sold), (100.0, 90.0))
         self.assertAlmostEqual(row.discount, 10.0)
         self.assertAlmostEqual(row.discount_amount, -20.0)
         self.assertAlmostEqual(row.price_subtotal, -180.0)
         self.assertAlmostEqual(row.cost, -120.0)
         self.assertAlmostEqual(row.margin, -60.0)
         self.assertEqual((row.pricing_rule_type, row.price_origin), ('manual', 'manual'))
+
+    def _assert_discount(self, row, original, sold, discount, amount):
+        self.assertAlmostEqual(row.price_original, original)
+        self.assertAlmostEqual(row.price_sold, sold)
+        self.assertAlmostEqual(row.discount, discount)
+        self.assertAlmostEqual(row.discount_amount, amount)
+
+    def _sale_row(self, quantity=1, line_values=None, **order_values):
+        order = self.env['sale.order'].create({
+            'partner_id': self.partner.id,
+            'order_line': [Command.create({'product_id': self.product.id, 'product_uom_qty': quantity})],
+            **order_values,
+        })
+        if line_values:
+            order.order_line.write(line_values)
+        return self._rows(self._sale_invoice(order))
+
+    def test_fixed_price_shows_original_sold_and_type(self):
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'fixed_price',
+            'product_id': self.product.id, 'fixed_price': 70.0,
+        })
+        row = self._sale_row(quantity=2)
+        self._assert_discount(row, 100.0, 70.0, 30.0, 60.0)
+        self.assertEqual((row.price_origin, row.pricing_rule_type), ('fixed_price', 'fixed_price'))
+
+    def test_pricelist_and_agreement_add_up(self):
+        pricelist = self.env['product.pricelist'].create({
+            'name': 'Tarifa Reporte Descuentos', 'currency_id': self.currency.id,
+            'item_ids': [Command.create({
+                'applied_on': '0_product_variant', 'product_id': self.product.id,
+                'compute_price': 'fixed', 'fixed_price': 90.0})],
+        })
+        row = self._sale_row(quantity=2, pricelist_id=pricelist.id)
+        self._assert_discount(row, 100.0, 90.0, 10.0, 20.0)
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'discount',
+            'product_id': self.product.id, 'discount': 10.0,
+        })
+        row = self._sale_row(quantity=2, pricelist_id=pricelist.id)
+        self._assert_discount(row, 100.0, 81.0, 19.0, 38.0)
+        self.assertEqual((row.price_origin, row.pricing_rule_type), ('pricelist', 'product'))
+
+    def test_manual_discount_and_overprice(self):
+        row = self._sale_row(line_values={'discount': 5.0})
+        self._assert_discount(row, 100.0, 95.0, 5.0, 5.0)
+        self.assertEqual(row.pricing_rule_type, 'manual')
+        row = self._sale_row(line_values={'price_unit': 120.0})
+        self._assert_discount(row, 100.0, 120.0, -20.0, -20.0)
+        self.assertEqual(row.price_origin, 'manual')
+
+    def test_order_promotion_is_spread_on_its_lines(self):
+        reward = self.env['loyalty.program'].create({
+            'name': 'Promoción de pedido Reporte Descuentos', 'program_type': 'promotion', 'trigger': 'auto',
+            'applies_on': 'current',
+            'rule_ids': [Command.clear(), Command.create({'reward_point_mode': 'order', 'reward_point_amount': 1})],
+            'reward_ids': [Command.clear(), Command.create({
+                'reward_type': 'discount', 'discount': 10, 'discount_mode': 'percent',
+                'discount_applicability': 'order'})],
+        }).reward_ids
+        order = self.env['sale.order'].create({
+            'partner_id': self.partner.id,
+            'order_line': [Command.create({'product_id': self.product.id, 'product_uom_qty': 1}),
+                           Command.create({'product_id': self._product('Otro', 50.0, 10.0).id})],
+        })
+        order.order_line.write({'discount': 10.0, 'promo_reward_id': reward.id})
+        order.order_line.write({'pricing_rule_type': 'promo'})
+        rows = self._rows(self._sale_invoice(order))
+        self.assertEqual(sorted(rows.mapped('price_original')), [50.0, 100.0])
+        self.assertEqual(set(rows.mapped('discount')), {10.0})
+        self.assertEqual(set(rows.mapped('pricing_rule_type')), {'promo'})
+        self.assertFalse(any(rows.mapped('is_promotion_reward')))
+
+    def test_combo_item_compares_with_its_own_price(self):
+        row = self._rows(self._invoice([{
+            'product_id': self.product.id, 'quantity': 1, 'price_unit': 50.0,
+            'original_price_unit': 60.0, 'original_price_captured': True, 'price_origin': 'combo'}]))
+        self._assert_discount(row, 60.0, 50.0, 16.67, 10.0)
+
+    def test_native_reward_and_payment_programs(self):
+        def reward_row(program_type, original=0.0, price=-50.0, discount=0.0):
+            reward = self.env['loyalty.program'].create({
+                'name': 'Programa %s' % program_type, 'program_type': program_type,
+                'reward_ids': [Command.clear(), Command.create({
+                    'reward_type': 'discount', 'discount': 50, 'discount_mode': 'per_order'})],
+            }).reward_ids
+            invoice = self._invoice([
+                {'product_id': self.product.id, 'quantity': 1, 'price_unit': 100.0},
+                {'product_id': self.product.id, 'quantity': 1, 'price_unit': price, 'discount': discount,
+                 'promotion_reward_id': reward.id, 'original_price_unit': original,
+                 'original_price_captured': True}])
+            return self._rows(invoice).filtered('is_promotion_reward')
+
+        self._assert_discount(reward_row('promo_code'), 0.0, -50.0, 0.0, 50.0)
+        for program_type in ('gift_card', 'ewallet'):
+            self._assert_discount(reward_row(program_type), 0.0, -50.0, 0.0, 0.0)
+        # Producto de regalo.
+        self._assert_discount(reward_row('promotion', original=100.0, price=100.0, discount=100.0),
+                              100.0, 0.0, 100.0, 100.0)
+
+    def test_list_price_and_direct_invoice(self):
+        row = self._sale_row(quantity=2)
+        self._assert_discount(row, 100.0, 100.0, 0.0, 0.0)
+        self.assertEqual((row.price_origin, row.pricing_rule_type), ('list', 'none'))
+        direct = self._rows(self._invoice([{'product_id': self.product.id, 'quantity': 2, 'price_unit': 80.0}]))
+        self._assert_discount(direct, 100.0, 80.0, 20.0, 40.0)
+        self.assertEqual((direct.price_origin, direct.pricing_rule_type), (False, False))
+
+    def test_product_without_list_price_has_no_discount(self):
+        free = self._product('Sin lista Reporte Descuentos', 0.0, 10.0)
+        row = self._rows(self._invoice([{'product_id': free.id, 'quantity': 2, 'price_unit': 30.0}]))
+        self._assert_discount(row, 0.0, 30.0, 0.0, 0.0)
+
+    def test_adjustment_note_is_not_a_discount(self):
+        product = self.env['account.move']._reajuste_product()
+        refund = self._invoice([{'product_id': product.id, 'quantity': 1, 'price_unit': 80.0}],
+                               move_type='out_refund')
+        self._assert_discount(self._rows(refund), 0.0, 80.0, 0.0, 0.0)
+
+    def test_register_tint_keeps_its_price_on_the_base(self):
+        base = self._tint_base('Base caja Reporte Descuentos')
+        rows = self._rows(self._invoice([
+            {'product_id': base.id, 'quantity': 2, 'price_unit': 500.0, 'discount': 10.0, 'tint_part': 'base',
+             'original_price_unit': 400.0, 'original_price_captured': True},
+            {'product_id': self.product.id, 'quantity': 40, 'price_unit': 0.0, 'tint_part': 'colorant'}]))
+        self._assert_discount(rows.filtered(lambda row: row.tint_part == 'base'), 400.0, 450.0, -12.5, -100.0)
+        self._assert_discount(rows.filtered(lambda row: row.tint_part == 'colorant'), 0.0, 0.0, 0.0, 0.0)
 
     def test_excluded_documents_and_lines(self):
         line = {'product_id': self.product.id, 'quantity': 1, 'price_unit': 100.0}
@@ -416,8 +546,9 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         self.assertEqual(row.currency_id, self.currency)
         self.assertAlmostEqual(row.price_subtotal, -line.balance)
         self.assertAlmostEqual(row.price_subtotal, 360.0)
-        self.assertAlmostEqual(row.price_unit, 200.0)
-        self.assertAlmostEqual(row.discount_amount, 40.0)
+        # Lista 100 en la moneda de la compañía, vendido a 10 (200) menos 10 %.
+        self.assertEqual((row.price_original, row.price_sold), (100.0, 180.0))
+        self.assertEqual((row.discount, row.discount_amount), (-80.0, -160.0))
 
     def test_repost_recaptures_cost(self):
         invoice = self._invoice([{'product_id': self.product.id, 'quantity': 1, 'price_unit': 100.0}])
@@ -446,6 +577,7 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
                 'price_subtotal': 90.0, 'price_subtotal_incl': 90.0,
                 'price_origin': 'pricelist', 'price_origin_label': 'Tarifa QA',
                 'pricing_rule_type': 'product', 'pricing_rule_origin': 'Acuerdo QA',
+                'original_price_unit': 120.0,
             })],
         })
         values = [command[2] for command in order._prepare_invoice_lines('out_invoice')
@@ -457,6 +589,8 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
             {'price_origin': 'pricelist', 'price_origin_label': 'Tarifa QA', 'pricing_rule_type': 'product',
              'pricing_rule_origin': 'Acuerdo QA', 'promotion_reward_id': False},
         )
+        self.assertEqual(
+            (values[0]['original_price_unit'], values[0]['original_price_captured']), (120.0, True))
 
     def test_pos_invoice_lines_mark_tint_parts(self):
         point = self.env.ref('entintados_pdv.uom_tint_point')
@@ -546,10 +680,33 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
             sheet = book.read('xl/worksheets/sheet1.xml').decode()
         self.assertIn('Colorante', strings)
         self.assertIn(invoice.invoice_line_ids.tint_name, strings)
-        # 22 columnas (A..V) y la fila de totales en la fila 3.
-        self.assertIn('ref="A1:V2"', sheet)
-        self.assertNotIn('<c r="K3"', sheet)
-        self.assertIn('<c r="O3"', sheet)
+        # 23 columnas (A..W) y la fila de totales en la fila 3.
+        self.assertIn('ref="A1:W2"', sheet)
+        totals = sheet[sheet.index('<row r="3"'):]
+        self.assertEqual(re.findall(r'<c r="([A-Z]+)3"', totals), ['A', 'O', 'P', 'Q', 'S'])
+
+    def test_export_columns_match_their_values(self):
+        invoice = self._invoice([
+            {'product_id': self.product.id, 'quantity': 2, 'price_unit': 80.0, 'discount': 10.0},
+            {'product_id': self.product.id, 'quantity': 1, 'price_unit': 100.0}])
+        rows = self._rows(invoice).sorted('discount', reverse=True)
+        content = InvoiceDiscountExport()._workbook(rows)
+        with zipfile.ZipFile(io.BytesIO(content)) as book:
+            sheet = book.read('xl/worksheets/sheet1.xml').decode()
+            strings = re.findall(r'<si><t[^>]*>(.*?)</t></si>', book.read('xl/sharedStrings.xml').decode())
+        cells = {name: float(value) for name, value in re.findall(r'<c r="([A-Z]+\d+)"[^>]*><v>(.*?)</v>', sheet)}
+        expected = {
+            'K': ('Cantidad', 2.0, None), 'L': ('Precio original', 100.0, None),
+            'M': ('Precio vendido', 72.0, None), 'N': ('Descuento (%)', 28.0, None),
+            'O': ('Importe del descuento', 56.0, 56.0), 'P': ('Subtotal', 144.0, 244.0),
+            'Q': ('Costo', 120.0, 180.0), 'S': ('Margen', 24.0, 64.0),
+            'T': ('Margen (%)', 24.0 / 144.0, None),
+        }
+        for column, (label, value, total) in expected.items():
+            with self.subTest(column=label):
+                self.assertEqual(strings[int(cells[column + '1'])], label)
+                self.assertAlmostEqual(cells[column + '2'], value)
+                self.assertEqual(cells.get(column + '4'), total)
 
     def test_export_selection_and_workbook(self):
         invoice = self._invoice([{'product_id': self.product.id, 'quantity': 2, 'price_unit': 100.0,

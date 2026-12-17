@@ -242,6 +242,12 @@ patch(PosOrderline.prototype, {
         values.pricing_rule_id = this.pricing_rule_id?.id ?? (this.pricing_rule_id || false);
         values.price_origin = this.price_origin || "list";
         values.price_origin_label = this.price_origin_label || "";
+        if (typeof this.original_price_unit === "number") {
+            values.original_price_unit = this.original_price_unit;
+        } else {
+            // Sin capturar (línea que la caja no valuó): lo calcula el servidor.
+            delete values.original_price_unit;
+        }
         return values;
     },
 });

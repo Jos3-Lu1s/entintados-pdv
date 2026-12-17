@@ -154,7 +154,7 @@ class PosOrderQuotation(models.Model):
                       'price_subtotal_incl', 'full_product_name', 'customer_note', 'tint_color_code',
                       'sale_order_line_id', 'sale_order_origin_id', 'refunded_orderline_id', 'advance_source_ref',
                       'price_origin', 'price_origin_label', 'pricing_rule_type', 'pricing_rule_origin', 'pricing_rule_id',
-                      'promo_reward_id']
+                      'promo_reward_id', 'original_price_unit', 'price_extra', 'is_reward_line']
         lines = self.env['pos.order.line']
         parents = {}
         identifiers = {}
@@ -316,6 +316,7 @@ class PosOrderQuotation(models.Model):
                 values = {'order_id': quotation.id, 'sequence': sequence * 10,
                           'product_id': line.product_id.id, 'product_uom_id': line.product_id.uom_id.id,
                           'product_uom_qty': line.qty, 'price_unit': line.price_unit,
+                          'original_price_unit': line.original_price_unit or line._get_original_price(),
                           'technical_price_unit': line.price_unit, 'discount': line.discount,
                           'technical_discount': line.discount,
                           'price_origin': origin, 'price_origin_label': origin_label,
@@ -491,7 +492,7 @@ class SaleOrderLinePosQuotation(models.Model):
     def _load_pos_data_fields(self, config):
         return list(dict.fromkeys(super()._load_pos_data_fields(config) + [
             'tint_snapshot', 'tint_container_qty', 'tint_display_name', 'tint_note', 'promo_reward_id',
-            'linked_line_id', 'combo_item_id', 'product_no_variant_attribute_value_ids',
+            'linked_line_id', 'combo_item_id', 'product_no_variant_attribute_value_ids', 'original_price_unit',
         ]))
 
 

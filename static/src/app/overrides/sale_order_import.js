@@ -200,6 +200,7 @@ patch(PosStore.prototype, {
         this._applyCustomerPricelist(order);
         order.refreshOrderPricing();
         for (const line of keptQuotedPrice) {
+            line.original_price_unit = line.sale_order_line_id.original_price_unit;
             line.price_origin = "manual";
             line.price_origin_label = _t("Precio de la cotización: falta un colorante en la caja");
             syncTintColorantsOrigin(line);

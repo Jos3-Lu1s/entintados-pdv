@@ -584,6 +584,7 @@ class PosOrder(models.Model):
                 raise UserError(_('El ticket tiene devoluciones, recompensas o anticipos que requieren revisión.'))
             rows.append((line.id, line.combo_parent_id.id, {
                 'product_id': line.product_id.id, 'qty': line.qty, 'price_unit': line.price_unit,
+                'original_price_unit': line.original_price_unit,
                 'discount': line.discount, 'tax_ids': [Command.set(line.tax_ids.ids)],
                 'customer_note': line.customer_note, 'full_product_name': line.full_product_name,
                 'tint_color_code': line.tint_color_code, 'tint_color_name': line.tint_color_name,
@@ -604,6 +605,7 @@ class PosOrder(models.Model):
             recipe = line._tint_recipe()
             rows.append((line.id, line.linked_line_id.id if line.combo_item_id else False, {
                 'product_id': line.product_id.id, 'qty': line.product_uom_qty, 'price_unit': line.price_unit,
+                'original_price_unit': line.original_price_unit,
                 'discount': line.discount, 'tax_ids': [Command.set(line.tax_ids.ids)],
                 'customer_note': line.tint_note if recipe.get('base_only') else line.name,
                 'tint_color_code': recipe.get('color_code') if recipe.get('base_only') else False,

@@ -59,6 +59,16 @@ class PosOrder(models.Model):
         order_id = super(PosOrder, processor)._process_order(
             order, existing_order.with_env(processor.env) if existing_order else existing_order,
         )
+        # Los colorantes se enlazan a su base al final del super(): el respaldo de su precio
+        # original solo se puede calcular completo aquí.
+        missing = {
+            command[2].get('uuid') for command in order.get('lines', [])
+            if len(command) > 2 and command[0] == 0 and isinstance(command[2], dict)
+            and self.env['pos.order.line']._lacks_original_price(command[2])
+        }
+        for line in self.browse(order_id).lines:
+            if line.uuid in missing and line.combo_line_ids:
+                line.original_price_unit = line._get_original_price()
         self.browse(order_id)._check_pos_refunds_disabled()
         self.browse(order_id)._check_colorant_lines()
         self.browse(order_id)._check_pricing_coherence()

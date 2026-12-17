@@ -573,6 +573,30 @@ class SaleOrderLine(models.Model):
             line.combo_package_price = 0
 
     @api.depends('tint_snapshot')
+    def _compute_original_price_unit(self):
+        return super()._compute_original_price_unit()
+
+    def _keeps_original_price(self):
+        recipe = self._tint_recipe()
+        if not recipe:
+            return super()._keeps_original_price()
+        # Una receta creada desde el Punto de Venta no trae precios de lista: el original llega
+        # con la línea.
+        return 'base_list_price' not in recipe
+
+    def _get_original_price(self):
+        """Entintado: precio de lista de la base más el de sus colorantes, por envase. Salen de la
+        receta, así que no cambian con el catálogo; un precio fijo de la base no los sustituye."""
+        recipe = self._tint_recipe()
+        if not recipe:
+            return super()._get_original_price()
+        if not self.product_id or not self.currency_id:
+            return 0.0
+        list_price = (recipe.get('base_list_price') or 0.0) + (recipe.get('colorants_list_price') or 0.0)
+        return self.order_id._tint_sale_price(
+            self.product_id.with_company(self.company_id), list_price)
+
+    @api.depends('tint_snapshot')
     def _compute_discount(self):
         tinted = self._tint_lines()
         super(SaleOrderLine, self - tinted)._compute_discount()

@@ -150,7 +150,9 @@ class SaleOrder(models.Model):
         force = self.env.context.get('force_price_recomputation')
         previous_prices = {}
         previous_packages = {}
+        previous_currencies = {}
         if 'pricelist_id' in vals or 'partner_id' in vals:
+            previous_currencies = {line: line.currency_id for line in self.order_line}
             frozen = self.order_line.filtered(
                 lambda line: not force and line.pricing_rule_type == 'fixed_price' and not line.qty_invoiced
             )
@@ -220,6 +222,9 @@ class SaleOrder(models.Model):
                 continue
             package.combo_package_price = package._convert_price_currency(old_price, old_currency)
             package._get_linked_lines().filtered('combo_item_id')._reset_price_unit()
+        self.order_line.filtered(
+            lambda line: line in previous_currencies and previous_currencies[line] != line.currency_id
+        )._capture_original_price()
         if vals.keys() & {'order_line', 'partner_id', 'pricelist_id'}:
             if not self.env.context.get('in_loyalty_update') and not self.env.context.get('gift_reevaluation'):
                 self._reevaluate_line_promotions()

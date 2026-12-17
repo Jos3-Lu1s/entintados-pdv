@@ -78,3 +78,4 @@ from . import test_osel_operation_controls
 from . import test_partner_tint_agreements
 from . import test_field_labels
 from . import test_invoice_discount_report
+from . import test_original_price

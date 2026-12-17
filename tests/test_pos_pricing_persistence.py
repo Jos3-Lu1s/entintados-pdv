@@ -404,3 +404,26 @@ class TestPosPricingPersistence(TransactionCase):
         self.assertEqual(quotation.order_line.promo_reward_id, self.order_reward)
         self.assertEqual(quotation.order_line.pricing_rule_type, 'promo')
         self.assertEqual(quotation.order_line.price_origin, ticket.lines.price_origin)
+
+    def test_original_price_from_register_is_kept(self):
+        order = self._sync([self._line(self.product, original_price_unit=90.0)])
+        self.assertEqual(order.lines.original_price_unit, 90.0)
+
+    def test_missing_original_price_is_computed(self):
+        self.base.list_price = 300.0
+        self.colorant.list_price = 5.0
+        order = self._sync([self._line(self.product, price_unit=70.0, price_extra=15.0)])
+        self.assertEqual(order.lines.original_price_unit, 115.0)
+
+        lines, mapping = self._tinted(base_values={'qty': 2})
+        order = self._sync(lines, mapping)
+        base = order.lines.filtered(lambda line: line.product_id == self.base)
+        # 24 puntos para 2 envases: 12 × 5 por envase.
+        self.assertEqual(base.original_price_unit, 360.0)
+        self.assertEqual((order.lines - base).original_price_unit, 0.0)
+
+        lines, mapping = self._combo()
+        order = self._sync(lines, mapping)
+        package = order.lines.filtered(lambda line: line.product_id == self.combo_product)
+        self.assertEqual(package.original_price_unit, 0.0)
+        self.assertEqual(set((order.lines - package).mapped('original_price_unit')), {100.0})

@@ -2,6 +2,7 @@ import math
 
 from odoo import _, api, Command, models
 from odoo.exceptions import UserError
+from odoo.tools import float_round
 
 from .sale_order_line import POS_CHARGED_PRICES
 from .sale_tint import _TINT_OPERATION
@@ -130,8 +131,11 @@ class PosOrderSaleSync(models.Model):
                            else sale_line[key]) != value}
             if set(sale_line.tax_ids.ids) != set(taxes.ids):
                 changes['tax_ids'] = [Command.set(taxes.ids)]
+            original_price = pos_lines[0]._original_price_for_sale(sale_line.product_uom_id)
+            if changes or sale_line.original_price_unit != original_price:
+                # Siempre explícito: cambiar la cantidad lo volvería a capturar con la lista de hoy.
+                sale_line.write(dict(changes, original_price_unit=original_price))
             if changes:
-                sale_line.write(changes)
                 updated.append(sale_line)
         for line in lines.filtered(lambda line: not line.sale_order_line_id and line.product_id.type != 'combo'
                                    and (not line.sale_order_origin_id or line.sale_order_origin_id == sale_order)
@@ -139,6 +143,7 @@ class PosOrderSaleSync(models.Model):
             vals = dict(line._charged_sale_line_values(SaleLine.new({'product_uom_id': line.product_id.uom_id.id})))
             vals.update(order_id=sale_order.id, product_id=line.product_id.id,
                         product_uom_id=line.product_id.uom_id.id, product_uom_qty=line.qty,
+                        original_price_unit=line.original_price_unit,
                         tax_ids=[Command.set(line.tax_ids_after_fiscal_position.ids)])
             description = line.full_product_name or line.product_id.display_name
             if snapshot := self._quotation_tint_snapshot(line):
@@ -197,6 +202,13 @@ class SaleOrderPosPendingBalance(models.Model):
 
 class PosOrderLineSaleSync(models.Model):
     _inherit = 'pos.order.line'
+
+    def _original_price_for_sale(self, uom):
+        """Precio original del ticket, en la unidad de la línea de venta."""
+        self.ensure_one()
+        digits = self.env['decimal.precision'].precision_get('Product Price')
+        return float_round(
+            self.product_id.uom_id._compute_price(self.original_price_unit, uom), precision_digits=digits)
 
     def _charged_sale_line_values(self, sale_line):
         """Valores cobrados para `sale_line`, como tupla ordenada para poder compararlos.

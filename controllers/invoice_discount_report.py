@@ -11,16 +11,17 @@ REPORT_GROUPS = ('sales_team.group_sale_manager', 'account.group_account_manager
 
 COLUMNS = [
     ('Fecha', 12), ('Factura', 20), ('Tipo', 16), ('Cliente', 38), ('Diario', 20), ('Vendedor', 24),
-    ('Producto', 42), ('Entintado', 36), ('Parte', 12), ('Unidad de medida', 16), ('Cantidad', 12), ('Precio unitario', 16),
+    ('Producto', 42), ('Entintado', 36), ('Parte', 12), ('Unidad de medida', 16), ('Cantidad', 12),
+    ('Precio original', 16), ('Precio vendido', 16),
     ('Descuento (%)', 14), ('Importe del descuento', 20), ('Subtotal', 16), ('Costo', 16),
     ('Fuente del costo', 22), ('Margen', 16), ('Margen (%)', 12), ('Origen del precio', 26),
     ('Tipo de acuerdo', 24), ('Detalle', 36),
 ]
-MONEY_COLUMNS = (11, 13, 14, 15, 17)
-PERCENT_COLUMN = 18
+MONEY_COLUMNS = (11, 12, 14, 15, 16, 18)
+PERCENT_COLUMN = 19
 # Columnas con total al final de la hoja: importe del descuento, subtotal, costo y margen. La cantidad
 # no se totaliza: mezcla unidades de medida distintas (envases, piezas, puntos de colorante).
-TOTAL_COLUMNS = (13, 14, 15, 17)
+TOTAL_COLUMNS = (14, 15, 16, 18)
 
 
 class InvoiceDiscountExport(http.Controller):
@@ -99,7 +100,8 @@ class InvoiceDiscountExport(http.Controller):
                 labels['tint_part'].get(row.tint_part, ''),
                 row.product_uom_id.name or '',
                 row.quantity,
-                row.price_unit,
+                row.price_original,
+                row.price_sold,
                 row.discount,
                 row.discount_amount,
                 row.price_subtotal,

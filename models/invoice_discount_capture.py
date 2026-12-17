@@ -14,6 +14,12 @@ class AccountMoveLine(models.Model):
     pricing_rule_origin = fields.Char(string='Origen del acuerdo', readonly=True)
     promotion_reward_id = fields.Many2one(
         'loyalty.reward', string='Promoción', readonly=True, ondelete='set null')
+    # Precio de lista por unidad de la línea, en su UdM y la moneda de la factura. Llega de la venta o
+    # del ticket; una línea capturada en la factura lo toma al publicar. Se copian al revertir: la
+    # nota de crédito conserva el de la factura.
+    original_price_unit = fields.Float(string='Precio original', digits='Product Price', readonly=True)
+    # Distingue un original de 0 (colorante, paquete de combo) de una línea que aún no lo captura.
+    original_price_captured = fields.Boolean(string='Precio original capturado', readonly=True)
     # Costo al publicar, en moneda de la compañía: el margen no cambia si después cambia el costo.
     historical_cost = fields.Monetary(
         string='Costo histórico', currency_field='company_currency_id', readonly=True, copy=False)
@@ -43,7 +49,44 @@ class AccountMoveLine(models.Model):
             raise UserError(_(
                 'No se puede cambiar el producto de un entintado. Elimina la línea y agrégalo de nuevo '
                 'desde la venta o el Punto de Venta.'))
-        return super().write(vals)
+        previous = {}
+        if vals.keys() & {'product_id', 'product_uom_id'} and 'original_price_captured' not in vals:
+            previous = {line: (line.product_id, line.product_uom_id)
+                        for line in self if line.original_price_captured}
+        res = super().write(vals)
+        changed = self.filtered(
+            lambda line: line in previous and previous[line] != (line.product_id, line.product_uom_id))
+        if changed:
+            changed.write({'original_price_captured': False})
+        return res
+
+    def _capture_original_price(self):
+        for line in self:
+            if line._has_no_list_price():
+                price = 0.0
+            elif line.original_price_captured:
+                continue
+            else:
+                move = line.move_id
+                price = line.product_id.with_company(line.company_id)._get_tax_included_unit_price(
+                    line.company_id, move.currency_id, move.invoice_date or move.date, 'sale',
+                    product_uom=line.product_uom_id, fiscal_position=move.fiscal_position_id)
+            line.write({'original_price_unit': price, 'original_price_captured': True})
+
+    def _has_no_list_price(self):
+        """Líneas sin precio de lista propio: sin producto, anticipos, el colorante del PDV (va en su
+        base), el paquete de un combo de Ventas (va en sus productos) y «Reajuste», que devuelve un
+        importe y copia los valores de la línea original."""
+        self.ensure_one()
+        return bool(
+            not self.product_id
+            or self.product_id == self.move_id._reajuste_product()
+            or self.is_downpayment
+            or self.product_id.is_accounting_advance
+            or self.advance_source_id
+            or self.tint_part == 'colorant'
+            or (self.product_id.type == 'combo' and self.sale_line_ids)
+        )
 
     def _capture_historical_cost(self):
         for line in self:
@@ -119,18 +162,31 @@ class AccountMoveLine(models.Model):
 class AccountMove(models.Model):
     _inherit = 'account.move'
 
+    def write(self, vals):
+        previous = {move: move.currency_id for move in self} if 'currency_id' in vals else {}
+        res = super().write(vals)
+        changed = self.filtered(lambda move: move in previous and previous[move] != move.currency_id)
+        lines = changed.invoice_line_ids.filtered('original_price_captured')
+        if lines:
+            lines.write({'original_price_captured': False})
+        return res
+
     def _post(self, soft=True):
         posted = super()._post(soft=soft)
         invoices = posted.filtered(lambda move: move.move_type in ('out_invoice', 'out_refund'))
-        invoices.sudo().invoice_line_ids.filtered(
-            lambda line: line.display_type == 'product')._capture_historical_cost()
+        lines = invoices.sudo().invoice_line_ids.filtered(lambda line: line.display_type == 'product')
+        lines._capture_historical_cost()
+        lines._capture_original_price()
         return posted
 
 
 def _price_origin_values(line):
-    """Origen del precio y del acuerdo de una línea de venta o de caja para su línea de factura."""
+    """Precio original, origen del precio y del acuerdo de una línea de venta o de caja para su línea
+    de factura."""
+    original = {'original_price_unit': line.original_price_unit, 'original_price_captured': True}
     if line.reward_id:
         return {
+            **original,
             'price_origin': line.price_origin or False,
             'price_origin_label': line.price_origin_label or False,
             'pricing_rule_type': 'promo',
@@ -138,6 +194,7 @@ def _price_origin_values(line):
             'promotion_reward_id': line.reward_id.id,
         }
     return {
+        **original,
         'price_origin': line.price_origin or False,
         'price_origin_label': line.price_origin_label or False,
         'pricing_rule_type': line.pricing_rule_type or False,

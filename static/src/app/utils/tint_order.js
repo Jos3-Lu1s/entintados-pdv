@@ -241,11 +241,16 @@ export function syncTintColorantsOrigin(base) {
     }
 }
 
-/** Escribe en la base entintada y en sus colorantes el origen de un precio recién calculado. */
+/**
+ * Escribe en la base entintada y en sus colorantes el origen de un precio recién calculado, y en
+ * la base el precio de lista por envase con el que se calculó: el de la base y sus colorantes,
+ * que un precio fijo de la base no cambia.
+ */
 export function applyTintPriceOrigin(line, details, { formatMoney, pricelist = false }) {
     const { key, label } = tintPriceOrigin(details, { formatMoney, pricelist });
     line.price_origin = key;
     line.price_origin_label = label;
+    line.original_price_unit = details.listBasePrice + details.colorantsPrice;
     syncTintColorantsOrigin(line);
 }
 

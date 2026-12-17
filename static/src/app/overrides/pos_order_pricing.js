@@ -19,6 +19,7 @@ import {
     TINT_PRICE_LABEL,
 } from "@entintados_pdv/app/utils/tint_order";
 import {
+    attributesExtra,
     comboItemAgreementValues,
     comboPriceOrigin,
     distributeComboPrice,
@@ -36,6 +37,11 @@ function isAdvanceLine(order, line) {
             line.advance_source_ref ||
             (line.sale_order_origin_id && nativeAdvanceProduct && line.product_id?.id === nativeAdvanceProduct.id)
     );
+}
+
+/** Precio de lista del producto con lo cargado en la caja, el mismo del que parte su precio. */
+function captureOriginalPrice(line, priceExtra = line.getPriceExtra?.()) {
+    line.original_price_unit = (Number(line.product_id?.lst_price) || 0) + (Number(priceExtra) || 0);
 }
 
 function hasManualPricing(line) {
@@ -129,13 +135,16 @@ patch(PosOrder.prototype, {
         }
         if (isAdvanceLine(this, line)) {
             clearAgreement(line);
+            line.original_price_unit = 0;
             line.price_origin = "manual";
             line.price_origin_label = MANUAL_PRICE_LABEL;
             return;
         }
         if (isTintColorant(line)) {
-            // Muestra el origen de su base; la base lo vuelve a copiar al refrescarse.
+            // Muestra el origen de su base; la base lo vuelve a copiar al refrescarse. Su precio
+            // de lista ya está en el de la base.
             clearAgreement(line);
+            line.original_price_unit = 0;
             const base = line.combo_parent_id;
             line.price_origin = base?.price_origin || "tint";
             line.price_origin_label = base?.price_origin_label || TINT_PRICE_LABEL;
@@ -164,6 +173,7 @@ patch(PosOrder.prototype, {
 
         if (agreement.type === "fixed_price" && (partnerChanged || !hasManualPricing(line))) {
             this._writeLinePrice(line, agreement.price);
+            captureOriginalPrice(line);
             line.price_type = "manual";
             line.price_origin = "fixed_price";
             line.price_origin_label = agreement.originLabel;
@@ -177,6 +187,10 @@ patch(PosOrder.prototype, {
         }
         if (line.price_type === "original") {
             this._refreshListPrice(line);
+        }
+        // Un precio conservado (tecleado o de un ticket de reemplazo) conserva su original.
+        if (line.price_type === "original" || typeof line.original_price_unit !== "number") {
+            captureOriginalPrice(line);
         }
 
         if (line.promo_reward_id || line.pricing_rule_type === "manual") {
@@ -196,6 +210,7 @@ patch(PosOrder.prototype, {
         const origin = { packageLine, pricelist, formatMoney: orderMoneyFormatter(this) };
         let total;
         packageLine.price_unit = 0;
+        packageLine.original_price_unit = 0;
         if (agreement.type === "fixed_price" && (partnerChanged || !hasManualPricing(packageLine))) {
             writeFixedPriceAgreement(packageLine, agreement);
             total = agreement.price;
@@ -223,6 +238,7 @@ patch(PosOrder.prototype, {
         });
         for (const [itemLine, price] of prices) {
             this._writeLinePrice(itemLine, price);
+            captureOriginalPrice(itemLine, attributesExtra(itemLine));
             const itemOrigin = comboPriceOrigin({ ...origin, itemLine });
             itemLine.price_origin = itemOrigin.key;
             itemLine.price_origin_label = itemOrigin.label;

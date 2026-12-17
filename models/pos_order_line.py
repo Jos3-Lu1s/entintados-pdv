@@ -80,6 +80,13 @@ class PosOrderLine(models.Model):
         readonly=True,
         copy=False,
     )
+    original_price_unit = fields.Float(
+        string='Precio original',
+        digits='Product Price',
+        readonly=True,
+        copy=False,
+        help="Precio de lista por unidad con el que la caja calculó el precio de la partida.",
+    )
     promo_reward_id = fields.Many2one(
         'loyalty.reward',
         string='Promoción aplicada',
@@ -87,6 +94,51 @@ class PosOrderLine(models.Model):
         ondelete='set null',
         copy=False,
     )
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        lines = super().create(vals_list)
+        for line, vals in zip(lines, vals_list):
+            if self._lacks_original_price(vals):
+                line.original_price_unit = line._get_original_price()
+        return lines
+
+    @api.model
+    def _lacks_original_price(self, vals):
+        """Línea que la caja no valuó. Un 0 sí es un valor: paquete de combo, colorante o anticipo."""
+        value = vals.get('original_price_unit')
+        return value is None or value is False
+
+    def _get_original_price(self):
+        """Precio de lista de la línea en la moneda de la caja, con las reglas de la
+        caja. Respaldo para líneas que llegan sin él; una devolución lleva el de la línea devuelta."""
+        self.ensure_one()
+        if self.refunded_orderline_id:
+            return self.refunded_orderline_id.original_price_unit
+        order = self.order_id
+        company = order.company_id or self.env.company
+        product = self.product_id.with_company(company)
+        if (
+            not product
+            or product.type == 'combo'
+            or product.tint_role == 'colorant'
+            or self.is_reward_line
+            or self._is_accounting_advance_line()
+        ):
+            return 0.0
+        price = product.lst_price + self.price_extra
+        colorants = self.combo_line_ids.filtered(lambda line: line.product_id.tint_role == 'colorant')
+        if product.tint_role == 'base' and colorants and self.qty:
+            # La caja guarda la cantidad del colorante en puntos, aunque se inventaríe en otra unidad.
+            point = self.env.ref('entintados_pdv.uom_tint_point')
+            price += sum(
+                line.product_id.uom_id._compute_price(line.product_id.with_company(company).lst_price, point)
+                * line.qty / self.qty
+                for line in colorants
+            )
+        currency = order.currency_id or company.currency_id
+        return product.currency_id._convert(
+            price, currency, company, order.date_order or fields.Date.today(), round=False)
 
     def _admits_pos_line_promotion(self):
         """Línea que puede llevar una promoción por línea, como `_admits_line_promotion` de Ventas.
@@ -114,6 +166,7 @@ class PosOrderLine(models.Model):
             'tint_color_id',
             'price_origin',
             'price_origin_label',
+            'original_price_unit',
             'promo_reward_id',
         ]
         return params

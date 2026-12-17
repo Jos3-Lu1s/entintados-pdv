@@ -27,7 +27,8 @@
                 <field name="product_categ_id" optional="hide"/>
                 <field name="product_uom_id" optional="show"/>
                 <field name="quantity"/>
-                <field name="price_unit"/>
+                <field name="price_original"/>
+                <field name="price_sold"/>
                 <field name="discount"/>
                 <field name="discount_amount" sum="Importe del descuento"/>
                 <field name="price_subtotal" sum="Subtotal"/>

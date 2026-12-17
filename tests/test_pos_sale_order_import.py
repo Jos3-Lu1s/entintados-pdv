@@ -418,3 +418,70 @@ class TestPosSaleOrderImport(TransactionCase):
         self.assertEqual(refund.picking_ids.move_ids.product_id, base)
         self.assertEqual(self._available(colorants[0], location), 12)
         self.assertEqual(self._available(colorants[1], location), 14)
+
+    # --- Precio original --------------------------------------------------
+
+    def test_quotation_takes_original_price_of_the_ticket(self):
+        quote = self._quote(self.product)
+        self.product.list_price = 140.0
+        self._charge([self._pos_line(quote.order_line, 80.0, qty=3, original_price_unit=120.0)], state='draft')
+        self.assertEqual(quote.order_line.product_uom_qty, 3.0)
+        self.assertEqual(quote.order_line.original_price_unit, 120.0)
+
+    def test_original_price_is_converted_to_the_sale_unit(self):
+        dozen = self.env.ref('uom.product_uom_dozen')
+        self.product.uom_ids = [Command.link(dozen.id)]
+        quote = self._quote(self.product)
+        quote.order_line.product_uom_id = dozen
+        self._charge([self._pos_line(quote.order_line, 80.0, qty=24, original_price_unit=110.0)], state='draft')
+        self.assertEqual(quote.order_line.product_uom_qty, 2.0)
+        self.assertAlmostEqual(quote.order_line.price_unit, 960.0)
+        self.assertAlmostEqual(quote.order_line.original_price_unit, 1320.0)
+
+    def test_only_original_price_changes_without_notice(self):
+        quote = self._quote(self.product)
+        line = quote.order_line
+        charge = self._pos_line(line, 100.0, original_price_unit=130.0, price_origin=line.price_origin,
+                                price_origin_label=line.price_origin_label,
+                                pricing_rule_type=line.pricing_rule_type,
+                                pricing_rule_origin=line.pricing_rule_origin)
+        self._charge([charge], state='draft')
+        self.assertEqual(line.original_price_unit, 130.0)
+        self.assertFalse(quote.message_ids.filtered(lambda message: 'Cotización actualizada' in message.body))
+
+    def test_conflicting_prices_leave_the_original_of_the_sale_price(self):
+        quote = self._quote(self.product)
+        line = quote.order_line
+        self.product.list_price = 140.0
+        self._charge([self._pos_line(line, 80.0, qty=1, original_price_unit=140.0),
+                      self._pos_line(line, 90.0, qty=2, original_price_unit=140.0)], state='draft')
+        self.assertEqual(line.product_uom_qty, 3.0)
+        # La línea no toma ninguno de los dos precios del ticket: Ventas la valúa por su cantidad.
+        self.assertEqual((line.price_unit, line.original_price_unit), (140.0, 140.0))
+
+    def test_line_added_in_the_ticket_carries_its_original_price(self):
+        quote = self._quote(self.product)
+        added = self._pos_line(quote.order_line, 45.0, qty=1, original_price_unit=60.0)
+        added[2].update(product_id=self.gift.id, sale_order_line_id=False)
+        self._charge([self._pos_line(quote.order_line, 100.0, original_price_unit=100.0), added], state='draft')
+        new_line = quote.order_line.filtered(lambda line: line.product_id == self.gift)
+        self.assertEqual((new_line.price_unit, new_line.original_price_unit), (45.0, 60.0))
+
+    def test_refund_takes_original_price_of_the_refunded_line(self):
+        quote = self._quote(self.product)
+        ticket = self._charge([self._pos_line(quote.order_line, 80.0, original_price_unit=120.0)], state='draft')
+        self.product.list_price = 140.0
+        self.assertEqual(ticket._refund().lines.original_price_unit, 120.0)
+
+    def test_replacement_ticket_takes_original_price_of_its_source(self):
+        quote = self._quote(self.product)
+        ticket = self._charge([self._pos_line(quote.order_line, 80.0, original_price_unit=120.0)], state='draft')
+        self.product.list_price = 140.0
+        Order = self.env['pos.order']
+        for rows in (Order._reinvoice_pos_lines(ticket), Order._reinvoice_sale_lines(quote)):
+            self.assertEqual([vals['original_price_unit'] for _key, _parent, vals in rows], [120.0])
+
+    def test_quotation_sends_its_original_price_to_the_register(self):
+        quote = self._quote(self.product)
+        result = quote.load_sale_order_from_pos(self.config.id)
+        self.assertEqual(result['sale.order.line'][0]['original_price_unit'], 100.0)

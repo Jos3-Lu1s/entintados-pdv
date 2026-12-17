@@ -472,3 +472,21 @@ class TestPosSaleQuotation(TransactionCase):
         self.assertEqual(quote.order_line.qty_delivered, 2)
         quote.action_confirm()
         self.assertEqual(quote.state, 'sale')
+
+    def test_quotation_keeps_original_price_of_the_ticket(self):
+        ticket = self._ticket()
+        ticket.lines.original_price_unit = 130.0
+        self.product.list_price = 150.0
+        quote = self.env['sale.order'].browse(ticket.action_create_sale_quotation()['id'])
+        self.assertEqual(quote.order_line.original_price_unit, 130.0)
+        quote.action_confirm()
+        invoice = quote._create_invoices()
+        self.assertEqual(invoice.invoice_line_ids.original_price_unit, 130.0)
+
+    def test_tinted_quotation_keeps_original_price_of_the_ticket(self):
+        ticket = self._ticket(tinted=True)
+        ticket.lines.filtered(lambda line: line.product_id == self.base).original_price_unit = 400.0
+        quote = self.env['sale.order'].browse(ticket.action_create_sale_quotation()['id'])
+        self.assertEqual(quote.order_line.original_price_unit, 400.0)
+        quote.action_confirm()
+        self.assertEqual(quote.order_line.original_price_unit, 400.0)

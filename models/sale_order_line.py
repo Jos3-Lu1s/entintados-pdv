@@ -98,6 +98,19 @@ class SaleOrderLine(models.Model):
         readonly=True,
         copy=False,
     )
+    # Precio de lista por unidad de la línea, en su UdM y su moneda, del momento en que se calculó
+    # `price_unit`: compara lo que valía el producto con lo que se vendió. Lleva su propio cálculo
+    # para que guardar un `price_unit` del formulario no impida actualizarlo. No es `readonly`
+    # porque el ORM descartaría el valor que trae una línea del Punto de Venta.
+    original_price_unit = fields.Float(
+        string='Precio original',
+        digits='Product Price',
+        compute='_compute_original_price_unit',
+        store=True,
+        precompute=True,
+        readonly=False,
+        copy=False,
+    )
     # Línea del paquete: suma de sus productos, el subtotal que la lista de escritorio muestra en
     # la fila del combo. La tarjeta móvil lo muestra en lugar de `price_subtotal`, que vale 0.
     combo_subtotal = fields.Monetary(
@@ -502,6 +515,10 @@ class SaleOrderLine(models.Model):
             # precio de la tarifa no se guardaría.
             vals.pop('price_origin', None)
             vals.pop('price_origin_label', None)
+        # Tras el write `_origin` ya trae el producto y la UdM nuevos: el cálculo no ve el cambio.
+        previous_units = {}
+        if vals.keys() & {'product_id', 'product_uom_id'} and 'original_price_unit' not in vals:
+            previous_units = {line: (line.product_id, line.product_uom_id) for line in self}
         recompute_lines = self.browse()
         # Precio fijo en la UdM del producto y la moneda de la compañía, por línea: se convierte a
         # su UdM y moneda finales tras el write.
@@ -641,6 +658,10 @@ class SaleOrderLine(models.Model):
             line._reset_price_unit()
             if line.currency_id.compare_amounts(line.price_unit, vals['price_unit'] or 0.0):
                 raise line._combo_item_price_error()
+        self.filtered(
+            lambda line: line in previous_units
+            and previous_units[line] != (line.product_id, line.product_uom_id)
+        )._capture_original_price()
         return res
 
     def copy_data(self, default=None):
@@ -778,6 +799,86 @@ class SaleOrderLine(models.Model):
                     'technical_price_unit': line._convert_price_currency(
                         origin.technical_price_unit, origin.currency_id),
                 })
+
+        if force_recompute:
+            # El recálculo forzado llama a este método directamente, sin pasar por las dependencias.
+            self._compute_original_price_unit()
+
+    @api.depends(
+        'product_id',
+        'product_uom_id',
+        'product_uom_qty',
+        'order_id.pricelist_id',
+    )
+    def _compute_original_price_unit(self):
+        for line in self:
+            if line._keeps_original_price():
+                line.original_price_unit = line._origin.original_price_unit
+            else:
+                line.original_price_unit = line._get_original_price()
+
+    def _capture_original_price(self):
+        """Captura el precio de lista vigente aunque el precio de la línea se conserve."""
+        for line in self:
+            if not line.qty_invoiced:
+                line.original_price_unit = line._get_original_price()
+
+    def _keeps_original_price(self):
+        """El precio original se conserva con el precio de la línea: manual, fijo congelado o ya
+        facturado. Con otro producto, UdM o moneda el valor guardado ya no es comparable."""
+        self.ensure_one()
+        origin = self._origin
+        if (
+            not origin.id
+            or self.product_id != origin.product_id
+            or self.product_uom_id != origin.product_uom_id
+            or self.currency_id != origin.currency_id
+        ):
+            return False
+        if self.qty_invoiced > 0:
+            return True
+        if self.env.context.get('force_price_recomputation'):
+            return self._keeps_manual_price() and not self._has_fixed_price_agreement()
+        return (
+            self._keeps_manual_price()
+            or self._has_core_manual_price()
+            or (origin.pricing_rule_type == 'fixed_price' and self._keeps_saved_pricing())
+        )
+
+    def _get_original_price(self):
+        """Precio de lista del producto en la UdM y la moneda de la línea, con la posición fiscal
+        del pedido: el `price_unit` que tendría la línea sin tarifa ni acuerdo.
+
+        0 en las líneas sin precio de lista propio: secciones, anticipos, descuentos, recompensas
+        de descuento y el paquete de un combo, cuyo importe está en sus productos.
+        """
+        self.ensure_one()
+        line = self.with_company(self.company_id)
+        product = line.product_id
+        if (
+            not product
+            or not line.product_uom_id
+            or line.display_type
+            or line.is_downpayment
+            or line.product_type == 'combo'
+            or line._is_global_discount()
+            or product == line.company_id.sale_discount_product_id
+            or (line.reward_id and line.reward_id.sudo().reward_type != 'product')
+        ):
+            return 0.0
+        # Sin regla de tarifa el core devuelve el precio de lista con los extras de atributos.
+        price = line.env['product.pricelist.item']._compute_price(
+            product=product.with_context(**line._get_product_price_context()),
+            quantity=line.product_uom_qty or 1.0,
+            uom=line.product_uom_id,
+            date=line._get_order_date() or fields.Datetime.now(),
+            currency=line._get_price_currency(),
+        )
+        return product._get_tax_included_unit_price_from_price(
+            price,
+            product_taxes=product.taxes_id._filter_taxes_by_company(line.company_id),
+            fiscal_position=line.order_id.fiscal_position_id,
+        )
 
     def _has_core_manual_price(self):
         """Mismo criterio que el core: `price_unit` distinto del último precio calculado."""

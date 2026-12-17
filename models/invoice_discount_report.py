@@ -23,8 +23,10 @@ class InvoiceDiscountReport(models.Model):
             'quantity', 'price_unit', 'discount', 'balance', 'display_type', 'is_downpayment',
             'advance_source_id', 'historical_cost', 'historical_cost_source', 'price_origin',
             'price_origin_label', 'pricing_rule_type', 'pricing_rule_origin', 'promotion_reward_id',
-            'tint_part', 'tint_name', 'tint_colorant_breakdown',
+            'tint_part', 'tint_name', 'tint_colorant_breakdown', 'original_price_unit',
         ],
+        'loyalty.reward': ['program_id'],
+        'loyalty.program': ['program_type'],
         'product.product': ['product_tmpl_id'],
         'product.template': ['categ_id'],
     }
@@ -47,8 +49,15 @@ class InvoiceDiscountReport(models.Model):
     product_uom_id = fields.Many2one('uom.uom', string='Unidad de medida', readonly=True)
     # Sin total: las filas mezclan unidades de medida (envases, piezas, puntos de colorante).
     quantity = fields.Float(string='Cantidad', readonly=True, aggregator=False)
-    price_unit = fields.Monetary(string='Precio unitario', readonly=True, aggregator=False)
-    discount = fields.Float(string='Descuento (%)', readonly=True, aggregator='avg')
+    price_original = fields.Monetary(
+        string='Precio original', readonly=True, aggregator=False,
+        help="Precio de lista por unidad al momento de la venta.")
+    price_sold = fields.Monetary(
+        string='Precio vendido', readonly=True, aggregator=False,
+        help="Precio por unidad ya rebajado: incluye tarifa, precio fijo, acuerdo, promoción y descuento manual.")
+    discount = fields.Float(
+        string='Descuento (%)', readonly=True, aggregator='avg',
+        help="Lo que bajó el precio vendido respecto al original. Negativo si se vendió más caro.")
     discount_amount = fields.Monetary(string='Importe del descuento', readonly=True)
     price_subtotal = fields.Monetary(string='Subtotal', readonly=True)
     cost = fields.Monetary(string='Costo', readonly=True)
@@ -117,10 +126,12 @@ class InvoiceDiscountReport(models.Model):
                 template.categ_id AS product_categ_id,
                 part.uom_id AS product_uom_id,
                 part.quantity * sign.value AS quantity,
-                company_price.value * part.price_factor AS price_unit,
-                line.discount AS discount,
-                company_price.value * line.quantity * COALESCE(line.discount, 0) / 100.0 * sign.value * part.share
-                    AS discount_amount,
+                price.original / rate.value * part.price_factor AS price_original,
+                price.sold / rate.value * part.price_factor AS price_sold,
+                CASE WHEN price.original = 0 THEN 0
+                     ELSE ROUND((price.original - price.sold) / price.original * 100, 2)
+                END AS discount,
+                unit_discount.value / rate.value * line.quantity * sign.value * part.share AS discount_amount,
                 -line.balance * part.share AS price_subtotal,
                 part.cost * sign.value AS cost,
                 part.cost_source AS cost_source,
@@ -147,8 +158,23 @@ class InvoiceDiscountReport(models.Model):
                 SELECT CASE WHEN move.move_type = 'out_refund' THEN -1 ELSE 1 END AS value
             ) sign
             CROSS JOIN LATERAL (
-                SELECT line.price_unit / COALESCE(NULLIF(move.invoice_currency_rate, 0), 1) AS value
-            ) company_price
+                SELECT COALESCE(NULLIF(move.invoice_currency_rate, 0), 1) AS value
+            ) rate
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(line.original_price_unit, 0)::numeric AS original,
+                       (line.price_unit * (1 - COALESCE(line.discount, 0) / 100.0))::numeric AS sold
+            ) price
+            LEFT JOIN loyalty_reward reward ON reward.id = line.promotion_reward_id
+            LEFT JOIN loyalty_program program ON program.id = reward.program_id
+            CROSS JOIN LATERAL (
+                -- Sin precio original no hay con qué comparar, salvo la recompensa que se factura en su
+                -- propia línea negativa: rebaja su importe. Tarjeta de regalo y eWallet son pagos.
+                SELECT CASE WHEN price.original <> 0 THEN price.original - price.sold
+                            WHEN reward.id IS NOT NULL AND price.sold < 0
+                                 AND program.program_type NOT IN ('gift_card', 'ewallet') THEN -price.sold
+                            ELSE 0
+                       END AS value
+            ) unit_discount
             CROSS JOIN LATERAL (
                 SELECT CASE WHEN jsonb_typeof(line.tint_colorant_breakdown) = 'array'
                             THEN line.tint_colorant_breakdown ELSE '[]'::jsonb END AS items
