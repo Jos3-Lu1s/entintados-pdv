@@ -27,10 +27,14 @@
                 <field name="product_categ_id" optional="hide"/>
                 <field name="product_uom_id" optional="show"/>
                 <field name="quantity"/>
-                <field name="price_original"/>
-                <field name="price_sold"/>
+                <field name="price_original" widget="monetary"
+                       options="{'currency_field': 'currency_id', 'field_digits': True}"/>
+                <field name="price_sold" widget="monetary"
+                       options="{'currency_field': 'currency_id', 'field_digits': True}"/>
                 <field name="discount"/>
                 <field name="discount_amount" sum="Importe del descuento"/>
+                <field name="original_subtotal" sum="Importe original sin impuestos"/>
+                <field name="discount_untaxed" sum="Descuento sin impuestos"/>
                 <field name="price_subtotal" sum="Subtotal"/>
                 <field name="cost" sum="Costo"/>
                 <field name="cost_source" optional="show"/>

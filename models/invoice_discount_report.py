@@ -16,7 +16,7 @@ class InvoiceDiscountReport(models.Model):
     _depends = {
         'account.move': [
             'name', 'state', 'move_type', 'invoice_date', 'commercial_partner_id', 'invoice_user_id',
-            'invoice_currency_rate', 'advance_document',
+            'invoice_currency_rate', 'advance_document', 'stock_return_picking_id',
         ],
         'account.move.line': [
             'move_id', 'company_id', 'company_currency_id', 'journal_id', 'product_id', 'product_uom_id',
@@ -24,6 +24,7 @@ class InvoiceDiscountReport(models.Model):
             'advance_source_id', 'historical_cost', 'historical_cost_source', 'price_origin',
             'price_origin_label', 'pricing_rule_type', 'pricing_rule_origin', 'promotion_reward_id',
             'tint_part', 'tint_name', 'tint_colorant_breakdown', 'original_price_unit',
+            'stock_return_source_line_id', 'discount_untaxed',
         ],
         'loyalty.reward': ['program_id'],
         'loyalty.program': ['program_type'],
@@ -49,16 +50,27 @@ class InvoiceDiscountReport(models.Model):
     product_uom_id = fields.Many2one('uom.uom', string='Unidad de medida', readonly=True)
     # Sin total: las filas mezclan unidades de medida (envases, piezas, puntos de colorante).
     quantity = fields.Float(string='Cantidad', readonly=True, aggregator=False)
-    price_original = fields.Monetary(
-        string='Precio original', readonly=True, aggregator=False,
+    # Precios por unidad con todos sus decimales, como en la venta y la factura: un importe en moneda
+    # los mostraría redondeados.
+    price_original = fields.Float(
+        string='Precio original', min_display_digits='Product Price', readonly=True, aggregator=False,
         help="Precio de lista por unidad al momento de la venta.")
-    price_sold = fields.Monetary(
-        string='Precio vendido', readonly=True, aggregator=False,
+    price_sold = fields.Float(
+        string='Precio vendido', min_display_digits='Product Price', readonly=True, aggregator=False,
         help="Precio por unidad ya rebajado: incluye tarifa, precio fijo, acuerdo, promoción y descuento manual.")
     discount = fields.Float(
         string='Descuento (%)', readonly=True, aggregator='avg',
-        help="Lo que bajó el precio vendido respecto al original. Negativo si se vendió más caro.")
-    discount_amount = fields.Monetary(string='Importe del descuento', readonly=True)
+        help="Lo que bajó el precio vendido respecto al original. Negativo si se vendió más caro. "
+             "Al agrupar: descuento entre importe original, sin impuestos.")
+    discount_amount = fields.Monetary(
+        string='Importe del descuento', readonly=True,
+        help="Diferencia entre el precio original y el vendido por la cantidad. Lleva impuestos si el precio los incluye.")
+    original_subtotal = fields.Monetary(
+        string='Importe original sin impuestos', readonly=True,
+        help="Lo que se habría vendido a precio original: subtotal más descuento sin impuestos.")
+    discount_untaxed = fields.Monetary(
+        string='Descuento sin impuestos', readonly=True,
+        help="Lo que se rebajó respecto al precio original, comparable con el subtotal.")
     price_subtotal = fields.Monetary(string='Subtotal', readonly=True)
     cost = fields.Monetary(string='Costo', readonly=True)
     cost_source = fields.Selection([
@@ -67,7 +79,9 @@ class InvoiceDiscountReport(models.Model):
         ('none', 'Sin costo'),
     ], string='Fuente del costo', readonly=True)
     margin = fields.Monetary(string='Margen', readonly=True)
-    margin_percent = fields.Float(string='Margen (%)', readonly=True, aggregator=False)
+    margin_percent = fields.Float(
+        string='Margen (%)', readonly=True, aggregator='avg',
+        help="Margen entre subtotal, también al agrupar.")
     price_origin = fields.Selection(selection=PRICE_ORIGINS, string='Origen del precio', readonly=True)
     price_origin_label = fields.Char(string='Detalle origen del precio', readonly=True)
     pricing_rule_type = fields.Selection(selection=PRICING_RULE_TYPES, string='Tipo de acuerdo', readonly=True)
@@ -106,9 +120,27 @@ class InvoiceDiscountReport(models.Model):
             'target': 'download',
         }
 
+    def _read_group_select(self, aggregate_spec, query):
+        # Un promedio simple daría el mismo peso a una venta de un peso que a una de diez mil: los
+        # porcentajes de un grupo salen de sus importes.
+        if aggregate_spec == 'discount:avg':
+            return SQL(
+                "COALESCE(ROUND((SUM(%s) / NULLIF(SUM(%s), 0) * 100)::numeric, 2), 0)",
+                self._field_to_sql(self._table, 'discount_untaxed', query),
+                self._field_to_sql(self._table, 'original_subtotal', query),
+            )
+        if aggregate_spec == 'margin_percent:avg':
+            return SQL(
+                "COALESCE(SUM(%s) / NULLIF(SUM(%s), 0), 0)",
+                self._field_to_sql(self._table, 'margin', query),
+                self._field_to_sql(self._table, 'price_subtotal', query),
+            )
+        return super()._read_group_select(aggregate_spec, query)
+
     def _select(self):
         # Cada línea de factura da una fila con su parte (toda la línea si no es un entintado
         # desglosado) y una fila por colorante de su desglose; la suma de las filas es la línea.
+        # `origin` es la línea que describe lo vendido: ella misma o, si devuelve mercancía, la devuelta.
         return SQL("""
             SELECT
                 line.id::bigint * 1000 + part.position AS id,
@@ -132,6 +164,10 @@ class InvoiceDiscountReport(models.Model):
                      ELSE ROUND((price.original - price.sold) / price.original * 100, 2)
                 END AS discount,
                 unit_discount.value / rate.value * line.quantity * sign.value * part.share AS discount_amount,
+                CASE WHEN price.original = 0 THEN 0
+                     ELSE (COALESCE(line.discount_untaxed, 0) * sign.value - line.balance) * part.share
+                END AS original_subtotal,
+                COALESCE(line.discount_untaxed, 0) * sign.value * part.share AS discount_untaxed,
                 -line.balance * part.share AS price_subtotal,
                 part.cost * sign.value AS cost,
                 part.cost_source AS cost_source,
@@ -139,21 +175,26 @@ class InvoiceDiscountReport(models.Model):
                 CASE WHEN line.balance * part.share = 0 THEN 0
                      ELSE (-line.balance * part.share - part.cost * sign.value) / (-line.balance * part.share)
                 END AS margin_percent,
-                line.price_origin AS price_origin,
-                line.price_origin_label AS price_origin_label,
-                line.pricing_rule_type AS pricing_rule_type,
-                line.pricing_rule_origin AS pricing_rule_origin,
-                line.promotion_reward_id AS promotion_reward_id,
-                line.promotion_reward_id IS NOT NULL AS is_promotion_reward,
+                origin.price_origin AS price_origin,
+                origin.price_origin_label AS price_origin_label,
+                origin.pricing_rule_type AS pricing_rule_type,
+                origin.pricing_rule_origin AS pricing_rule_origin,
+                origin.promotion_reward_id AS promotion_reward_id,
+                origin.promotion_reward_id IS NOT NULL AS is_promotion_reward,
                 COALESCE(part.tint_part, 'product') AS tint_part,
-                line.tint_name AS tint_name,
-                line.tint_part IS NOT NULL AS is_tint
+                origin.tint_name AS tint_name,
+                origin.tint_part IS NOT NULL AS is_tint
         """)
 
     def _from(self):
         return SQL("""
             FROM account_move_line line
             JOIN account_move move ON move.id = line.move_id
+            -- La nota de una devolución de mercancía lleva un producto genérico: el producto, el
+            -- acuerdo y el precio original están en la línea devuelta.
+            JOIN account_move_line origin ON origin.id = CASE
+                WHEN move.stock_return_picking_id IS NOT NULL
+                THEN COALESCE(line.stock_return_source_line_id, line.id) ELSE line.id END
             CROSS JOIN LATERAL (
                 SELECT CASE WHEN move.move_type = 'out_refund' THEN -1 ELSE 1 END AS value
             ) sign
@@ -161,10 +202,10 @@ class InvoiceDiscountReport(models.Model):
                 SELECT COALESCE(NULLIF(move.invoice_currency_rate, 0), 1) AS value
             ) rate
             CROSS JOIN LATERAL (
-                SELECT COALESCE(line.original_price_unit, 0)::numeric AS original,
+                SELECT COALESCE(origin.original_price_unit, 0)::numeric AS original,
                        (line.price_unit * (1 - COALESCE(line.discount, 0) / 100.0))::numeric AS sold
             ) price
-            LEFT JOIN loyalty_reward reward ON reward.id = line.promotion_reward_id
+            LEFT JOIN loyalty_reward reward ON reward.id = origin.promotion_reward_id
             LEFT JOIN loyalty_program program ON program.id = reward.program_id
             CROSS JOIN LATERAL (
                 -- Sin precio original no hay con qué comparar, salvo la recompensa que se factura en su
@@ -176,8 +217,8 @@ class InvoiceDiscountReport(models.Model):
                        END AS value
             ) unit_discount
             CROSS JOIN LATERAL (
-                SELECT CASE WHEN jsonb_typeof(line.tint_colorant_breakdown) = 'array'
-                            THEN line.tint_colorant_breakdown ELSE '[]'::jsonb END AS items
+                SELECT CASE WHEN jsonb_typeof(origin.tint_colorant_breakdown) = 'array'
+                            THEN origin.tint_colorant_breakdown ELSE '[]'::jsonb END AS items
             ) breakdown
             CROSS JOIN LATERAL (
                 SELECT COALESCE(SUM((item->>'price_share')::numeric), 0) AS share,
@@ -186,14 +227,14 @@ class InvoiceDiscountReport(models.Model):
             ) colorants
             CROSS JOIN LATERAL (
                 SELECT 0 AS position,
-                       line.product_id AS product_id,
+                       origin.product_id AS product_id,
                        line.product_uom_id AS uom_id,
                        line.quantity AS quantity,
                        1 - colorants.share AS share,
                        1 - colorants.share AS price_factor,
-                       COALESCE(line.historical_cost, 0) - colorants.unit_cost * ABS(line.quantity) AS cost,
+                       COALESCE(line.historical_cost, 0) - colorants.unit_cost * line.quantity AS cost,
                        line.historical_cost_source AS cost_source,
-                       line.tint_part AS tint_part
+                       origin.tint_part AS tint_part
                 UNION ALL
                 SELECT (item->>'sequence')::int,
                        (item->>'product_id')::int,
@@ -203,7 +244,7 @@ class InvoiceDiscountReport(models.Model):
                        CASE WHEN (item->>'quantity_per_unit')::numeric = 0 THEN 0
                             ELSE (item->>'price_share')::numeric / (item->>'quantity_per_unit')::numeric
                        END,
-                       (item->>'unit_cost')::numeric * ABS(line.quantity),
+                       (item->>'unit_cost')::numeric * line.quantity,
                        'standard',
                        'colorant'
                 FROM jsonb_array_elements(breakdown.items) item

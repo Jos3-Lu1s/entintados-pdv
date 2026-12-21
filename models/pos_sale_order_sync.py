@@ -2,7 +2,6 @@ import math
 
 from odoo import _, api, Command, models
 from odoo.exceptions import UserError
-from odoo.tools import float_round
 
 from .sale_order_line import POS_CHARGED_PRICES
 from .sale_tint import _TINT_OPERATION
@@ -206,9 +205,7 @@ class PosOrderLineSaleSync(models.Model):
     def _original_price_for_sale(self, uom):
         """Precio original del ticket, en la unidad de la línea de venta."""
         self.ensure_one()
-        digits = self.env['decimal.precision'].precision_get('Product Price')
-        return float_round(
-            self.product_id.uom_id._compute_price(self.original_price_unit, uom), precision_digits=digits)
+        return self.product_id.uom_id._compute_price(self.original_price_unit, uom)
 
     def _charged_sale_line_values(self, sale_line):
         """Valores cobrados para `sale_line`, como tupla ordenada para poder compararlos.

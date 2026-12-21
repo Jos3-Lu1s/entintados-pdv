@@ -6,7 +6,7 @@ import { patch } from "@web/core/utils/patch";
 import { _t } from "@web/core/l10n/translation";
 import { resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
 import { agreementForLine } from "@entintados_pdv/app/utils/pricing_rules";
-import { findPricelistRule, pricelistOriginLabel } from "@entintados_pdv/app/utils/pricelist_rules";
+import { findPricelistRule, pricelistOriginLabel, roundProductPrice } from "@entintados_pdv/app/utils/pricelist_rules";
 import {
     applyTintPriceOrigin,
     hasTypedPrice,
@@ -39,9 +39,15 @@ function isAdvanceLine(order, line) {
     );
 }
 
-/** Precio de lista del producto con lo cargado en la caja, el mismo del que parte su precio. */
+/**
+ * Precio de lista del producto con lo cargado en la caja, el mismo del que parte su precio y con
+ * su mismo redondeo.
+ */
 function captureOriginalPrice(line, priceExtra = line.getPriceExtra?.()) {
-    line.original_price_unit = (Number(line.product_id?.lst_price) || 0) + (Number(priceExtra) || 0);
+    line.original_price_unit = roundProductPrice(
+        line.models,
+        (Number(line.product_id?.lst_price) || 0) + (Number(priceExtra) || 0)
+    );
 }
 
 function hasManualPricing(line) {
@@ -303,9 +309,7 @@ patch(PosOrder.prototype, {
     },
 
     _writeLinePrice(line, price) {
-        const precision = this.models["decimal.precision"].find((dp) => dp.name === "Product Price");
-        const value = Number(price) || 0;
-        line.price_unit = precision ? precision.round(value) : value;
+        line.price_unit = roundProductPrice(this.models, price);
     },
 });
 

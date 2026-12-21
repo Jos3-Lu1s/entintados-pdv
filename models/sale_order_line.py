@@ -99,12 +99,13 @@ class SaleOrderLine(models.Model):
         copy=False,
     )
     # Precio de lista por unidad de la línea, en su UdM y su moneda, del momento en que se calculó
-    # `price_unit`: compara lo que valía el producto con lo que se vendió. Lleva su propio cálculo
+    # `price_unit`: compara lo que valía el producto con lo que se vendió. Tampoco se redondea,
+    # para no mostrar como rebaja una diferencia de decimales. Lleva su propio cálculo
     # para que guardar un `price_unit` del formulario no impida actualizarlo. No es `readonly`
     # porque el ORM descartaría el valor que trae una línea del Punto de Venta.
     original_price_unit = fields.Float(
         string='Precio original',
-        digits='Product Price',
+        min_display_digits='Product Price',
         compute='_compute_original_price_unit',
         store=True,
         precompute=True,

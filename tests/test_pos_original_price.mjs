@@ -66,6 +66,7 @@ function order(rules, lines) {
         },
         getPartner: () => partner,
     });
+    lines.forEach((line) => { line.models = record.models; });
     return record;
 }
 
@@ -135,4 +136,23 @@ test('la recompensa nativa queda sin capturar y un pedido cobrado no cambia', ()
     finalized.finalized = true;
     finalized.refreshOrderPricing();
     assert.equal(paid.original_price_unit, 90);
+});
+
+test('el original se redondea igual que el precio que cobra la caja', () => {
+    const product = { id: 3, lst_price: 0.125, product_tmpl_id: { id: 30, getPrice: () => 0.125 } };
+    const line = productLine({ product_id: product, price_type: 'original', price_origin: 'list' });
+    order([], [line]).refreshOrderPricing();
+    assert.deepEqual([line.original_price_unit, line.price_unit], [0.13, 0.13]);
+
+    // Producto de un combo.
+    const packageLine = productLine({
+        product_id: { id: 7, type: 'combo', lst_price: 0.125, product_tmpl_id: { id: 70, getPrice: () => 0.125 } },
+    });
+    const item = productLine({
+        product_id: product, combo_parent_id: packageLine, attribute_value_ids: [],
+        combo_item_id: { combo_id: { id: 1, base_price: 0.125, qty_free: 1 }, extra_price: 0 },
+    });
+    packageLine.combo_line_ids = [item];
+    order([], [packageLine, item]).refreshOrderPricing();
+    assert.deepEqual([item.original_price_unit, item.price_unit], [0.13, 0.13]);
 });

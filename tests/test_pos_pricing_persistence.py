@@ -414,6 +414,10 @@ class TestPosPricingPersistence(TransactionCase):
         self.colorant.list_price = 5.0
         order = self._sync([self._line(self.product, price_unit=70.0, price_extra=15.0)])
         self.assertEqual(order.lines.original_price_unit, 115.0)
+        # Con el redondeo del precio que cobra la caja.
+        self.product.list_price = 0.125
+        order = self._sync([self._line(self.product, price_unit=0.13)])
+        self.assertEqual(order.lines.original_price_unit, 0.13)
 
         lines, mapping = self._tinted(base_values={'qty': 2})
         order = self._sync(lines, mapping)

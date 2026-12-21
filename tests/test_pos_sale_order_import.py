@@ -438,6 +438,17 @@ class TestPosSaleOrderImport(TransactionCase):
         self.assertAlmostEqual(quote.order_line.price_unit, 960.0)
         self.assertAlmostEqual(quote.order_line.original_price_unit, 1320.0)
 
+    def test_original_price_conversion_is_not_rounded(self):
+        dozen = self.env.ref('uom.product_uom_dozen')
+        unit = self.env.ref('uom.product_uom_unit')
+        product = self.env['product.product'].create({
+            'name': 'Por docena', 'list_price': 100.0, 'uom_id': dozen.id, 'uom_ids': [Command.link(unit.id)],
+            'available_in_pos': True})
+        quote = self._quote(product)
+        quote.order_line.product_uom_id = unit
+        self._charge([self._pos_line(quote.order_line, 90.0, qty=1, original_price_unit=100.0)], state='draft')
+        self.assertAlmostEqual(quote.order_line.original_price_unit, 100.0 / 12, 6)
+
     def test_only_original_price_changes_without_notice(self):
         quote = self._quote(self.product)
         line = quote.order_line

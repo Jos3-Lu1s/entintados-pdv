@@ -680,10 +680,10 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
             sheet = book.read('xl/worksheets/sheet1.xml').decode()
         self.assertIn('Colorante', strings)
         self.assertIn(invoice.invoice_line_ids.tint_name, strings)
-        # 23 columnas (A..W) y la fila de totales en la fila 3.
-        self.assertIn('ref="A1:W2"', sheet)
+        # 25 columnas (A..Y) y la fila de totales en la fila 3.
+        self.assertIn('ref="A1:Y2"', sheet)
         totals = sheet[sheet.index('<row r="3"'):]
-        self.assertEqual(re.findall(r'<c r="([A-Z]+)3"', totals), ['A', 'O', 'P', 'Q', 'S'])
+        self.assertEqual(re.findall(r'<c r="([A-Z]+)3"', totals), ['A', 'N', 'O', 'P', 'Q', 'R', 'S', 'U', 'V'])
 
     def test_export_columns_match_their_values(self):
         invoice = self._invoice([
@@ -697,16 +697,20 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         cells = {name: float(value) for name, value in re.findall(r'<c r="([A-Z]+\d+)"[^>]*><v>(.*?)</v>', sheet)}
         expected = {
             'K': ('Cantidad', 2.0, None), 'L': ('Precio original', 100.0, None),
-            'M': ('Precio vendido', 72.0, None), 'N': ('Descuento (%)', 28.0, None),
-            'O': ('Importe del descuento', 56.0, 56.0), 'P': ('Subtotal', 144.0, 244.0),
-            'Q': ('Costo', 120.0, 180.0), 'S': ('Margen', 24.0, 64.0),
-            'T': ('Margen (%)', 24.0 / 144.0, None),
+            'M': ('Precio vendido', 72.0, None), 'N': ('Descuento (%)', 28.0, 18.67),
+            'O': ('Importe del descuento', 56.0, 56.0), 'P': ('Importe original sin impuestos', 200.0, 300.0),
+            'Q': ('Descuento sin impuestos', 56.0, 56.0), 'R': ('Subtotal', 144.0, 244.0),
+            'S': ('Costo', 120.0, 180.0), 'U': ('Margen', 24.0, 64.0),
+            'V': ('Margen (%)', 24.0 / 144.0, 64.0 / 244.0),
         }
         for column, (label, value, total) in expected.items():
             with self.subTest(column=label):
                 self.assertEqual(strings[int(cells[column + '1'])], label)
                 self.assertAlmostEqual(cells[column + '2'], value)
-                self.assertEqual(cells.get(column + '4'), total)
+                if total is None:
+                    self.assertNotIn(column + '4', cells)
+                else:
+                    self.assertAlmostEqual(cells[column + '4'], total)
 
     def test_export_selection_and_workbook(self):
         invoice = self._invoice([{'product_id': self.product.id, 'quantity': 2, 'price_unit': 100.0,

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
 from odoo import api, fields, models
+from odoo.tools import float_round
 
 from ..utils.pricing_selection import PRICE_ORIGINS, PRICING_RULE_TYPES
 from ..utils.tint_label import color_label, tint_label
@@ -82,7 +83,7 @@ class PosOrderLine(models.Model):
     )
     original_price_unit = fields.Float(
         string='Precio original',
-        digits='Product Price',
+        min_display_digits='Product Price',
         readonly=True,
         copy=False,
         help="Precio de lista por unidad con el que la caja calculó el precio de la partida.",
@@ -137,8 +138,10 @@ class PosOrderLine(models.Model):
                 for line in colorants
             )
         currency = order.currency_id or company.currency_id
-        return product.currency_id._convert(
+        price = product.currency_id._convert(
             price, currency, company, order.date_order or fields.Date.today(), round=False)
+        # Como la caja, que redondea el precio que cobra.
+        return float_round(price, precision_digits=self.env['decimal.precision'].precision_get('Product Price'))
 
     def _admits_pos_line_promotion(self):
         """Línea que puede llevar una promoción por línea, como `_admits_line_promotion` de Ventas.

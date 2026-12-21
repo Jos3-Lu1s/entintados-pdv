@@ -17,10 +17,11 @@ class AccountMoveLine(models.Model):
     # Precio de lista por unidad de la línea, en su UdM y la moneda de la factura. Llega de la venta o
     # del ticket; una línea capturada en la factura lo toma al publicar. Se copian al revertir: la
     # nota de crédito conserva el de la factura.
-    original_price_unit = fields.Float(string='Precio original', digits='Product Price', readonly=True)
+    original_price_unit = fields.Float(string='Precio original', min_display_digits='Product Price', readonly=True)
     # Distingue un original de 0 (colorante, paquete de combo) de una línea que aún no lo captura.
     original_price_captured = fields.Boolean(string='Precio original capturado', readonly=True)
     # Costo al publicar, en moneda de la compañía: el margen no cambia si después cambia el costo.
+    # Lleva el signo de la cantidad: una línea negativa resta su costo igual que su importe.
     historical_cost = fields.Monetary(
         string='Costo histórico', currency_field='company_currency_id', readonly=True, copy=False)
     historical_cost_source = fields.Selection([
@@ -28,6 +29,10 @@ class AccountMoveLine(models.Model):
         ('standard', 'Costo estándar'),
         ('none', 'Sin costo'),
     ], string='Fuente del costo', readonly=True, copy=False)
+    # Rebaja de la línea sin impuestos, en moneda de la compañía y con el signo de la cantidad: se puede
+    # sumar al subtotal aunque el precio lleve el impuesto incluido.
+    discount_untaxed = fields.Monetary(
+        string='Descuento sin impuestos', currency_field='company_currency_id', readonly=True, copy=False)
     # Se copian al revertir: la nota de crédito reparte el entintado igual que la factura.
     tint_part = fields.Selection([
         ('base', 'Base'),
@@ -73,6 +78,28 @@ class AccountMoveLine(models.Model):
                     product_uom=line.product_uom_id, fiscal_position=move.fiscal_position_id)
             line.write({'original_price_unit': price, 'original_price_captured': True})
 
+    def _capture_discount_untaxed(self):
+        for line in self:
+            origin = line._get_returned_line() or line
+            sold = line.price_unit * (1 - line.discount / 100)
+            amount = 0.0
+            if origin.original_price_unit:
+                amount = line._get_untaxed_total(origin.original_price_unit) - line._get_untaxed_total(sold)
+            elif sold < 0 and origin.promotion_reward_id and (
+                    origin.promotion_reward_id.program_id.program_type not in ('gift_card', 'ewallet')):
+                # Recompensa en su propia línea negativa: rebaja su importe.
+                amount = -line._get_untaxed_total(sold)
+            line.discount_untaxed = line.company_id.currency_id.round(
+                amount / (line.move_id.invoice_currency_rate or 1.0))
+
+    def _get_untaxed_total(self, price_unit):
+        """Importe sin impuestos y sin redondear de la línea con otro precio, en moneda de la factura."""
+        self.ensure_one()
+        tax_model = self.env['account.tax']
+        base_line = tax_model._prepare_base_line_for_taxes_computation(self, price_unit=price_unit, discount=0.0)
+        tax_model._add_tax_details_in_base_line(base_line, self.company_id, rounding_method='round_globally')
+        return base_line['tax_details']['raw_total_excluded_currency']
+
     def _has_no_list_price(self):
         """Líneas sin precio de lista propio: sin producto, anticipos, el colorante del PDV (va en su
         base), el paquete de un combo de Ventas (va en sus productos) y «Reajuste», que devuelve un
@@ -90,33 +117,78 @@ class AccountMoveLine(models.Model):
 
     def _capture_historical_cost(self):
         for line in self:
-            if line.promotion_reward_id or not line.product_id:
+            # El producto de descuento de una recompensa no tiene costo; el producto de regalo sí.
+            reward_product = line.promotion_reward_id.discount_line_product_id
+            if not line.product_id or line.product_id == reward_product:
                 line.write({'historical_cost': 0.0, 'historical_cost_source': 'none'})
                 continue
             company = line.company_id
+            if returned_line := line._get_returned_line():
+                unit_cost = returned_line.product_uom_id._compute_price(
+                    returned_line.historical_cost / returned_line.quantity, line.product_uom_id)
+                line.write({
+                    'historical_cost': company.currency_id.round(unit_cost * line.quantity),
+                    'historical_cost_source': returned_line.historical_cost_source,
+                })
+                continue
             product = line.product_id.with_company(company)
             cogs = line.move_id.line_ids.filtered(
                 lambda cogs_line: cogs_line.display_type == 'cogs' and cogs_line.cogs_origin_id == line)
             if cogs:
                 stock_account = product.product_tmpl_id.get_product_accounts(
                     fiscal_pos=line.move_id.fiscal_position_id)['stock_valuation']
-                cost = abs(sum(cogs.filtered(lambda cogs_line: cogs_line.account_id != stock_account).mapped('balance')))
+                balance = sum(cogs.filtered(lambda cogs_line: cogs_line.account_id != stock_account).mapped('balance'))
+                cost = -balance if line.move_id.move_type == 'out_refund' else balance
                 source = 'cogs'
+            elif reversed_line := line._get_reversed_cost_line():
+                unit_cost = reversed_line.product_uom_id._compute_price(
+                    reversed_line.historical_cost / reversed_line.quantity - reversed_line._get_colorants_unit_cost(),
+                    line.product_uom_id)
+                cost = unit_cost * line.quantity
+                source = reversed_line.historical_cost_source
             else:
                 unit_cost = product.uom_id._compute_price(product.standard_price, line.product_uom_id)
-                cost = unit_cost * abs(line.quantity)
+                cost = unit_cost * line.quantity
                 source = 'standard'
             line._capture_tint_breakdown()
-            cost += sum(colorant['unit_cost'] for colorant in line.tint_colorant_breakdown or []) * abs(line.quantity)
+            cost += line._get_colorants_unit_cost() * line.quantity
             line.write({'historical_cost': company.currency_id.round(cost), 'historical_cost_source': source})
+
+    def _get_colorants_unit_cost(self):
+        self.ensure_one()
+        return sum(colorant['unit_cost'] for colorant in self.tint_colorant_breakdown or [])
+
+    def _get_returned_line(self):
+        """Línea facturada cuya mercancía regresó con la devolución de almacén de la nota. Sale con un
+        producto genérico sin costo: el de la mercancía está en la línea original. Un ajuste financiero
+        también apunta a una línea, pero no devuelve mercancía."""
+        self.ensure_one()
+        if not self.move_id.stock_return_picking_id:
+            return self.browse()
+        return self.stock_return_source_line_id.filtered(lambda line: line.historical_cost_source and line.quantity)
+
+    def _is_reversal_line(self):
+        self.ensure_one()
+        return self.move_id.move_type == 'out_refund' and bool(self.move_id.reversed_entry_id)
+
+    def _get_reversed_cost_line(self):
+        """Línea de la factura revertida con el mismo producto: la nota de crédito devuelve el costo que
+        tuvo la venta, no el de hoy."""
+        self.ensure_one()
+        if not self._is_reversal_line():
+            return self.browse()
+        return self.move_id.reversed_entry_id.invoice_line_ids.filtered(
+            lambda line: line.product_id == self.product_id and line.historical_cost_source and line.quantity)[:1]
 
     def _capture_tint_breakdown(self):
         """Reparte el entintado de Ventas de la línea entre su base y sus colorantes.
 
-        La participación de cada colorante sale del precio de lista guardado en la receta. Sin
-        receta de Ventas (p. ej. una nota de crédito por reversión) se conserva el desglose copiado.
+        La participación de cada colorante sale del precio de lista guardado en la receta. Una nota
+        de crédito por reversión conserva el desglose copiado de su factura, con sus costos.
         """
         self.ensure_one()
+        if self.tint_colorant_breakdown and self._is_reversal_line():
+            return
         tint_line = self.sale_line_ids.filtered(
             lambda sale_line: sale_line._tint_recipe().get('doses')
             and sale_line._tint_recipe().get('base_id') == self.product_id.id)[:1]
@@ -177,6 +249,7 @@ class AccountMove(models.Model):
         lines = invoices.sudo().invoice_line_ids.filtered(lambda line: line.display_type == 'product')
         lines._capture_historical_cost()
         lines._capture_original_price()
+        lines._capture_discount_untaxed()
         return posted
 
 
