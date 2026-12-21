@@ -413,6 +413,42 @@ class TestInvoiceDiscountReport(InvoiceDiscountReportCommon, TransactionCase):
         self._assert_discount(row, 100.0, 70.0, 30.0, 60.0)
         self.assertEqual((row.price_origin, row.pricing_rule_type), ('fixed_price', 'fixed_price'))
 
+    def test_origin_after_leaving_promotion_or_agreement(self):
+        """La factura toma el acuerdo con el que quedó la venta, no el que tenía antes."""
+        reward = self.env['loyalty.program'].create({
+            'name': 'Promo Reporte', 'program_type': 'promotion', 'trigger': 'auto', 'applies_on': 'current',
+            'rule_ids': [Command.clear(), Command.create({'reward_point_mode': 'order', 'reward_point_amount': 1})],
+            'reward_ids': [Command.clear(), Command.create({
+                'reward_type': 'discount', 'discount_mode': 'percent', 'discount': 20.0,
+                'discount_applicability': 'specific', 'discount_product_ids': [Command.set(self.product.ids)],
+                'required_points': 1})],
+        }).reward_ids
+
+        def quote():
+            return self.env['sale.order'].create({
+                'partner_id': self.partner.id,
+                'order_line': [Command.create({
+                    'product_id': self.product.id, 'product_uom_id': self.env.ref('uom.product_uom_dozen').id})],
+            })
+
+        order = quote()
+        order.order_line.action_set_line_promotion(reward.id)
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'fixed_price',
+            'product_id': self.product.id, 'fixed_price': 70.0,
+        })
+        order.order_line.action_set_line_promotion(False)
+        row = self._rows(self._sale_invoice(order))
+        self._assert_discount(row, 1200.0, 840.0, 30.0, 360.0)
+        self.assertEqual((row.price_origin, row.pricing_rule_type), ('fixed_price', 'fixed_price'))
+
+        order = quote()
+        self.assertEqual(order.order_line.price_origin, 'fixed_price')
+        order.write({'partner_id': self.partner.copy({'name': 'Cliente sin acuerdo'}).id})
+        row = self._rows(self._sale_invoice(order))
+        self._assert_discount(row, 1200.0, 1200.0, 0.0, 0.0)
+        self.assertEqual((row.price_origin, row.pricing_rule_type), ('list', 'none'))
+
     def test_pricelist_and_agreement_add_up(self):
         pricelist = self.env['product.pricelist'].create({
             'name': 'Tarifa Reporte Descuentos', 'currency_id': self.currency.id,

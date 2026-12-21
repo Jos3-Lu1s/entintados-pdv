@@ -1914,6 +1914,21 @@ class TestPartnerDiscountHierarchy(TransactionCase):
                 order.write({'partner_id': target.id})
                 self.assertEqual(self._line_values(order.order_line), expected)
 
+    def test_price_origin_without_price_is_ignored(self):
+        """El origen que reenvía el formulario sin precio no sustituye al calculado, y un precio
+        manual conserva el suyo al cambiar de cliente."""
+        self._enable_line_discounts()
+        pricelist = self._create_percentage_pricelist()
+        line = self._create_order(
+            self._create_pricelist_partner('Cliente Origen', pricelist), self.prod_3).order_line
+        label = line.price_origin_label
+        line.write({'price_origin': 'fixed_price', 'price_origin_label': 'Precio fijo', 'product_uom_qty': 2.0})
+        self.assertEqual((line.price_unit, line.price_origin, line.price_origin_label), (95.0, 'pricelist', label))
+
+        line.write({'price_unit': 85.0})
+        line.order_id.write({'partner_id': self._create_pricelist_partner('Cliente Destino', pricelist).id})
+        self.assertEqual((line.price_unit, line.price_origin), (85.0, 'manual'))
+
     def test_update_prices_button_hidden(self):
         """El botón "Actualizar precios" queda oculto en el formulario del pedido."""
         # Con el grupo de tarifas el botón está en la arquitectura (sin él, el core lo quita).

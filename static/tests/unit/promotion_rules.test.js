@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "@odoo/hoot";
+import { accountTaxHelpers } from "@account/helpers/account_tax";
 import { allowTranslations } from "@web/../tests/web_test_helpers";
 import {
     admitsLinePromotion,
@@ -23,6 +24,16 @@ function product(id, values = {}) {
 function line(productRecord, { qty = 1, untaxed = 100, discount = 0, ...values } = {}) {
     const discounted = untaxed * (1 - discount / 100);
     return {
+        // Como `PosOrderlineAccounting`, con el motor de impuestos del núcleo.
+        getBaseLine(opts) {
+            return accountTaxHelpers.prepare_base_line_for_taxes_computation(this, {
+                currency_id: this.order_id.currency,
+                quantity: this.qty,
+                tax_ids: this.tax_ids || [],
+                rate: 1,
+                ...opts,
+            });
+        },
         product_id: productRecord,
         qty,
         discount,
@@ -268,8 +279,23 @@ describe("entintados_pdv: promotion_rules", () => {
         expect(plan.lines.has(same)).toBe(false);
     });
     describe("información de la estrella y contador", () => {
-        const currency = { round: (value) => Math.round(value * 100) / 100 };
+        const currency = { rounding: 0.01, round: (value) => Math.round(value * 100) / 100 };
+        const company = { currency_id: currency, tax_calculation_rounding_method: "round_per_line" };
         const P = product(1);
+
+        function vat(priceInclude) {
+            return {
+                id: priceInclude ? 1 : 2,
+                amount: 16,
+                amount_type: "percent",
+                price_include: priceInclude,
+                include_base_amount: false,
+                is_base_affected: true,
+                has_negative_factor: false,
+                sequence: 1,
+                children_tax_ids: [],
+            };
+        }
 
         // Programa con una `specific` de 20 % sobre P.
         function specificProgram(discount = 20) {
@@ -323,7 +349,7 @@ describe("entintados_pdv: promotion_rules", () => {
             const promo = specificProgram();
             const reward = promo.reward_ids[0];
             const orderLine = line(P, { discount: 20, promo_reward_id: reward, priceExcl: 80 });
-            const orderRecord = order([orderLine], [promo], { currency });
+            const orderRecord = order([orderLine], [promo], { currency, company });
 
             const withAgreement = info(orderRecord, orderLine);
             expect(withAgreement.options.map((option) => [option.reward_id, option.applied, option.difference]))
@@ -352,6 +378,57 @@ describe("entintados_pdv: promotion_rules", () => {
             });
             // Su única promoción ya está aplicada: no cuenta.
             expect(promotionLineCount(orderRecord)).toBe(0);
+        });
+
+        test("la vuelta al precio fijo compara importes sin IVA", () => {
+            // Mismos números que Ventas: lista 116 con IVA incluido, 20 % y precio fijo 70.
+            const promo = specificProgram();
+            const orderLine = line(P, {
+                discount: 20,
+                promo_reward_id: promo.reward_ids[0],
+                priceExcl: 80,
+                tax_ids: [vat(true)],
+            });
+            const orderRecord = order([orderLine], [promo], { currency, company });
+            const fixed = () => ({ type: "fixed_price", price: 70, originLabel: "Precio fijo" });
+            expect(info(orderRecord, orderLine, fixed).fallback.difference).toBe(19.66);
+        });
+
+        test("la vuelta al precio fijo de un combo cuenta extras e impuestos de cada producto", () => {
+            // Mismos números que Ventas: tres paquetes de 1,000 con 20 %, el primer producto con 58
+            // de extra e IVA incluido y el segundo con IVA aparte.
+            const COMBO = product(5, { type: "combo" });
+            const promo = program(1, {
+                name: "Esp",
+                rewards: [{ id: 11, discount: 20, discount_applicability: "specific", all_discount_product_ids: [COMBO] }],
+            });
+            const comboItem = (id, base_price, values) =>
+                line(product(10 + id), {
+                    qty: 3,
+                    combo_item_id: {
+                        id,
+                        extra_price: id === 1 ? 58 : 0,
+                        combo_id: { id, base_price, qty_free: 1 },
+                    },
+                    ...values,
+                });
+            const items = [
+                comboItem(1, 500, { priceExcl: 1597.84, tax_ids: [vat(true)] }),
+                comboItem(2, 150, { priceExcl: 514.3, tax_ids: [vat(false)] }),
+                comboItem(3, 50, { priceExcl: 171.41 }),
+            ];
+            const packageLine = line(COMBO, {
+                qty: 3,
+                untaxed: 0,
+                discount: 20,
+                priceExcl: 0,
+                promo_reward_id: promo.reward_ids[0],
+                combo_line_ids: items,
+            });
+            const orderRecord = order([packageLine, ...items], [promo], { currency, company });
+            const fixed = () => ({ type: "fixed_price", price: 700, originLabel: "Precio fijo" });
+            // Con 700: (500 + 58) × 3 ÷ 1.16 = 1,443.10, más 150 × 3 y 50 × 3.
+            expect(info(orderRecord, packageLine, fixed).fallback.difference).toBe(240.45);
         });
 
         test("la promoción de pedido se quita de todo el pedido", () => {

@@ -506,11 +506,7 @@ class SaleOrderLine(models.Model):
         split_price_lines = self.browse()
         if typed_write and 'price_unit' in vals and 'product_id' in vals:
             split_price_lines = self.filtered('combo_item_id')
-        if (
-            'price_unit' not in vals
-            and 'product_id' not in vals
-            and not self.env.context.get('skip_manual_discount_breakdown')
-        ):
+        if typed_write and 'price_unit' not in vals and 'product_id' not in vals:
             # El formulario fuerza el envío del origen aunque `price_unit` no viaje (precio
             # bloqueado): escribirlo protegería del recálculo a todo `_compute_price_unit` y el
             # precio de la tarifa no se guardaría.
@@ -1504,7 +1500,11 @@ class SaleOrderLine(models.Model):
         self.ensure_one()
         rule = self._get_agreement_rule()
         if rule.get('type') == 'fixed_price':
-            fixed_subtotal = self.currency_id.round(rule['price'] * self.product_uom_qty)
+            fixed_subtotal = sum(
+                line.currency_id.round(line._get_taxes_without_discount(
+                    line._agreement_fixed_price_unit(rule))['total_excluded'])
+                for line in price_lines
+            )
             return {
                 'label': rule.get('origin_label') or FIXED_PRICE_LABEL,
                 'difference': self.currency_id.round(sum(price_lines.mapped('price_subtotal')) - fixed_subtotal),
@@ -1514,6 +1514,21 @@ class SaleOrderLine(models.Model):
             'label': rule.get('origin_label') or _("sin acuerdo"),
             'difference': difference(agreement),
         }
+
+    def _agreement_fixed_price_unit(self, rule):
+        """`price_unit` que tendría la línea con el precio fijo vigente `rule`: el suyo o, en un
+        producto de combo, su parte del precio fijo del paquete con sus extras."""
+        self.ensure_one()
+        if not self.combo_item_id:
+            return self._fixed_price_in_line_units(rule['price'])
+        line = self.with_company(self.company_id).with_context(
+            force_price_recomputation=True, reset_manual_pricing=True)
+        # Como `_reset_price_unit` del core.
+        return line.product_id._get_tax_included_unit_price_from_price(
+            line._get_combo_item_display_price(),
+            product_taxes=line.product_id.taxes_id._filter_taxes_by_company(line.company_id),
+            fiscal_position=line.order_id.fiscal_position_id,
+        )
 
     def action_set_line_promotion(self, reward_id=False):
         """Aplica la promoción `reward_id` a la línea, o la quita si es falso. Lo usa el selector
@@ -1538,10 +1553,10 @@ class SaleOrderLine(models.Model):
         order._reevaluate_line_promotions()
         return True
 
-    def _get_taxes_without_discount(self):
+    def _get_taxes_without_discount(self, price_unit=None):
         self.ensure_one()
         return self.tax_ids.compute_all(
-            self.price_unit, self.currency_id, self.product_uom_qty,
+            self.price_unit if price_unit is None else price_unit, self.currency_id, self.product_uom_qty,
             product=self.product_id, partner=self.order_id.partner_shipping_id,
         )
 
@@ -1626,8 +1641,11 @@ class SaleOrderLine(models.Model):
         """Valores con los que la línea vuelve a su acuerdo vigente al quitar su promoción."""
         self.ensure_one()
         rule = self._get_agreement_rule()
+        if rule.get('type') == 'fixed_price':
+            price = self._fixed_price_in_line_units(rule['price'])
+            return {'promo_reward_id': False, **self._fixed_price_agreement_values(rule, price)}
         discount, (rule_type, origin, rule_id) = self._agreement_discount_badge(rule)
-        values = {
+        return {
             'promo_reward_id': False,
             'discount': discount,
             'technical_discount': discount,
@@ -1635,9 +1653,6 @@ class SaleOrderLine(models.Model):
             'pricing_rule_origin': origin,
             'pricing_rule_id': rule_id,
         }
-        if rule_type == 'fixed_price':
-            values.update(price_unit=rule['price'], technical_price_unit=rule['price'])
-        return values
 
     @api.constrains('promo_reward_id')
     def _check_line_promotion(self):

@@ -7,6 +7,7 @@ from odoo import Command
 from odoo.exceptions import UserError, ValidationError
 from odoo.tests import Form
 from odoo.tests.common import TransactionCase, new_test_user, tagged
+from odoo.tools import format_amount
 
 from ..utils.origin_badge import format_discount_percent
 
@@ -1324,6 +1325,100 @@ class TestSaleLinePromotion(TransactionCase):
         self.assertEqual(line_fixed.discount, 0.0)
         self.assertEqual(line_fixed.pricing_rule_type, 'fixed_price')
 
+    def _create_foreign_pricelist(self):
+        """Tarifa en una moneda que vale 0.05 por unidad de la moneda de la compañía."""
+        currency = self.env['res.currency'].create({'name': 'QAE', 'symbol': 'E', 'rounding': 0.01})
+        self.env['res.currency.rate'].create({
+            'name': '2020-01-01',
+            'currency_id': currency.id,
+            'company_id': self.env.company.id,
+            'company_rate': 0.05,
+        })
+        return self.env['product.pricelist'].create({'name': 'Tarifa QAE', 'currency_id': currency.id})
+
+    def _agreed_line_values(self, line):
+        return (line.price_unit, line.technical_price_unit, line.discount, line.pricing_rule_type,
+                line.pricing_rule_origin, line.pricing_rule_id, line.price_origin, line.price_origin_label)
+
+    def test_drop_promo_to_fixed_price_matches_new_line(self):
+        """Al quitar la promoción con un precio fijo pactado después, la línea queda como una nueva."""
+        dozen = self.env.ref('uom.product_uom_dozen')
+        cases = (
+            ('pieza', self.pricelist, {}, 70.0),
+            ('docena', self.pricelist, {'product_uom_id': dozen.id}, 840.0),
+            ('otra moneda', self._create_foreign_pricelist(), {}, 3.5),
+        )
+        for scope in ('specific', 'order'):
+            for name, pricelist, values, price in cases:
+                with self.subTest(name, scope=scope):
+                    products = self._create_product(f'A {name}', 100.0) | self._create_product(f'B {name}', 100.0)
+                    reward = self._create_program([{
+                        'discount': 20.0,
+                        'discount_applicability': scope,
+                        'discount_product_ids': [Command.set(products.ids if scope == 'specific' else [])],
+                    }]).reward_ids
+
+                    def quote():
+                        order = self.env['sale.order'].create({
+                            'partner_id': self.partner.id, 'pricelist_id': pricelist.id})
+                        return self.lines.create([
+                            {'order_id': order.id, 'product_id': product.id, **values} for product in products])
+
+                    lines = quote()
+                    # La promoción de pedido se pone y se quita en todas las líneas desde una sola.
+                    chosen = lines if scope == 'specific' else lines[0]
+                    for line in chosen:
+                        line.action_set_line_promotion(reward.id)
+                    self.assertEqual(lines.mapped('discount'), [20.0, 20.0])
+                    for product in products:
+                        self._create_rule(product, fixed_price=70.0)
+                    for line in chosen:
+                        line.action_set_line_promotion(False)
+
+                    for line, new_line in zip(lines, quote()):
+                        self.assertAlmostEqual(line.price_unit, price)
+                        self.assertEqual((line.discount, line.price_origin), (0.0, 'fixed_price'))
+                        self.assertFalse(line.promo_reward_id)
+                        self.assertEqual(self._agreed_line_values(line), self._agreed_line_values(new_line))
+
+    def test_fallback_difference_to_fixed_price_matches_real_change(self):
+        """El selector anuncia sin IVA lo que cambia el subtotal al volver al precio fijo."""
+        dozen = self.env.ref('uom.product_uom_dozen')
+        vat_included = self.env['account.tax'].create({
+            'name': 'IVA incluido 16 %',
+            'type_tax_use': 'sale',
+            'amount': 16.0,
+            'price_include_override': 'tax_included',
+        })
+        cases = (
+            ('pieza', 100.0, self.pricelist, {}, 10.0),
+            ('docena', 100.0, self.pricelist, {'product_uom_id': dozen.id}, 120.0),
+            ('otra moneda', 100.0, self._create_foreign_pricelist(), {}, 0.5),
+            ('IVA incluido', 116.0, self.pricelist, {'tax_ids': [Command.set(vat_included.ids)]}, 19.66),
+        )
+        for name, list_price, pricelist, values, difference in cases:
+            with self.subTest(name):
+                product = self._create_product(f'Aviso {name}', list_price)
+                order = self._create_order()
+                order.pricelist_id = pricelist
+                line = self.lines.create({'order_id': order.id, 'product_id': product.id, **values})
+                line._apply_line_promotion(self._create_program([{'discount': 20.0}]).reward_ids)
+                self._create_rule(product, fixed_price=70.0)
+
+                line.invalidate_recordset(['promo_available_info'])
+                self.assertAlmostEqual(line.promo_available_info['fallback']['difference'], difference)
+                before = line.price_subtotal
+                line._drop_line_promotion()
+                self.assertAlmostEqual(before - line.price_subtotal, difference)
+
+    def test_drop_promo_without_fixed_price_keeps_price_origin(self):
+        order = self._create_order()
+        line = self._create_line(order, self.product_agreement)
+        before = self._agreed_line_values(line)
+        line._apply_line_promotion(self._create_program([{'discount': 20.0}]).reward_ids)
+        line._drop_line_promotion()
+        self.assertEqual(self._agreed_line_values(line), before)
+
     def test_program_max_usage_enforced_strictly_under_all_roles(self):
         # El límite de usos se evalúa bajo sudo() para todos los roles
         program = self._create_program([{'discount': 20.0}])
@@ -1935,6 +2030,44 @@ class TestSaleComboPromotion(TransactionCase):
         self.assertAlmostEqual(order.amount_untaxed, 900.0, places=2)
         for line in items:
             self.assertFalse(line._is_listed_for_line_promotion())
+
+    def test_drop_combo_promo_to_fixed_price_updates_origin(self):
+        reward = self._create_program(10.0, 'Esp', self.package)
+        __, package_line, items = self._quote()
+        package_line.action_set_line_promotion(reward.id)
+        self.package_rule.write({'rule_type': 'fixed_price', 'fixed_price': 800.0, 'discount': 0.0})
+
+        package_line.action_set_line_promotion(False)
+        self._assert_combo(package_line, items, 0.0, 'fixed_price', 'Precio fijo')
+        self.assertAlmostEqual(sum(items.mapped('price_unit')), 800.0, places=2)
+        price = format_amount(self.env, 800.0, package_line.currency_id)
+        for line in package_line | items:
+            self.assertEqual(line.price_origin, 'combo_fixed_price')
+            self.assertIn(f'Precio fijo: {price}', line.price_origin_label)
+
+    def test_combo_fallback_difference_matches_real_change(self):
+        """La diferencia cuenta los extras del combo y los impuestos de cada producto."""
+        self.combos[0].combo_item_ids.extra_price = 58.0
+        vat = self.env['account.tax'].create([{
+            'name': f'IVA {mode}',
+            'type_tax_use': 'sale',
+            'amount': 16.0,
+            'price_include_override': mode,
+        } for mode in ('tax_included', 'tax_excluded')])
+        self.vinilica.taxes_id = vat[0]
+        self.rodillo.taxes_id = vat[1]
+        reward = self._create_program(20.0, 'Esp', self.package)
+        order, package_line, items = self._quote(qty=3.0)
+        package_line.action_set_line_promotion(reward.id)
+        self.package_rule.write({'rule_type': 'fixed_price', 'fixed_price': 700.0, 'discount': 0.0})
+        package_line.invalidate_recordset(['promo_available_info'])
+        difference = package_line.promo_available_info['fallback']['difference']
+
+        before = order.amount_untaxed
+        package_line.action_set_line_promotion(False)
+        self.assertAlmostEqual(sum(items.mapped('price_unit')), 758.0, places=2)
+        self.assertAlmostEqual(before - order.amount_untaxed, difference, places=2)
+        self.assertAlmostEqual(difference, 240.45, places=2)
 
     def test_combo_items_show_package_promo(self):
         reward = self._create_program(10.0, 'Esp', self.package)

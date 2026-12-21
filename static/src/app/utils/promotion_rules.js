@@ -5,8 +5,15 @@
  * Funciones puras: leen el pedido y sus líneas como los modelos del PDV y no escriben nada.
  */
 
+import { accountTaxHelpers } from "@account/helpers/account_tax";
 import { _t } from "@web/core/l10n/translation";
-import { isComboItem } from "@entintados_pdv/app/utils/combo_rules";
+import {
+    distributeComboPrice,
+    isComboItem,
+    isComboPackage,
+    splitComboLines,
+} from "@entintados_pdv/app/utils/combo_rules";
+import { roundProductPrice } from "@entintados_pdv/app/utils/pricelist_rules";
 import { agreementForLine } from "@entintados_pdv/app/utils/pricing_rules";
 import { formatOriginBadge } from "@entintados_pdv/app/utils/origin_badge";
 import { isTintedBase, tintBaseShare } from "@entintados_pdv/app/utils/tint_order";
@@ -432,6 +439,28 @@ function linesWithPrice(line) {
     return [line, ...(line.combo_line_ids || [])];
 }
 
+/** Importe sin IVA de la línea con otro precio y sin descuento, con sus impuestos. */
+function untaxedAmount(order, line, priceUnit) {
+    const baseLine = line.getBaseLine({ price_unit: priceUnit, discount: 0 });
+    accountTaxHelpers.add_tax_details_in_base_line(baseLine, order.company);
+    return order.currency.round(baseLine.tax_details.raw_total_excluded_currency);
+}
+
+/**
+ * Importe sin IVA de la línea con el precio fijo `price`, como `_promotion_fallback_hint` de
+ * Ventas: el de un combo se reparte entre sus productos, cada uno con sus extras e impuestos.
+ */
+function fixedPriceAmount(order, line, price) {
+    const prices = isComboPackage(line)
+        ? distributeComboPrice({ total: price, ...splitComboLines(line), rounding: order.currency })
+        : new Map([[line, price]]);
+    let amount = 0;
+    for (const [priceLine, unitPrice] of prices) {
+        amount += untaxedAmount(order, priceLine, roundProductPrice(order.models, unitPrice));
+    }
+    return amount;
+}
+
 /**
  * Lo que la estrella de la línea ofrece, con la forma de `promo_available_info` de Ventas
  * (`_compute_promo_available`): una opción por promoción con cuánto cambia el importe y, con
@@ -479,7 +508,7 @@ export function linePromotionInfo(order, line, options = {}) {
             const current = priceLines.reduce((sum, item) => sum + (Number(item.priceExcl) || 0), 0);
             fallback = {
                 label: agreement.originLabel || _t("Precio fijo"),
-                difference: round(current - (Number(agreement.price) || 0) * (Number(line.qty) || 0)),
+                difference: round(current - fixedPriceAmount(order, line, Number(agreement.price) || 0)),
             };
         } else {
             const withAgreement = agreement.type === "discount" || agreement.type === "base_fixed_price";
