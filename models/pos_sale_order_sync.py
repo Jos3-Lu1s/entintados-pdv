@@ -100,11 +100,16 @@ class PosOrderSaleSync(models.Model):
         for sale_line, pos_lines in items.items():
             sale_line = sale_line.with_env(SaleLine.env)
             if (sale_line.invoice_lines.filtered(lambda line: line.parent_state != 'cancel')
-                    or sale_line.move_ids.filtered(lambda move: move.state == 'done')
                     or (sale_line.pos_order_line_ids.order_id - self).filtered(lambda order: order.state != 'cancel')):
                 continue
             qty = sum(line.product_id.uom_id._compute_quantity(
                 line.qty, sale_line.product_uom_id, round=False) for line in pos_lines)
+            # Lo ya entregado conserva su cantidad: del ticket solo toma lo cobrado.
+            delivered = bool(sale_line.move_ids.filtered(lambda move: move.state == 'done'))
+            if delivered:
+                if draft:
+                    continue
+                qty = sale_line.product_uom_qty
             values = {pos_line._charged_sale_line_values(sale_line) for pos_line in pos_lines}
             if len(values) != 1:
                 if qty != sale_line.product_uom_qty:

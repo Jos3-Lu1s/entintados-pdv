@@ -211,6 +211,15 @@ class TestPosSaleOrderImport(TransactionCase):
         self.assertAlmostEqual(quote.amount_total, ticket.amount_total)
         self.assertEqual(quote.amount_unpaid, 0.0)
 
+    def test_delivered_line_takes_charged_price_and_keeps_its_quantity(self):
+        quote = self._quote(self.product)
+        quote.action_confirm()
+        sale_line = quote.order_line
+        self.assertEqual(sale_line.move_ids.mapped('state'), ['done'])
+        ticket = self._charge([self._pos_line(sale_line, 90.0, qty=1)])
+        self.assertEqual((sale_line.price_unit, sale_line.product_uom_qty), (90.0, 2.0))
+        self.assertAlmostEqual(quote.amount_unpaid, quote.amount_total - ticket.amount_total)
+
     def test_tinted_quotation_line_takes_charged_price_and_snapshot(self):
         quote = self._quote()
         snapshot = {'name': 'Rojo QA', 'base_id': self.product.id, 'base_only': True, 'unit_price': 200.0,
@@ -394,7 +403,7 @@ class TestPosSaleOrderImport(TransactionCase):
         self.assertEqual(self._available(colorants[0], location), 12)
         self.assertEqual(self._available(colorants[1], location), 14)
 
-    def test_refund_of_imported_tint_does_not_move_colorant_children(self):
+    def test_refund_of_imported_tint_restores_colorants_from_its_recipe(self):
         ticket, base, colorants, location = self._tinted_ticket()
         ticket._create_order_picking()
         base_line = ticket.lines.filtered(lambda line: not line.combo_parent_id)
@@ -417,9 +426,13 @@ class TestPosSaleOrderImport(TransactionCase):
         self.assertTrue(all(child._is_imported_tint_colorant() for child in refund_children))
         refund.state = 'paid'
         refund._create_order_picking()
-        self.assertEqual(refund.picking_ids.move_ids.product_id, base)
-        self.assertEqual(self._available(colorants[0], location), 12)
-        self.assertEqual(self._available(colorants[1], location), 14)
+        picking = refund.picking_ids
+        restored = picking._tint_consumption_moves()
+        self.assertEqual((picking.move_ids - restored).product_id, base)
+        self.assertEqual({move.product_id: move.quantity for move in restored},
+                         {colorants[0]: 8, colorants[1]: 6})
+        self.assertEqual(self._available(colorants[0], location), 20)
+        self.assertEqual(self._available(colorants[1], location), 20)
 
     # --- Precio original --------------------------------------------------
 
