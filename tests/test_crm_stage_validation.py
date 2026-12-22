@@ -28,6 +28,10 @@ class TestCrmStageValidation(TransactionCase):
         if not cls.stage_demo:
             cls.stage_demo = cls.env['crm.stage'].create({'name': 'Demo', 'stage_type': 'demo', 'sequence': 3})
 
+        # Las etapas estándar de Odoo comparten secuencia y quedarían intercaladas.
+        for sequence, stage in enumerate((cls.stage_new, cls.stage_visit, cls.stage_demo), start=-3):
+            stage.sequence = sequence
+
         cls.partner = cls.env['res.partner'].create({
             'name': 'Cliente Prueba CRM',
             'phone': '5512345678',
