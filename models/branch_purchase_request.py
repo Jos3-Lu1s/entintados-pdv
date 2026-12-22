@@ -833,7 +833,7 @@ class BranchPurchaseRequestLine(models.Model):
     route_purchase_id = fields.Many2one('purchase.order', string='Orden de compra', readonly=True, copy=False)
     route_purchase_state = fields.Selection(related='route_purchase_id.state')
     purchase_vendor_id = fields.Many2one('res.partner', string='Proveedor de compra', domain=[('is_supplier', '=', True)])
-    route_vendor_id = fields.Many2one(related='route_purchase_id.partner_id', string='Proveedor de compra')
+    route_vendor_id = fields.Many2one(related='route_purchase_id.partner_id', string='Proveedor de la orden')
     # The route domain only needs IDs. A relational field rechecks warehouse access
     # in the form's active-company context when Odoo caches its computed value.
     eligible_transfer_warehouse_ids = fields.Json(compute='_compute_eligible_transfer_warehouses')
