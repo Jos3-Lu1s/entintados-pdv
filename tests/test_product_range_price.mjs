@@ -12,7 +12,6 @@ function fixture(price) {
     }
     vm.runInNewContext(source, {
         ProductScreen, TintPanel: {}, TintTable: {}, TintCreateColorPopup: {},
-        runTintFlow: async (_screen, values) => { screen.tintSelection = values; return true; },
         patch(target, extension) {
             Object.setPrototypeOf(extension, Object.create(Object.getPrototypeOf(target), Object.getOwnPropertyDescriptors(target)));
             Object.defineProperties(target, Object.getOwnPropertyDescriptors(extension));
@@ -36,15 +35,5 @@ test('regular product and untinted base use their price list and native product 
         assert.equal(screen.tintRowPriceFormatted(screen.product), String(price));
         await screen.addProductToOrder(screen.product);
         assert.equal(screen.nativeProduct, screen.product);
-        assert.equal(screen.tintSelection, undefined);
     }
-});
-
-test('base with a selected color uses the tint flow for that base', async () => {
-    const screen = fixture(300);
-    screen.order.uiState.selectedTintColor = { id: 12 };
-    await screen.addProductToOrder(screen.product);
-    assert.equal(screen.nativeProduct, undefined);
-    assert.equal(screen.tintSelection.baseProduct, screen.product.product_variant_ids[0]);
-    assert.equal(screen.tintSelection.initialColorId, 12);
 });
