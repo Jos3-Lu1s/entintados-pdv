@@ -129,7 +129,8 @@ class CrmLeadChatter(models.Model):
         return super(CrmLeadChatter, localized)._message_track(fields_iter, initial_values_dict)
 
     def _track_get_fields(self):
-        return extra_tracking(self, super()._track_get_fields())
+        # El nombre es un campo calculado editable; extra_tracking omite los calculados.
+        return extra_tracking(self, super()._track_get_fields()) | {'name'}
 
     def _mail_track_get_field_sequence(self, fname):
         sequence = super()._mail_track_get_field_sequence(fname)
