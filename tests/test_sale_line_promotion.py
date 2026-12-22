@@ -1011,9 +1011,10 @@ class TestSaleLinePromotion(TransactionCase):
         self._create_program([{'discount': 20.0}])
         order = self._create_order()
         self._create_line(order)
-        accountant = new_test_user(self.env, login='contador_promo', groups='account.group_account_invoice')
-        self.assertFalse(self.env['loyalty.program'].with_user(accountant).has_access('read'))
-        self.assertEqual(order.with_user(accountant).promo_available_line_count, 1)
+        stock_user = new_test_user(self.env, login='almacen_promo', groups='stock.group_stock_user')
+        self.assertFalse(self.env['loyalty.program'].with_user(stock_user).has_access('read'))
+        self.env.invalidate_all()
+        self.assertEqual(order.with_user(stock_user).promo_available_line_count, 1)
 
     def test_view_decorations(self):
         arch = etree.fromstring(self.env['sale.order'].get_view(self.env.ref('sale.view_order_form').id)['arch'])
@@ -2083,7 +2084,10 @@ class TestSaleComboPromotion(TransactionCase):
                 'options': [{
                     'reward_id': reward.id,
                     'name': 'Esp',
+                    'target': f'Producto: {self.package.name}',
                     'discount': 10.0,
+                    'reward_discount': 10.0,
+                    'kind': 'specific',
                     'difference': 0.0,
                     'applied': True,
                     'scope': 'specific',

@@ -308,6 +308,8 @@ class TestAdvanceAccounting(AdvanceAccountingCommon):
             'partner_id': self.partner.id,
             'order_line': [Command.create({'product_id': product.id, 'product_qty': 10, 'price_unit': 100})],
         })
+        # Solo los almacenes con rol de recepción pueden recibir compras.
+        order.picking_type_id.warehouse_id.purchase_receipt_role = 'principal'
         order.button_confirm()
         action = self.env['purchase.advance.invoice'].create({
             'purchase_id': order.id, 'amount_type': 'percentage', 'percentage': 30,
