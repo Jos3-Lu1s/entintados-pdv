@@ -203,7 +203,7 @@ class TestPosSaleOrderImport(TransactionCase):
             lambda message: 'Precios actualizados con lo cobrado en el ticket' in message.body))
 
     def test_confirmed_quotation_without_invoice_takes_charged_prices(self):
-        quote = self._quote(self.product)
+        quote = self._quote(self._product('Servicio traer cotización QA', 100.0, type='service'))
         quote.action_confirm()
         self.assertEqual(quote.state, 'sale')
         ticket = self._charge([self._pos_line(quote.order_line, 90.0)])
@@ -211,14 +211,40 @@ class TestPosSaleOrderImport(TransactionCase):
         self.assertAlmostEqual(quote.amount_total, ticket.amount_total)
         self.assertEqual(quote.amount_unpaid, 0.0)
 
-    def test_delivered_line_takes_charged_price_and_keeps_its_quantity(self):
-        quote = self._quote(self.product)
+    def _delivered_quote(self):
+        """Pedido confirmado y entregado desde Ventas, con 10 piezas en existencia antes de entregar."""
+        product = self._product('Almacenable traer cotización QA', 100.0, is_storable=True)
+        location = self.config.picking_type_id.default_location_src_id
+        self.env['stock.quant']._update_available_quantity(product, location, 10)
+        quote = self._quote(product)
         quote.action_confirm()
+        self.assertEqual(quote.order_line.move_ids.mapped('state'), ['done'])
+        self.assertEqual(self._available(product, location), 8)
+        return quote, product, location
+
+    def test_charging_an_order_delivered_from_sales_is_rejected(self):
+        quote, product, location = self._delivered_quote()
+        # `assertRaises` revierte lo escrito, como la petición rechazada.
+        with self.assertRaises(UserError) as error:
+            self._charge([self._pos_line(quote.order_line, 90.0)])
+        self.assertIn('se confirmó en Ventas mientras estaba abierto', str(error.exception))
+        self.assertEqual(self._available(product, location), 8)
+        self.assertEqual(quote.order_line.qty_delivered, 2)
+        self.assertEqual(quote.order_line.price_unit, 100.0)
+        self.assertFalse(quote.order_line.pos_order_line_ids)
+
+    def test_returned_delivery_can_be_charged_and_keeps_its_quantity(self):
+        quote, product, location = self._delivered_quote()
         sale_line = quote.order_line
-        self.assertEqual(sale_line.move_ids.mapped('state'), ['done'])
-        ticket = self._charge([self._pos_line(sale_line, 90.0, qty=1)])
+        wizard = self.env['stock.return.picking'].create({'picking_id': quote.picking_ids.id})
+        wizard.product_return_moves.quantity = 2
+        returned = wizard._create_return()
+        returned.move_ids.write({'quantity': 2, 'picked': True})
+        returned.with_context(skip_stock_return_credit=True)._action_done()
+        self.assertEqual(self._available(product, location), 10)
+        self._charge([self._pos_line(sale_line, 90.0)])
+        self.assertEqual(self._available(product, location), 8)
         self.assertEqual((sale_line.price_unit, sale_line.product_uom_qty), (90.0, 2.0))
-        self.assertAlmostEqual(quote.amount_unpaid, quote.amount_total - ticket.amount_total)
 
     def test_tinted_quotation_line_takes_charged_price_and_snapshot(self):
         quote = self._quote()

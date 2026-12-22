@@ -23,9 +23,33 @@ class PosOrderSaleSync(models.Model):
     def _process_saved_order(self, draft):
         self.ensure_one()
         save_quotation = self.env.context.get('pos_save_quotation_uuid') == self.uuid
+        if self.state != 'cancel' and not self.is_refund and not draft:
+            self._check_sale_not_delivered()
         if self.state != 'cancel' and not self.is_refund and (not draft or save_quotation):
             self._sync_pos_sale_changes(draft)
         return super()._process_saved_order(draft)
+
+    def _check_sale_not_delivered(self):
+        """Rechaza cobrar lo que Ventas ya entregó: el ticket genera su propia salida.
+
+        La carga en la caja ya lo impide; esto cubre el pedido que se confirma en Ventas con la
+        cotización abierta en la caja.
+        """
+        self.ensure_one()
+        sale_lines = self.lines.filtered(lambda line: line.qty > 0).sale_order_line_id
+        if not sale_lines:
+            return
+        self.env['res.company']._with_locked_records(sale_lines.order_id)
+        sale_lines.invalidate_recordset(['move_ids'])
+        delivered = sale_lines.sudo().filtered(lambda line: line._has_net_delivery())
+        if delivered:
+            raise UserError(_(
+                'El pedido %(orders)s se confirmó en Ventas mientras estaba abierto en la caja y su material '
+                'ya se entregó: %(products)s. No se registró el cobro. Quita la cotización del ticket y '
+                'cobra el pedido desde Ventas.',
+                orders=', '.join(delivered.order_id.mapped('name')),
+                products=', '.join(delivered.product_id.mapped('display_name')),
+            ))
 
     def _sync_pos_sale_changes(self, draft):
         self.ensure_one()
@@ -206,6 +230,22 @@ class SaleOrderPosPendingBalance(models.Model):
             paid = sum(-line.price_subtotal_incl if line.order_id.is_refund else line.price_subtotal_incl
                        for line in pos_lines if line.order_id.state in ('paid', 'done', 'invoiced'))
             order.amount_unpaid = max(order.amount_total - invoiced - paid - order.amount_paid, 0.0)
+
+
+class SaleOrderLinePosDelivery(models.Model):
+    _inherit = 'sale.order.line'
+
+    def _has_net_delivery(self):
+        """La línea tiene material entregado por Ventas que no se ha devuelto."""
+        self.ensure_one()
+        quantity = 0
+        for move in self.move_ids.filtered(lambda move: move.state == 'done'):
+            moved = move.product_uom._compute_quantity(move.quantity, self.product_uom_id, round=False)
+            if move.location_dest_id.usage == 'customer':
+                quantity += moved
+            elif move.location_id.usage == 'customer':
+                quantity -= moved
+        return self.product_uom_id.compare(quantity, 0) > 0
 
 
 class PosOrderLineSaleSync(models.Model):
