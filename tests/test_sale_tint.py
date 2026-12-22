@@ -1,5 +1,5 @@
 from odoo import Command
-from odoo.exceptions import UserError, ValidationError
+from odoo.exceptions import ValidationError
 from odoo.tests import Form
 from odoo.tests.common import TransactionCase, new_test_user, tagged
 from odoo.tools import format_amount
@@ -570,6 +570,7 @@ class TestSaleTint(TransactionCase):
         self.assertEqual(line.price_unit, 112)
 
     def test_pricelist_change_in_form_reprices_tint(self):
+        self.env.user.group_ids |= self.env.ref('product.group_product_pricelist')
         order = self._order()
         line = order._apply_tint(self.formula, self.base, 1)
         pricelist, rule = self._half_price_pricelist()
@@ -947,14 +948,26 @@ class TestSaleTint(TransactionCase):
         self.assertEqual(self._qty(self.base, location), 98)
         self.assertEqual(self._qty(self.colorant, location), 76)
 
-    def test_colorant_shortage_blocks_confirmation(self):
-        order, location = self._prepare_delivery(colorant_stock=0, confirm=False)
-        with self.assertRaises(UserError), self.cr.savepoint():
-            order.action_confirm()
-        self.assertIn(order.state, ('draft', 'sent'))
+    def test_colorant_shortage_leaves_delivery_waiting(self):
+        order, location = self._prepare_delivery(colorant_stock=0)
+        self.assertEqual(order.state, 'sale')
+        self.assertTrue(order.delivery_waiting_stock)
+        self.assertFalse(order.picking_ids)
         self.assertEqual(self._qty(self.base, location), 100)
-        self.assertFalse(self.env['stock.move'].search([
-            ('product_id', '=', self.colorant.id), ('state', '=', 'done')]))
+        request = self.env['branch.purchase.request'].search([('sale_order_id', '=', order.id)])
+        self.assertEqual(request.line_ids.mapped(lambda line: (line.product_id, line.quantity)), [(self.colorant, 24)])
+
+        order.action_release_waiting_delivery()
+        self.assertTrue(order.delivery_waiting_stock)
+        self.assertFalse(order.picking_ids)
+
+        self.env['stock.quant']._update_available_quantity(self.colorant, location, 100)
+        self.env.invalidate_all()
+        order.action_release_waiting_delivery()
+        self.assertFalse(order.delivery_waiting_stock)
+        self.assertEqual(order.picking_ids.state, 'done')
+        self.assertEqual(self._qty(self.base, location), 98)
+        self.assertEqual(self._qty(self.colorant, location), 76)
 
     def test_delivery_keeps_snapshot_after_formula_changes(self):
         order, location = self._prepare_delivery(confirm=False)
