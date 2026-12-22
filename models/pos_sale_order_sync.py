@@ -86,15 +86,19 @@ class PosOrderSaleSync(models.Model):
             sale_line = by_product.get(line.product_id.id)
             if sale_line and (not line.sale_order_origin_id or line.sale_order_origin_id == sale_order):
                 line.write({'sale_order_line_id': sale_line.id, 'sale_order_origin_id': sale_order.id})
-        linked = lines.filtered(lambda line: line.sale_order_line_id.order_id == sale_order
-                                and line.sale_order_line_id.product_id == line.product_id
-                                and not line.sale_order_line_id.is_downpayment
-                                and not line.sale_order_line_id.display_type)
+        # Los productos de un combo llevan su precio; van después de su paquete, que al escribirse
+        # les copia acuerdo y cantidad.
+        combo_items = lines.combo_line_ids.filtered(lambda line: line.qty > 0 and line.combo_item_id)
+        linked = (lines | combo_items).filtered(
+            lambda line: line.sale_order_line_id.order_id == sale_order
+            and line.sale_order_line_id.product_id == line.product_id
+            and not line.sale_order_line_id.is_downpayment
+            and not line.sale_order_line_id.display_type)
         items = linked.grouped('sale_order_line_id')
         previous_notes = self.env.context.get('previous_pos_sale_notes', {})
         updated, conflicting = [], []
         for sale_line, pos_lines in items.items():
-            sale_line = SaleLine.browse(sale_line.id)
+            sale_line = sale_line.with_env(SaleLine.env)
             if (sale_line.invoice_lines.filtered(lambda line: line.parent_state != 'cancel')
                     or sale_line.move_ids.filtered(lambda move: move.state == 'done')
                     or (sale_line.pos_order_line_ids.order_id - self).filtered(lambda order: order.state != 'cancel')):

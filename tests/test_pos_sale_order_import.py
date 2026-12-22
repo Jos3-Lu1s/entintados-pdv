@@ -16,8 +16,10 @@ class TestPosSaleOrderImport(TransactionCase):
         cls.pricelist = cls.env['product.pricelist'].create({
             'name': 'Tarifa traer cotización QA', 'currency_id': cls.env.company.currency_id.id,
         })
-        cash_journal = cls.env['account.journal'].search([
-            ('type', '=', 'cash'), ('company_id', '=', cls.env.company.id)], limit=1)
+        # Diario propio: sin diario, Odoo trata el método de pago como cuenta de cliente.
+        cash_journal = cls.env['account.journal'].create({
+            'name': 'Efectivo traer cotización QA', 'code': 'TCQA', 'type': 'cash',
+        })
         cls.cash = cls.env['pos.payment.method'].create({
             'name': 'Efectivo traer cotización QA', 'journal_id': cash_journal.id,
         })
