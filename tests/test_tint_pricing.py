@@ -581,6 +581,7 @@ class TestTintPricelistPrice(TransactionCase):
         self.assertEqual(line.price_unit, 500)
 
     def test_partner_change_reprices_price_and_discount(self):
+        self.env.user.group_ids |= self.env.ref('product.group_product_pricelist')
         self._rule(percent_price=10)
         other = self.env['res.partner'].create({
             'name': 'Cliente acuerdo entintado', 'is_customer': True, 'phone': '5512340001',
