@@ -1785,6 +1785,9 @@ class TestPartnerDiscountHierarchy(TransactionCase):
 
     def _create_order_with_posted_down_payment(self, amount):
         """Pedido confirmado P × 10 a 100, sin impuestos, con un anticipo fijo publicado."""
+        # Sin producto previo: uno ligado a otras cuentas impediría preparar la configuración.
+        self.env.company.advance_product_id = False
+        self.env.company.action_setup_advance_accounts()
         product = self.templates.create({
             'name': 'Producto Anticipo',
             'list_price': 100.0,
