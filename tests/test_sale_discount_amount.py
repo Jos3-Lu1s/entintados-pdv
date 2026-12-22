@@ -248,7 +248,7 @@ class TestSaleDiscountAmount(TransactionCase):
         self._create_line(order, discount=10.0)
         self.assertEqual(order.amount_before_discount, 300.0)
 
-        # Cada una descuenta 0.004: el total las redondea a 0 y el nativo las acumula.
+        # Cada una descuenta 0.004, que se redondea a 0; el subtotal sí acumula esas fracciones.
         for index in range(3):
             rounding_product = self._create_product(f'Ajuste Redondeo {index}', 1.04)
             self._create_line(order, rounding_product, 1.0, 0.4)
@@ -256,7 +256,11 @@ class TestSaleDiscountAmount(TransactionCase):
         self.assertEqual(order.amount_discount, 30.0)
         self.assertEqual(order.amount_untaxed, 273.11)
         self.assertEqual(order.amount_before_discount, 303.11)
-        self.assertEqual(order.currency_id.round(order.amount_undiscounted), 303.13)
+        # Con el importe nativo la resta de la tabla de totales no cuadraría.
+        self.assertNotEqual(
+            order.currency_id.round(order.amount_undiscounted - order.amount_discount),
+            order.amount_untaxed,
+        )
 
     def test_before_discount_recomputes_on_change(self):
         order = self._create_order()
@@ -292,17 +296,32 @@ class TestSaleDiscountAmount(TransactionCase):
         blocks = extension.findall('t')
         self.assertEqual(
             [block.find('tr').get('name') for block in blocks],
-            ['amount_before_discount', 'amount_discount'],
+            ['amount_before_discount', 'amount_discount', 'amount_promotion'],
+        )
+        # Las promociones tienen su propia fila: se restan para no mostrarlas dos veces.
+        self.assertEqual(
+            [block.xpath('./tr/td[2]/span/@t-out') for block in blocks],
+            [
+                ['formatMonetary(props.record.data.amount_before_discount)'],
+                ['formatMonetary(props.record.data.amount_discount - (props.record.data.amount_promotion || 0))'],
+                ['formatMonetary(props.record.data.amount_promotion)'],
+            ],
+        )
+        # En cotización las filas de descuento se ven aunque estén en cero.
+        discount_condition = (
+            "props.record.resModel === 'sale.order' and (props.record.data.amount_discount"
+            " or (['draft', 'sent'].includes(props.record.data.state)"
+            " and props.record.data.amount_discount !== undefined))"
         )
         self.assertEqual(
-            blocks[1].xpath('./tr/td[2]/span/@t-out'),
-            ['formatMonetary(props.record.data.amount_discount)'],
+            [block.get('t-if') for block in blocks],
+            [
+                discount_condition,
+                discount_condition,
+                "props.record.resModel === 'sale.order' and props.record.data.amount_promotion",
+            ],
         )
         for block in blocks:
-            self.assertEqual(
-                block.get('t-if'),
-                "props.record.resModel === 'sale.order' and props.record.data.amount_discount",
-            )
             self.assertEqual(len(block.findall('tr')), 1)
             self.assertEqual(block.xpath('./tr/td[1]/@class'), ['o_td_label'])
             self.assertEqual(block.xpath('./tr/td[1]/label/@class'), ['o_form_label o_tax_total_label'])
@@ -328,7 +347,7 @@ class TestSaleDiscountAmount(TransactionCase):
         column = arch.xpath("//xpath[@expr=\"//list/field[@name='discount']\"]/field[@name='discount_amount']")
         self.assertEqual(len(column), 1)
         self.assertEqual(column[0].get('groups'), group)
-        self.assertEqual(column[0].get('optional'), 'show')
+        self.assertFalse(column[0].get('optional'), 'La columna siempre está visible')
 
         total = arch.xpath("//field[@name='amount_discount']")
         self.assertEqual(len(total), 1)
