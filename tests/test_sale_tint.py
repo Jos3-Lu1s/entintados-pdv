@@ -303,8 +303,9 @@ class TestSaleTint(TransactionCase):
         order._recompute_pricing_rules()
         self.assertEqual(order.amount_untaxed, 224)
         self.assertEqual(line._tint_recipe()['doses'][0]['points'], 12)
-        with self.assertRaises(ValidationError), self.cr.savepoint():
-            line.product_uom_qty = 3
+        for values in ({'price_unit': 1}, {'discount': 10}, {'name': 'Otro'}, {'tint_container_qty': 3}):
+            with self.assertRaises(ValidationError), self.cr.savepoint():
+                line.write(values)
 
     def test_tint_line_price_origin_is_tint(self):
         line = self._order()._apply_tint(self.formula, self.base, 1)
@@ -359,6 +360,175 @@ class TestSaleTint(TransactionCase):
 
         self.assertEqual(order._apply_tint(self.formula, self.base, 1).price_unit, 224)
         self.assertAlmostEqual(order._apply_tint(self.formula, self.base, 2).price_unit, 201.6)
+
+    # --- Cambio de envases en la línea -------------------------------------
+
+    def test_container_change_reprices_like_new_tint(self):
+        order = self._order()
+        line = order._apply_tint(self.formula, self.base, 1)
+
+        line.product_uom_qty = 3
+
+        new = order._apply_tint(self.formula, self.base, 3)
+        self.assertEqual(line.product_uom_qty, 3)
+        self.assertEqual(line.tint_container_qty, 3)
+        self.assertEqual(line.price_unit, new.price_unit)
+        self.assertEqual(line.price_origin, new.price_origin)
+        self.assertEqual(line.price_origin_label, new.price_origin_label)
+        self.assertEqual(line.price_subtotal, new.price_subtotal)
+
+    def test_container_change_in_form_shows_new_price_before_saving(self):
+        pricelist, rule = self._tint_pricelist(percent_price=10, min_quantity=3)
+        order = self._pricelist_order(pricelist)
+        line = order._apply_tint(self.formula, self.base, 1)
+
+        with Form(order) as order_form:
+            with order_form.order_line.edit(0) as line_form:
+                line_form.product_uom_qty = 3
+                self.assertAlmostEqual(line_form.price_unit, 201.6)
+                self.assertAlmostEqual(line_form.price_subtotal, 604.8)
+                self.assertEqual(line_form.price_origin, 'tint_pricelist')
+        self.assertEqual(line.tint_container_qty, 3)
+        self.assertAlmostEqual(line.price_unit, 201.6)
+        self.assertEqual(line.tint_snapshot['pricelist_rule_id'], rule.id)
+        self.assertAlmostEqual(order.amount_untaxed, 604.8)
+
+    def test_container_change_ignores_prices_sent_by_client(self):
+        pricelist, _rule = self._tint_pricelist(percent_price=10, min_quantity=3)
+        order = self._pricelist_order(pricelist)
+        line = order._apply_tint(self.formula, self.base, 1)
+
+        order.write({'order_line': [Command.update(line.id, {
+            'product_uom_qty': 3, 'price_unit': 1, 'technical_price_unit': 1, 'discount': 50,
+            'price_origin': 'manual', 'price_origin_label': 'Otro',
+        })]})
+        self.assertEqual(line.tint_container_qty, 3)
+        self.assertAlmostEqual(line.price_unit, 201.6)
+        self.assertEqual(line.discount, 0)
+        self.assertEqual(line.price_origin, 'tint_pricelist')
+        self.assertEqual(line.price_origin_label, line.tint_snapshot['price_origin_label'])
+
+    def test_tint_line_fields_readonly_in_form(self):
+        order = self._order()
+        self.env['sale.order.line'].create({'order_id': order.id, 'product_id': self.base.id, 'product_uom_qty': 1})
+        order._apply_tint(self.formula, self.base, 1)
+
+        with Form(order) as order_form:
+            with order_form.order_line.edit(1) as tint_form:
+                for field, value in (('price_unit', 1), ('discount', 10), ('name', 'Otro'),
+                                     ('product_id', self.colorant)):
+                    with self.assertRaises(AssertionError, msg=field):
+                        setattr(tint_form, field, value)
+                tint_form.product_uom_qty = 2
+            with order_form.order_line.edit(0) as plain_form:
+                plain_form.name = 'Base sin entintar'
+                plain_form.product_uom_qty = 2
+        self.assertEqual(order.order_line.mapped('product_uom_qty'), [2, 2])
+
+    def test_tint_line_fields_readonly_in_list(self):
+        arch = self.env.ref('sale.view_order_form')._get_combined_arch()
+        lines = arch.xpath("//field[@name='order_line']/list")[0]
+        for field in ('product_id', 'product_template_id', 'name', 'product_uom_id', 'price_unit', 'discount'):
+            readonly = lines.xpath("field[@name='%s']" % field)[0].get('readonly') or ''
+            self.assertIn('tint_display_name', readonly, field)
+        quantity = lines.xpath("field[@name='product_uom_qty']")[0].get('readonly') or ''
+        self.assertIn("tint_display_name and (parent.state not in ('draft', 'sent')", quantity)
+
+    def test_tint_quantity_readonly_in_confirmed_order(self):
+        order = self._order()
+        order._apply_tint(self.formula, self.base, 1)
+        location = order.warehouse_id.lot_stock_id
+        self.env['stock.quant']._update_available_quantity(self.base, location, 1)
+        self.env['stock.quant']._update_available_quantity(self.colorant, location, 12)
+        order.action_confirm()
+        if order.locked:
+            order.action_unlock()
+
+        with Form(order) as order_form:
+            with order_form.order_line.edit(0) as tint_form:
+                with self.assertRaises(AssertionError):
+                    tint_form.product_uom_qty = 3
+
+    def test_container_change_follows_rule_min_quantity(self):
+        pricelist, rule = self._tint_pricelist(percent_price=10, min_quantity=3)
+        order = self._pricelist_order(pricelist)
+        line = order._apply_tint(self.formula, self.base, 1)
+        self.assertEqual(line.price_unit, 224)
+
+        line.product_uom_qty = 3
+        self.assertAlmostEqual(line.price_unit, 201.6)
+        self.assertEqual(line.tint_snapshot['pricelist_rule_id'], rule.id)
+        self.assertEqual(line.price_origin, 'tint_pricelist')
+
+        line.product_uom_qty = 2
+        self.assertEqual(line.price_unit, 224)
+        self.assertFalse(line.tint_snapshot['pricelist_rule_id'])
+        self.assertEqual(line.price_origin, 'tint')
+
+    def test_container_change_rejects_invalid_quantity(self):
+        line = self._order()._apply_tint(self.formula, self.base, 1)
+        for quantity in (2.5, 0, -1):
+            with self.assertRaises(ValidationError) as error, self.cr.savepoint():
+                line.product_uom_qty = quantity
+            self.assertEqual(error.exception.args[0], 'Indica un número entero de envases mayor que cero.')
+        self.assertEqual(line.product_uom_qty, 1)
+        self.assertEqual(line.tint_container_qty, 1)
+
+    def test_container_change_only_in_unlocked_quotation(self):
+        order = self._order()
+        line = order._apply_tint(self.formula, self.base, 1)
+        location = order.warehouse_id.lot_stock_id
+        self.env['stock.quant']._update_available_quantity(self.base, location, 1)
+        self.env['stock.quant']._update_available_quantity(self.colorant, location, 12)
+        order.action_confirm()
+        message = 'Solo se pueden cambiar los envases de un entintado en una cotización sin bloquear.'
+
+        with self.assertRaises(ValidationError) as error, self.cr.savepoint():
+            line.product_uom_qty = 3
+        self.assertEqual(error.exception.args[0], message)
+        order.action_lock()
+        with self.assertRaises(ValidationError) as error, self.cr.savepoint():
+            line.product_uom_qty = 3
+        self.assertEqual(error.exception.args[0], message)
+        self.assertEqual(line.tint_container_qty, 1)
+        self.assertEqual(line.price_unit, 224)
+
+    def test_same_containers_in_confirmed_order_change_nothing(self):
+        order = self._order()
+        line = order._apply_tint(self.formula, self.base, 2)
+        location = order.warehouse_id.lot_stock_id
+        self.env['stock.quant']._update_available_quantity(self.base, location, 2)
+        self.env['stock.quant']._update_available_quantity(self.colorant, location, 24)
+        order.action_confirm()
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'product_id': self.base.id, 'applied_on': '0_product',
+            'tint_color_id': self.color.id, 'rule_type': 'discount', 'discount': 10,
+        })
+
+        line.write({'product_uom_qty': 2, 'sequence': 99})
+        order.write({'order_line': [Command.update(line.id, {'product_uom_qty': 2})]})
+        self.assertEqual(line.sequence, 99)
+        self.assertEqual(line.discount, 0)
+        self.assertEqual(line.price_subtotal, 448)
+        self.assertEqual(order.amount_untaxed, 448)
+
+    def test_container_change_keeps_price_without_list_prices(self):
+        from odoo.addons.entintados_pdv.models.sale_tint import _TINT_OPERATION
+        pricelist, _rule = self._tint_pricelist(percent_price=10, min_quantity=3)
+        order = self._pricelist_order(pricelist)
+        line = order._apply_tint(self.formula, self.base, 1)
+        snapshot = dict(line.tint_snapshot)
+        snapshot.pop('base_list_price')
+        snapshot.pop('colorants_list_price')
+        line.with_context(_tint_operation=_TINT_OPERATION).write({'tint_snapshot': snapshot})
+        origin, label = line.price_origin, line.price_origin_label
+
+        line.product_uom_qty = 3
+        self.assertEqual(line.tint_container_qty, 3)
+        self.assertEqual(line.price_unit, 224)
+        self.assertEqual(line.price_origin, origin)
+        self.assertEqual(line.price_origin_label, label)
+        self.assertEqual(line.price_subtotal, 672)
 
     # --- Recálculo con la tarifa y el cliente del pedido ------------------
 

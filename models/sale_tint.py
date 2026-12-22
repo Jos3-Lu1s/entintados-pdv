@@ -23,6 +23,16 @@ _TINT_REPRICED_FIELDS = _TINT_CONTROLLED_FIELDS | {
 }
 
 
+def _is_tint_containers(quantity):
+    return (not isinstance(quantity, bool) and isinstance(quantity, (int, float))
+            and math.isfinite(quantity) and quantity > 0 and quantity == int(quantity))
+
+
+def _check_tint_containers(quantity):
+    if not _is_tint_containers(quantity):
+        raise ValidationError(_('Indica un número entero de envases mayor que cero.'))
+
+
 def _tint_base_share(base_list_price, colorants_list_price):
     """Parte de la base en el precio de lista de un entintado; 0 con lista total 0."""
     base = base_list_price or 0.0
@@ -48,12 +58,7 @@ class SaleOrder(models.Model):
             )
 
     def _editable_tints_for_range(self):
-        editable = self.filtered(lambda order: order.state in ('draft', 'sent') and not order.locked)
-        return editable.order_line._tint_lines().filtered(
-            lambda line: not line.qty_invoiced and not line.qty_delivered
-            and not line.sudo().invoice_lines.filtered(lambda invoice_line: invoice_line.parent_state != 'cancel')
-            and not line.sudo().pos_order_line_ids.order_id.filtered(lambda order: order.state in ('paid', 'done', 'invoiced'))
-        )
+        return self.order_line._tint_lines().filtered(lambda line: line._is_editable_tint())
 
     def action_apply_tint_price_ranges(self):
         self.check_access('write')
@@ -87,14 +92,16 @@ class SaleOrder(models.Model):
     def write(self, vals):
         # Al cambiar el cliente o la tarifa en el formulario, el onchange ya mostró los
         # entintados recalculados; sus valores no se aceptan del cliente web y se recalculan aquí.
+        # Lo mismo al cambiar los envases de un entintado: solo se acepta la cantidad.
         reprice = bool(vals.keys() & {'partner_id', 'pricelist_id'})
-        if reprice and vals.get('order_line'):
+        if vals.get('order_line'):
             tint_ids = set(self.order_line._tint_lines().ids)
             commands = []
             for command in vals['order_line']:
-                if command[0] == 1 and command[1] in tint_ids:
+                if (command[0] == 1 and command[1] in tint_ids
+                        and (reprice or 'product_uom_qty' in command[2])):
                     values = {key: value for key, value in command[2].items()
-                              if key not in _TINT_REPRICED_FIELDS}
+                              if key not in _TINT_REPRICED_FIELDS or key == 'product_uom_qty'}
                     if not values:
                         continue
                     command = (1, command[1], values)
@@ -105,40 +112,15 @@ class SaleOrder(models.Model):
             self._reprice_tints()
         return res
 
-    def _reprice_tints(self):
-        """Recalcula los entintados editables con la tarifa, el cliente y la posición fiscal
-        vigentes, a partir de los precios de lista guardados al agregarlos."""
-        for line in self._editable_tints_for_range():
-            snapshot = line.tint_snapshot
-            if 'base_list_price' not in snapshot:
-                continue
-            order = line.order_id
-            details = order._tint_price_from_list(
-                line.product_id, line.tint_container_qty or line.product_uom_qty,
-                snapshot['base_list_price'], snapshot['colorants_list_price'],
-                self.env['tint.color'].browse(snapshot.get('color_id') or []))
-            origin, origin_label, chain = order._tint_price_origin(details)
-            values = {
-                'tint_snapshot': dict(
-                    snapshot, unit_price=details['price'], pricelist_id=order.pricelist_id.id,
-                    pricelist_rule_id=details['pricelist_rule_id'], pricelist_label=details['pricelist_label'],
-                    pricelist_fixed=details['status'] == 'pricelist_fixed',
-                    base_fixed_price=details['base_fixed_price'],
-                    price_origin=origin, price_origin_label=origin_label, price_origin_chain=chain),
-                'price_unit': details['price'],
-                'technical_price_unit': details['price'],
-                'price_origin': origin,
-                'price_origin_label': origin_label,
-            }
-            # El acuerdo del cliente vigente: una promoción se conserva salvo ante un precio fijo
-            # (del entintado o de su base), que no admite promociones.
-            if not line.promo_reward_id or line._tint_agreement_blocks_promotion():
-                values.update(line._promotion_fallback_values())
-            if line.id != line._origin.id:
-                # Formulario: la línea es un registro nuevo del onchange.
-                line.update(values)
-            else:
-                line.with_context(_tint_operation=_TINT_OPERATION, skip_manual_discount_breakdown=True).write(values)
+    def _reprice_tints(self, lines=None):
+        """Recalcula los entintados editables (o solo ``lines``) con la tarifa, el cliente, la
+        posición fiscal y los envases vigentes, a partir de los precios de lista guardados al
+        agregarlos."""
+        tints = self._editable_tints_for_range()
+        if lines is not None:
+            tints &= lines
+        for line in tints:
+            line._reprice_tint()
 
     def action_confirm(self):
         self._apply_tint_price_ranges()
@@ -361,8 +343,7 @@ class SaleOrder(models.Model):
         self.invalidate_recordset(['state', 'order_line'])
         if self.state not in ('draft', 'sent') or self.locked:
             raise ValidationError(_('Solo se puede agregar un entintado en una cotización sin bloquear.'))
-        if not math.isfinite(quantity) or quantity <= 0 or quantity != int(quantity):
-            raise ValidationError(_('Indica un número entero de envases mayor que cero.'))
+        _check_tint_containers(quantity)
         formula.check_access('read')
         base.check_access('read')
         if (not formula.active or not formula.color_id.active or not formula.line_ids
@@ -614,10 +595,94 @@ class SaleOrderLine(models.Model):
 
     def write(self, vals):
         if self.env.context.get('_tint_operation') is not _TINT_OPERATION:
+            tinted = self.filtered('tint_snapshot')
             if {'tint_snapshot', 'tint_container_qty'} & vals.keys() or (
-                    _TINT_CONTROLLED_FIELDS & vals.keys() and self.filtered('tint_snapshot')):
+                    (_TINT_CONTROLLED_FIELDS - {'product_uom_qty'}) & vals.keys() and tinted):
                 raise ValidationError(_('No se pueden modificar los envases ni los componentes de un entintado agregado.'))
+            if 'product_uom_qty' in vals and tinted:
+                return self._write_tint_containers(vals, tinted)
         return super().write(vals)
+
+    def _is_editable_tint(self):
+        """Entintado de una cotización sin bloquear que aún no se entrega, factura ni cobra en
+        el PDV: el único que se recalcula."""
+        self.ensure_one()
+        order = self.order_id
+        return bool(
+            self.tint_snapshot and order.state in ('draft', 'sent') and not order.locked
+            and not self.qty_invoiced and not self.qty_delivered
+            and not self.sudo().invoice_lines.filtered(lambda invoice_line: invoice_line.parent_state != 'cancel')
+            and not self.sudo().pos_order_line_ids.order_id.filtered(lambda pos_order: pos_order.state in ('paid', 'done', 'invoiced'))
+        )
+
+    def _reprice_tint(self):
+        """Recalcula el entintado con la tarifa, el cliente, la posición fiscal y los envases
+        del pedido, a partir de los precios de lista guardados al agregarlo. Una receta sin esos
+        precios (creada en el PDV) conserva el suyo."""
+        self.ensure_one()
+        snapshot = self.tint_snapshot
+        if 'base_list_price' not in snapshot:
+            return
+        order = self.order_id
+        details = order._tint_price_from_list(
+            self.product_id, self.tint_container_qty or self.product_uom_qty,
+            snapshot['base_list_price'], snapshot['colorants_list_price'],
+            self.env['tint.color'].browse(snapshot.get('color_id') or []))
+        origin, origin_label, chain = order._tint_price_origin(details)
+        values = {
+            'tint_snapshot': dict(
+                snapshot, unit_price=details['price'], pricelist_id=order.pricelist_id.id,
+                pricelist_rule_id=details['pricelist_rule_id'], pricelist_label=details['pricelist_label'],
+                pricelist_fixed=details['status'] == 'pricelist_fixed',
+                base_fixed_price=details['base_fixed_price'],
+                price_origin=origin, price_origin_label=origin_label, price_origin_chain=chain),
+            'price_unit': details['price'],
+            'technical_price_unit': details['price'],
+            'price_origin': origin,
+            'price_origin_label': origin_label,
+        }
+        # El acuerdo del cliente vigente: una promoción se conserva salvo ante un precio fijo
+        # (del entintado o de su base), que no admite promociones.
+        if not self.promo_reward_id or self._tint_agreement_blocks_promotion():
+            values.update(self._promotion_fallback_values())
+        if self.id != self._origin.id:
+            # Formulario: la línea es un registro nuevo del onchange.
+            self.update(values)
+        else:
+            self.with_context(_tint_operation=_TINT_OPERATION, skip_manual_discount_breakdown=True).write(values)
+
+    @api.onchange('product_uom_qty')
+    def _onchange_product_uom_qty_reprice_tint(self):
+        # Solo muestra el recálculo: al guardar, el pedido descarta estos valores y la escritura
+        # de la cantidad los vuelve a calcular.
+        for line in self:
+            if (line.tint_snapshot and _is_tint_containers(line.product_uom_qty)
+                    and line._is_editable_tint()):
+                line.tint_container_qty = line.product_uom_qty
+                line._reprice_tint()
+
+    def _write_tint_containers(self, vals, tinted):
+        """Cambia los envases de los entintados y los recalcula como si se agregaran de nuevo
+        con esa cantidad. Reescribir la cantidad que ya tienen no cuenta como cambio."""
+        quantity = vals['product_uom_qty']
+        _check_tint_containers(quantity)
+        changed = tinted.filtered(lambda line: line.product_uom_id.compare(line.product_uom_qty, quantity))
+        if any(not line._is_editable_tint() for line in changed):
+            raise ValidationError(_('Solo se pueden cambiar los envases de un entintado en una cotización sin bloquear.'))
+        # La misma cantidad no se escribe: aun sin cambiar, recalcularía el descuento de un
+        # entintado que ya no se puede recalcular, como el de un pedido confirmado.
+        unchanged = tinted - changed
+        result = super(SaleOrderLine, self - unchanged).write(vals)
+        other_vals = {key: value for key, value in vals.items() if key != 'product_uom_qty'}
+        if unchanged and other_vals:
+            super(SaleOrderLine, unchanged).write(other_vals)
+        if changed:
+            changed.with_context(_tint_operation=_TINT_OPERATION).write({'tint_container_qty': quantity})
+            changed.order_id._reprice_tints(changed)
+            # Con otra cantidad, la promoción elegida puede dejar de alcanzar su mínimo.
+            if not self.env.context.get('in_loyalty_update'):
+                changed.order_id._reevaluate_line_promotions()
+        return result
 
     def unlink(self):
         if self._tint_lines().filtered(lambda line: line.state not in ('draft', 'sent', 'cancel') or line.qty_invoiced or line.qty_delivered):

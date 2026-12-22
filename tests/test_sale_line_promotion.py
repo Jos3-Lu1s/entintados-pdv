@@ -2500,6 +2500,41 @@ class TestSaleTintPromotion(TransactionCase):
             self.assertEqual((line.discount, line.pricing_rule_type, line.promo_reward_id),
                              (5.0, 'tint', self.env['loyalty.reward']))
 
+    def _containers_promotion(self):
+        """Promoción de entintado que pide 2 envases de la base, con un acuerdo de entintado de 5 %."""
+        self.env['res.partner.discount.rule'].create({
+            'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'discount',
+            'product_id': self.base.id, 'tint_color_id': self.color.id, 'discount': 5.0,
+        })
+        reward = self._create_program(10.0, 'Envases', reward={'tint_target': True},
+                                      product_ids=[Command.set(self.base.ids)], minimum_qty=2)
+        order = self._create_order()
+        line = self._tint(order)
+        self.assertNotIn(reward, order._get_line_promotion_rewards()[line])
+        line.product_uom_qty = 2
+        self.assertIn(reward, order._get_line_promotion_rewards()[line])
+        line.action_set_line_promotion(reward.id)
+        self._assert_tint(line, 10.0, 'promo', 'Envases · 10%', reward)
+        return order, line, reward
+
+    def test_container_change_keeps_promotion_while_it_applies(self):
+        order, line, reward = self._containers_promotion()
+        line.product_uom_qty = 3
+        self._assert_tint(line, 10.0, 'promo', 'Envases · 10%', reward)
+        self.assertEqual(line.tint_container_qty, 3)
+        self.assertAlmostEqual(line.price_subtotal, 810.0, places=2)
+
+    def test_container_change_drops_promotion_below_minimum(self):
+        order, line, reward = self._containers_promotion()
+        line.product_uom_qty = 1
+        self._assert_tint(line, 5.0, 'tint', 'Entintado · 5%')
+        self.assertEqual(line.tint_container_qty, 1)
+
+    def test_container_change_from_order_drops_promotion_below_minimum(self):
+        order, line, reward = self._containers_promotion()
+        order.write({'order_line': [Command.update(line.id, {'product_uom_qty': 1})]})
+        self._assert_tint(line, 5.0, 'tint', 'Entintado · 5%')
+
     def test_fixed_price_agreement_blocks_promotions(self):
         self.env['res.partner.discount.rule'].create({
             'partner_id': self.partner.id, 'applied_on': '0_product', 'rule_type': 'fixed_price',

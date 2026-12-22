@@ -120,4 +120,55 @@
             </xpath>
         </field>
     </record>
+
+    <!-- Un entintado solo cambia sus envases, y solo en una cotización sin entregas ni facturas;
+         el resto sale de su receta. La prioridad la aplica después de las herencias que ya fijan
+         el readonly de estos campos, para sumarse a sus condiciones. -->
+    <record id="sale_order_form_tint_readonly" model="ir.ui.view">
+        <field name="name">sale.order.form.tint.readonly</field>
+        <field name="model">sale.order</field>
+        <field name="inherit_id" ref="sale.view_order_form"/>
+        <field name="priority">99</field>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='order_line']/list/field[@name='product_id']" position="attributes">
+                <attribute name="readonly" add="tint_display_name" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/list/field[@name='product_template_id']" position="attributes">
+                <attribute name="readonly" add="tint_display_name" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/list/field[@name='name']" position="attributes">
+                <attribute name="readonly" add="tint_display_name" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/list/field[@name='product_uom_qty']" position="attributes">
+                <attribute name="readonly" add="tint_display_name and (parent.state not in ('draft', 'sent') or qty_delivered or qty_invoiced)" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/list/field[@name='product_uom_id']" position="attributes">
+                <attribute name="readonly" add="tint_display_name" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/list/field[@name='price_unit']" position="attributes">
+                <attribute name="readonly" add="tint_display_name" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/list/field[@name='discount']" position="attributes">
+                <attribute name="readonly" add="tint_display_name" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/form//field[@name='product_id']" position="attributes">
+                <attribute name="readonly" add="tint_display_name" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/form//field[@name='name']" position="attributes">
+                <attribute name="readonly" add="tint_display_name" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/form//field[@name='product_uom_qty']" position="attributes">
+                <attribute name="readonly" add="tint_display_name and (parent.state not in ('draft', 'sent') or qty_delivered or qty_invoiced)" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/form//field[@name='product_uom_id']" position="attributes">
+                <attribute name="readonly" add="tint_display_name" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/form//field[@name='price_unit']" position="attributes">
+                <attribute name="readonly" add="tint_display_name" separator=" or "/>
+            </xpath>
+            <xpath expr="//field[@name='order_line']/form//field[@name='discount']" position="attributes">
+                <attribute name="readonly" add="tint_display_name" separator=" or "/>
+            </xpath>
+        </field>
+    </record>
 </odoo>
