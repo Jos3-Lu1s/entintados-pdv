@@ -39,6 +39,8 @@ class TestCrmMaterialStock(TransactionCase):
         line = self.env['crm.material.line'].create(self.values())
         line._check_material_stock()
         self.env['stock.quant']._update_available_quantity(self.product, self.location, -2)
+        # En uso real el inventario cambia en otra petición, sin la existencia ya leída en memoria.
+        self.product.invalidate_recordset(['free_qty'])
         with self.assertRaises(ValidationError):
             line._check_material_stock()
 
