@@ -135,7 +135,7 @@ class BranchPurchaseRequest(models.Model):
     line_routes_complete = fields.Boolean(compute='_compute_line_routes')
     can_generate_line_transfers = fields.Boolean(compute='_compute_line_route_actions')
     has_pending_line_purchase = fields.Boolean(compute='_compute_line_route_actions')
-    route_company_ids = fields.Many2many('res.company', compute='_compute_line_routes')
+    route_company_ids = fields.Many2many('res.company', compute='_compute_route_companies', compute_sudo=True)
     has_draft_transfers = fields.Boolean(compute='_compute_transfer_documents')
     warehouse_availability = fields.Html(
         string='Disponibilidad por almacén', compute='_compute_warehouse_availability', compute_sudo=False,
@@ -152,16 +152,17 @@ class BranchPurchaseRequest(models.Model):
     ], string='Política de entrega', default='direct', required=True)
     destination_location_id = fields.Many2one(related='warehouse_id.lot_stock_id', string='Ubicación destino')
     source_location_id = fields.Many2one(related='source_warehouse_id.lot_stock_id', string='Ubicación origen')
-    route_name = fields.Char(string='Ruta', compute='_compute_route_name')
-    available_source_company_ids = fields.Many2many('res.company', compute='_compute_supply_route')
-    available_destination_company_ids = fields.Many2many('res.company', compute='_compute_supply_route')
+    # Con sudo: la otra sucursal de la ruta puede no estar activa en la sesión del usuario.
+    route_name = fields.Char(string='Ruta', compute='_compute_route_name', compute_sudo=True)
+    available_source_company_ids = fields.Many2many('res.company', compute='_compute_supply_route', compute_sudo=True)
+    available_destination_company_ids = fields.Many2many('res.company', compute='_compute_supply_route', compute_sudo=True)
     supply_route_issue = fields.Selection([
         ('missing_destination', 'Falta elegir sucursal receptora'),
         ('destination', 'Destino no habilitado'),
         ('unavailable', 'Sin sucursales habilitadas'),
         ('invalid', 'Origen inválido'),
         ('incomplete', 'Ruta incompleta'),
-    ], compute='_compute_supply_route')
+    ], compute='_compute_supply_route', compute_sudo=True)
     cancelled = fields.Boolean(copy=False)
     remainder_closed = fields.Boolean(copy=False, readonly=True, tracking=True)
     closure_reason = fields.Text(string='Motivo de cancelación o cierre', tracking=True, copy=False)
@@ -185,8 +186,7 @@ class BranchPurchaseRequest(models.Model):
             company.root_id == self.company_id.root_id
             and (self.is_sale_shortage or (company.branch_supply_role and company != self.company_id)))
 
-    @api.depends('company_id', 'line_ids.route_method', 'line_ids.route_warehouse_id')
-    @api.depends_context('uid', 'allowed_company_ids')
+    @api.depends('line_ids.route_method', 'line_ids.route_warehouse_id')
     def _compute_line_routes(self):
         for request in self:
             methods = request.line_ids.mapped('route_method')
@@ -195,6 +195,13 @@ class BranchPurchaseRequest(models.Model):
             request.line_routes_complete = bool(request.line_ids) and all(
                 line.route_method and line.route_warehouse_id for line in request.line_ids
             )
+
+    @api.depends('company_id')
+    @api.depends_context('uid')
+    def _compute_route_companies(self):
+        # Se calcula con sudo porque incluye compañías asignadas al usuario que no tiene activas,
+        # y Odoo rechaza asignar a un campo registros que el usuario no puede leer.
+        for request in self:
             request.route_company_ids = self.env.user.company_ids.filtered(
                 lambda company: company.root_id == request.company_id.root_id)
 
