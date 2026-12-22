@@ -88,6 +88,17 @@ describe("entintados_pdv: combo_rules", () => {
         expect(rounding.round(prices.reduce((sum, price) => sum + price, 0))).toBe(200);
     });
 
+    test("sin precios de referencia reparte en partes iguales, como en Ventas", () => {
+        const free = [combo(1, 0), combo(2, 0), combo(3, 0)];
+        expect(distribute(comboPackage(1, free.slice(0, 2).map((group) => item(group))), 1000)).toEqual([500, 500]);
+        expect(distribute(comboPackage(2, free.map((group) => item(group, { qty: 2 }))), 1000)).toEqual([
+            333.33, 333.33, 333.34,
+        ]);
+        const { groups } = breakdown(comboPackage(1, free.slice(0, 2).map((group) => item(group))));
+        expect(groups.map((group) => group.formula)).toEqual(["1000 / 2 = 500", "1000 / 2 = 500"]);
+        expect(groups.map((group) => group.adjustment)).toEqual([false, false]);
+    });
+
     test("con 3 paquetes el reparto por paquete no cambia", () => {
         const packageLine = comboPackage(3, [
             item(PAINT, { qty: 3 }),

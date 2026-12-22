@@ -199,7 +199,7 @@ class TestPosSaleQuotation(TransactionCase):
         ticket = self._ticket(tinted=True)
         self.env['pos.order.line'].create({'order_id': ticket.id, 'product_id': self.product.id,
             'qty': 2, 'price_unit': 100, 'price_subtotal': 200, 'price_subtotal_incl': 200,
-            'tax_ids': [Command.clear()]})
+            'price_origin': 'manual', 'tax_ids': [Command.clear()]})
         ticket.amount_total += 200
         ticket.action_create_sale_quotation()
         lines = ticket.generated_quotation_id.order_line
@@ -339,7 +339,9 @@ class TestPosSaleQuotation(TransactionCase):
 
     def test_manual_ticket_price_survives_sales_recalculation(self):
         ticket = self._ticket()
-        ticket.lines.write({'price_unit': 85, 'price_subtotal': 170, 'price_subtotal_incl': 170})
+        # La caja marca así el precio que teclea el cajero.
+        ticket.lines.write({'price_unit': 85, 'price_subtotal': 170, 'price_subtotal_incl': 170,
+                            'price_origin': 'manual'})
         ticket.amount_total = 170
         ticket.action_create_sale_quotation()
         ticket.generated_quotation_id._recompute_pricing_rules()
@@ -437,21 +439,22 @@ class TestPosSaleQuotation(TransactionCase):
         result = ticket.action_create_sale_quotation(expected)
         self.assertEqual(ticket.get_generated_sale_quotation(expected), result)
 
-    def test_tint_delivery_from_sales_consumes_only_at_delivery(self):
+    def test_tint_quotation_consumes_once_when_confirmation_delivers(self):
         ticket = self._ticket(tinted=True)
         ticket.action_create_sale_quotation()
         quote = ticket.generated_quotation_id
         location = quote.warehouse_id.lot_stock_id
         self.env['stock.quant']._update_available_quantity(self.base, location, 2)
         self.env['stock.quant']._update_available_quantity(self.colorant, location, 24)
-        quote.action_confirm()
+        # La cotización no aparta ni consume; la confirmación entrega sola.
         self.assertEqual(self.env['stock.quant']._get_available_quantity(self.colorant, location), 24)
+        quote.action_confirm()
         picking = quote.picking_ids
-        picking.move_ids.quantity = 2
-        picking.move_ids.picked = True
-        picking.with_context(skip_sms=True, skip_backorder=True).button_validate()
         self.assertEqual(picking.state, 'done')
+        self.assertEqual(quote.order_line.qty_delivered, 2)
         self.assertEqual(picking._tint_consumption_moves().quantity, 24)
+        for product in (self.base, self.colorant):
+            self.assertEqual(self.env['stock.quant']._get_available_quantity(product, location), 0)
 
     def test_native_pos_pickings_consume_tint_from_quotation(self):
         ticket = self._ticket(tinted=True)
@@ -466,12 +469,18 @@ class TestPosSaleQuotation(TransactionCase):
         recovered.state = 'paid'
         recovered._create_order_picking()
         self.assertEqual(recovered.picking_ids.state, 'done')
-        self.assertEqual(recovered.picking_ids._tint_consumption_moves().quantity, 24)
-        self.assertEqual(len(recovered.picking_ids.move_ids), 1)
+        # Un movimiento de la base y uno de su colorante, en la misma entrega.
+        consumption = recovered.picking_ids._tint_consumption_moves()
+        self.assertEqual(consumption.quantity, 24)
+        base_move = recovered.picking_ids.move_ids - consumption
+        self.assertEqual((base_move.product_id, base_move.quantity), (self.base, 2))
         self.assertEqual(self.env['stock.quant']._get_available_quantity(self.colorant, location), 0)
         self.assertEqual(quote.order_line.qty_delivered, 2)
         quote.action_confirm()
         self.assertEqual(quote.state, 'sale')
+        # La confirmación no vuelve a entregar lo que ya salió en la caja.
+        self.assertFalse(quote.picking_ids.move_ids - recovered.picking_ids.move_ids)
+        self.assertEqual(quote.order_line.qty_delivered, 2)
 
     def test_quotation_keeps_original_price_of_the_ticket(self):
         ticket = self._ticket()

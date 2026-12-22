@@ -87,6 +87,7 @@ function withoutFloatNoise(value) {
 /**
  * Parte del precio del paquete de cada producto incluido: su referencia (`base_price` por la
  * cantidad por paquete), la parte redondeada y, en el último, el ajuste que absorbe el residuo.
+ * Con todas las referencias en 0 se reparte en partes iguales, como en Ventas.
  * Es el cálculo que comparten el reparto y su desglose.
  */
 function comboShares({ total, packageQty = 1, freeLines = [], rounding }) {
@@ -96,12 +97,14 @@ function comboShares({ total, packageQty = 1, freeLines = [], rounding }) {
         (sum, line) => sum + basePrice(line) * quantityPerPackage(line, packageQty),
         0
     );
+    const units = freeLines.reduce((sum, line) => sum + quantityPerPackage(line, packageQty), 0);
     let remaining = amount;
     return {
         referenceTotal,
+        units,
         shares: freeLines.map((line, index) => {
             const reference = basePrice(line) * quantityPerPackage(line, packageQty);
-            const share = referenceTotal ? round((basePrice(line) * amount) / referenceTotal) : 0;
+            const share = round(referenceTotal ? (basePrice(line) * amount) / referenceTotal : amount / units);
             remaining -= share * quantityPerPackage(line, packageQty);
             // El último incluido absorbe el residuo del redondeo, completo como en Ventas.
             const adjustment = index === freeLines.length - 1 ? withoutFloatNoise(remaining) : 0;
@@ -225,18 +228,21 @@ export function comboBreakdown(packageLine, context) {
         return { empty: true };
     }
     const total = agreement ? Number(agreement.price) || 0 : Number(pricelistPrice) || 0;
-    const { referenceTotal, shares } = comboShares({ total, packageQty, freeLines, rounding });
+    const { referenceTotal, units, shares } = comboShares({ total, packageQty, freeLines, rounding });
     const discounted = (line) => line.price_unit * (1 - (Number(line.discount) || 0) / 100);
     const perPackage = (line, amount) => amount * quantityPerPackage(line, packageQty);
 
-    const groups = shares.map(({ line, reference, share, adjustment }) => {
+    const groups = shares.map(({ line, reference, share, adjustment: residue }) => {
+        const adjustment = rounding ? rounding.round(residue) : residue;
         const combo = line.combo_item_id?.combo_id;
         const extraPrice = Number(line.combo_item_id?.extra_price || 0);
         const attributes = attributesExtra(line);
         return {
             name: combo?.name || "",
             referenceProduct: referenceProductName(combo),
-            formula: `${number(reference)} / ${number(referenceTotal)} × ${number(total)} = ${number(share)}`,
+            formula: referenceTotal
+                ? `${number(reference)} / ${number(referenceTotal)} × ${number(total)} = ${number(share)}`
+                : `${number(total)} / ${number(units)} = ${number(share)}`,
             adjustment: adjustment
                 ? `${number(share)} ${adjustment < 0 ? "−" : "+"} ${number(Math.abs(adjustment))} = ${number(
                       share + adjustment

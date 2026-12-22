@@ -4,10 +4,14 @@ from collections import defaultdict
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError, ValidationError
-from odoo.tools import float_compare, format_amount
+from odoo.tools import float_compare, float_round, format_amount
 
 from ..utils.origin_badge import COMBO_ORIGIN_PREFIX, FIXED_PRICE_LABEL, format_origin_badge
 from ..utils.pricing_selection import PRICE_ORIGINS, PRICING_RULE_TYPES
+
+# El último producto de un combo recibe una resta: a 8 decimales, como la caja, pierde el ruido
+# de coma flotante (71.42000000000002) sin redondearse a la moneda.
+COMBO_PRICE_DIGITS = 8
 
 AGREEMENT_DISCOUNT_TYPES = ('product', 'line', 'scheme', 'global', 'tint')
 # Escritura de lo cobrado en la caja: la cantidad que `pos_sale` cuenta como facturada por el
@@ -899,9 +903,10 @@ class SaleOrderLine(models.Model):
         # repartido del paquete del pedido, que en el onchange ya trae la tarifa y la moneda nuevas.
         self.ensure_one()
         package_price = self._get_combo_package_line()._get_combo_package_price()
-        return super(
+        price = super(
             SaleOrderLine, self.with_context(combo_package_price=package_price)
         )._get_combo_item_display_price()
+        return float_round(price, precision_digits=COMBO_PRICE_DIGITS)
 
     def _get_combo_package_price(self):
         self.ensure_one()
@@ -976,8 +981,8 @@ class SaleOrderLine(models.Model):
         pricing = combo_line._get_combo_package_pricing()
         package_price = pricing['price']
 
-        def to_order_currency(combo, amount):
-            return combo.currency_id._convert(
+        def to_order_currency(record, amount):
+            return record.currency_id._convert(
                 from_amount=amount,
                 to_currency=currency,
                 company=self.company_id,
@@ -1003,19 +1008,24 @@ class SaleOrderLine(models.Model):
                 'reference_product': reference_item.product_id.display_name or '',
             })
         total_reference = sum(group['reference'] for group in groups)
-        # Divisor 1 con referencias en 0: el reparto sale mal y el ajuste lo corrige, como el core.
+        # Con todas las referencias en 0 se reparte en partes iguales, como el core.
         shares = {
-            group['combo_id']: group['reference'] * package_price / (total_reference or 1)
+            group['combo_id']: (group['reference'] * package_price / total_reference
+                                if total_reference else package_price / len(groups))
             for group in groups
         }
         rounded = {combo_id: currency.round(share) for combo_id, share in shares.items()}
         delta = package_price - sum(rounded.values())
         own_combo = self.combo_item_id.combo_id
         adjustment = delta if delta and groups and groups[-1]['combo_id'] == own_combo.id else 0.0
-        extra_price = self.combo_item_id.extra_price
-        attributes_extra = self.product_id._get_no_variant_attributes_price_extra(
+        item = self.combo_item_id
+        attributes_amount = self.product_id._get_no_variant_attributes_price_extra(
             self.product_no_variant_attribute_value_ids
         )
+        # Se convierten juntos, como el core, para que el redondeo sume lo mismo que el precio.
+        extra_total = to_order_currency(item, item.extra_price + attributes_amount)
+        attributes_extra = to_order_currency(item, attributes_amount)
+        extra_price = currency.round(extra_total - attributes_extra)
         share_rounded = rounded.get(own_combo.id, 0.0)
         agreement = pricing['agreement']
         return {
@@ -1038,7 +1048,9 @@ class SaleOrderLine(models.Model):
             'rounding_adjustment': currency.round(adjustment),
             'extra_price': extra_price,
             'attributes_extra': attributes_extra,
-            'unit_price': share_rounded + adjustment + extra_price + attributes_extra,
+            'unit_price': float_round(
+                share_rounded + adjustment + extra_total,
+                precision_digits=COMBO_PRICE_DIGITS),
         }
 
     def _reset_price_unit(self):
