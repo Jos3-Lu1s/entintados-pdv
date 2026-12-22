@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 
+from unittest.mock import patch
+
 from odoo.tests.common import TransactionCase, tagged
 
 
@@ -25,6 +27,16 @@ class TestTintPosConfig(TransactionCase):
         cls.pos_config = cls.pos_configs.create({
             'name': 'Punto de Venta Entintado Test',
             'tint_default_gallery_id': cls.gallery_default.id,
+        })
+
+    def _create_restaurant_pos(self, name):
+        # Al marcar restaurante, Odoo instala su módulo si falta, y eso no se permite en pruebas.
+        self.startPatcher(patch.object(
+            self.env.registry['pos.config'], '_check_modules_to_install', return_value=False))
+        return self.pos_configs.create({
+            'name': name,
+            'module_pos_restaurant': True,
+            'tint_default_gallery_id': self.gallery_default.id,
         })
 
     def test_pos_config_default_gallery_assignment(self):
@@ -101,10 +113,7 @@ class TestTintPosConfig(TransactionCase):
 
     def test_load_pos_data_models_restaurant_pos(self):
         """Verifica que una sesión de TPV Bar/Restaurante NO incluya modelos de entintado."""
-        pos_restaurant = self.pos_configs.create({
-            'name': 'Bar Restaurante Test',
-            'module_pos_restaurant': True,
-        })
+        pos_restaurant = self._create_restaurant_pos('Bar Restaurante Test')
         models = self.env['pos.session']._load_pos_data_models(pos_restaurant)
         self.assertNotIn('tint.gallery', models)
         self.assertNotIn('tint.color', models)
@@ -113,14 +122,11 @@ class TestTintPosConfig(TransactionCase):
 
     def test_load_pos_data_fields_restaurant_pos(self):
         """Verifica que un TPV Bar/Restaurante no incluya tint_default_gallery_id en fields ni read."""
-        pos_restaurant = self.pos_configs.create({
-            'name': 'Bar Restaurante Fields Test',
-            'module_pos_restaurant': True,
-        })
+        pos_restaurant = self._create_restaurant_pos('Bar Restaurante Fields Test')
         fields_list = pos_restaurant._load_pos_data_fields(pos_restaurant)
         if fields_list:
             self.assertNotIn('tint_default_gallery_id', fields_list)
 
         read_data = pos_restaurant._load_pos_data_read(pos_restaurant, pos_restaurant)
-        if read_data:
-            self.assertNotIn('tint_default_gallery_id', read_data[0])
+        self.assertTrue(read_data)
+        self.assertNotIn('tint_default_gallery_id', read_data[0])
