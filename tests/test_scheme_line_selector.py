@@ -75,11 +75,13 @@ class TestSchemeLineSelector(TransactionCase):
         self.assertEqual(form.scheme_filter_id, self.vinilica)
         self.assertEqual(form.lines_product_id, self.premium_vinilica)
 
+        # Un colorante también puede pertenecer a una línea y su esquema.
         form.tint_role = 'colorant'
-        self.assertFalse(form.lines_product_id)
-        self.assertFalse(form.scheme_filter_id)
+        self.assertEqual(form.lines_product_id, self.premium_vinilica)
+        self.assertEqual(form.scheme_filter_id, self.vinilica)
         product = form.save()
-        self.assertFalse(product.scheme_id)
+        self.assertEqual(product.lines_product_id, self.premium_vinilica)
+        self.assertEqual(product.scheme_id, self.vinilica)
 
     def test_product_line_first_fills_scheme(self):
         form = self._base_form()
