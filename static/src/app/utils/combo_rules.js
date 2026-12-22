@@ -79,6 +79,11 @@ function extraCharges(line) {
     return Number(line.combo_item_id?.extra_price || 0) + attributesExtra(line);
 }
 
+/** Quita el ruido de coma flotante de una resta sin redondear su resultado a la moneda. */
+function withoutFloatNoise(value) {
+    return Number(value.toFixed(8));
+}
+
 /**
  * Parte del precio del paquete de cada producto incluido: su referencia (`base_price` por la
  * cantidad por paquete), la parte redondeada y, en el último, el ajuste que absorbe el residuo.
@@ -98,8 +103,8 @@ function comboShares({ total, packageQty = 1, freeLines = [], rounding }) {
             const reference = basePrice(line) * quantityPerPackage(line, packageQty);
             const share = referenceTotal ? round((basePrice(line) * amount) / referenceTotal) : 0;
             remaining -= share * quantityPerPackage(line, packageQty);
-            // El último incluido absorbe el residuo del redondeo.
-            const adjustment = index === freeLines.length - 1 ? round(round(share + remaining) - share) : 0;
+            // El último incluido absorbe el residuo del redondeo, completo como en Ventas.
+            const adjustment = index === freeLines.length - 1 ? withoutFloatNoise(remaining) : 0;
             return { line, reference, share, adjustment };
         }),
     };
@@ -122,7 +127,7 @@ export function distributeComboPrice({ total, packageQty = 1, freeLines = [], ex
     const prices = new Map();
     const { shares } = comboShares({ total, packageQty, freeLines, rounding });
     for (const { line, share, adjustment } of shares) {
-        prices.set(line, (adjustment ? round(share + adjustment) : share) + extraCharges(line));
+        prices.set(line, withoutFloatNoise(share + adjustment) + extraCharges(line));
     }
     for (const line of extraLines) {
         prices.set(line, round(basePrice(line)) + extraCharges(line));

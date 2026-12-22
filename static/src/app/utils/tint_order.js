@@ -2,7 +2,7 @@
 import { formatCurrency } from "@web/core/currency";
 import { _t } from "@web/core/l10n/translation";
 import { recordId, resolveTintAgreement } from "@entintados_pdv/app/utils/agreement_rules";
-import { roundProductPrice, tintPricelistLabel, tintPricelistPrice } from "@entintados_pdv/app/utils/pricelist_rules";
+import { tintPricelistLabel, tintPricelistPrice } from "@entintados_pdv/app/utils/pricelist_rules";
 import { isTintOrigin, tintOriginKey } from "@entintados_pdv/common/price_origin_display";
 
 /**
@@ -250,7 +250,7 @@ export function applyTintPriceOrigin(line, details, { formatMoney, pricelist = f
     const { key, label } = tintPriceOrigin(details, { formatMoney, pricelist });
     line.price_origin = key;
     line.price_origin_label = label;
-    line.original_price_unit = roundProductPrice(line.models, details.listBasePrice + details.colorantsPrice);
+    line.original_price_unit = details.listBasePrice + details.colorantsPrice;
     syncTintColorantsOrigin(line);
 }
 

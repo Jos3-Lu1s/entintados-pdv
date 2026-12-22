@@ -13,7 +13,6 @@ import {
     isComboPackage,
     splitComboLines,
 } from "@entintados_pdv/app/utils/combo_rules";
-import { roundProductPrice } from "@entintados_pdv/app/utils/pricelist_rules";
 import { agreementForLine } from "@entintados_pdv/app/utils/pricing_rules";
 import { formatOriginBadge } from "@entintados_pdv/app/utils/origin_badge";
 import { isTintedBase, tintBaseShare } from "@entintados_pdv/app/utils/tint_order";
@@ -456,7 +455,7 @@ function fixedPriceAmount(order, line, price) {
         : new Map([[line, price]]);
     let amount = 0;
     for (const [priceLine, unitPrice] of prices) {
-        amount += untaxedAmount(order, priceLine, roundProductPrice(order.models, unitPrice));
+        amount += untaxedAmount(order, priceLine, unitPrice);
     }
     return amount;
 }

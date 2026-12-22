@@ -11,13 +11,6 @@ export const TINT_APPLIED_ON = "4_entintado";
 /** Leyenda del precio cuando ninguna regla de la tarifa aplica. */
 export const LIST_PRICE_LABEL = "Precio de venta del producto";
 
-/** Redondeo de los precios que calcula la caja. */
-export function roundProductPrice(models, price) {
-    const precision = models?.["decimal.precision"]?.find?.((dp) => dp.name === "Product Price");
-    const value = Number(price) || 0;
-    return precision ? precision.round(value) : value;
-}
-
 function recordId(value) {
     return value?.id ?? value ?? false;
 }

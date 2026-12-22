@@ -101,6 +101,13 @@ patch(PosOrderline.prototype, {
         return res;
     },
 
+    get unitPricePrecision() {
+        const precision = super.unitPricePrecision;
+        // Con importes fijados por sus impuestos el core redondea a la moneda; el resto conserva
+        // todos los decimales, como `price_unit` en Ventas.
+        return precision === this.currency ? precision : { round: (price) => price };
+    },
+
     // El permiso del cajero y el precio fijo se revisan en las entradas del teclado
     // (`overrides/cashier_permissions.js`): aquí también escriben los recálculos.
     setUnitPrice(unitPrice) {

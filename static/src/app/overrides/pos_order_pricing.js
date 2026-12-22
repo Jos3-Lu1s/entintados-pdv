@@ -6,7 +6,7 @@ import { patch } from "@web/core/utils/patch";
 import { _t } from "@web/core/l10n/translation";
 import { resolveAgreement } from "@entintados_pdv/app/utils/agreement_rules";
 import { agreementForLine } from "@entintados_pdv/app/utils/pricing_rules";
-import { findPricelistRule, pricelistOriginLabel, roundProductPrice } from "@entintados_pdv/app/utils/pricelist_rules";
+import { findPricelistRule, pricelistOriginLabel } from "@entintados_pdv/app/utils/pricelist_rules";
 import {
     applyTintPriceOrigin,
     hasTypedPrice,
@@ -39,15 +39,9 @@ function isAdvanceLine(order, line) {
     );
 }
 
-/**
- * Precio de lista del producto con lo cargado en la caja, el mismo del que parte su precio y con
- * su mismo redondeo.
- */
+/** Precio de lista del producto con lo cargado en la caja, el mismo del que parte su precio. */
 function captureOriginalPrice(line, priceExtra = line.getPriceExtra?.()) {
-    line.original_price_unit = roundProductPrice(
-        line.models,
-        (Number(line.product_id?.lst_price) || 0) + (Number(priceExtra) || 0)
-    );
+    line.original_price_unit = (Number(line.product_id?.lst_price) || 0) + (Number(priceExtra) || 0);
 }
 
 function hasManualPricing(line) {
@@ -308,8 +302,9 @@ patch(PosOrder.prototype, {
         line.price_origin_label = pricelistOriginLabel(pricelist, rule);
     },
 
+    /** Sin redondear, como `price_unit` en Ventas: solo se redondean los importes. */
     _writeLinePrice(line, price) {
-        line.price_unit = roundProductPrice(this.models, price);
+        line.price_unit = Number(price) || 0;
     },
 });
 
@@ -342,7 +337,11 @@ patch(OrderSummary.prototype, {
         const previousPrice = line.price_unit;
         const previousType = line.price_type;
         const result = await super.setLinePrice(...arguments);
-        if (line.price_unit === previousPrice) {
+        // Se compara en la moneda: el precio calculado puede tener más decimales que los que se ven.
+        const currency = this.pos.currency;
+        const difference = line.price_unit - previousPrice;
+        if (currency ? currency.round(difference) === 0 : difference === 0) {
+            line.price_unit = previousPrice;
             line.price_type = previousType;
             return result;
         }

@@ -1637,7 +1637,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
 
     def test_pricelist_switch_never_marks_price_manual(self):
         """Cambiar de tarifa en el formulario y guardar nunca deja el origen en manual, aunque la
-        tarifa dé más decimales que los de `price_unit` (12.25 - 10 % = 11.025 → 11.03)."""
+        tarifa dé más decimales que la moneda (12.25 - 10 % = 11.025 → 11.03)."""
         self.env.user.group_ids |= self.env.ref('product.group_product_pricelist')
         product = self.products.create({'name': 'Producto 12.25', 'list_price': 12.25})
 
@@ -1669,7 +1669,8 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         ):
             with Form(order) as order_form:
                 order_form.pricelist_id = pricelist
-            self.assertEqual((line.price_unit, line.price_origin), (price, origin), pricelist.name)
+            self.assertEqual((line.currency_id.round(line.price_unit), line.price_origin),
+                             (price, origin), pricelist.name)
 
         # Un precio tecleado sigue siendo manual.
         self._edit_first_line(order, price_unit=11.5)
@@ -2167,15 +2168,16 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         for pricelist, price in ((pricelist_o, 3.81), (pricelist_c, 70.0)):
             with Form(order) as order_form:
                 order_form.pricelist_id = pricelist
-            self.assertEqual(line.price_unit, price, pricelist.name)
+            self.assertEqual(line.currency_id.round(line.price_unit), price, pricelist.name)
             self.assertFalse(line._has_core_manual_price(), pricelist.name)
-        self.assertEqual(line.technical_price_unit, 70.0)
+        self.assertAlmostEqual(line.price_unit, 70.0, places=6)
+        self.assertAlmostEqual(line.technical_price_unit, 70.0, places=6)
 
         with Form(order) as order_form:
             order_form.pricelist_id = pricelist_o
             with order_form.order_line.edit(0) as line_form:
                 # Lo que ve el usuario antes de guardar.
-                self.assertEqual(line_form.price_unit, 3.81)
+                self.assertEqual(other.round(line_form.price_unit), 3.81)
         self.assertEqual(self._line_values(line), (3.81, 0.0, 'fixed_price', 'fixed_price'))
 
     def test_fixed_price_uom_change_after_currency_change(self):
@@ -2198,7 +2200,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
                 order = self._create_order(partner, product)
                 line = order.order_line
                 self._save_pricelist_and_line(order, path, {}, pricelist=pricelist_o)
-                self.assertEqual(line.price_unit, 3.81)
+                self.assertEqual(other.round(line.price_unit), 3.81)
 
                 if path == 'Form':
                     with Form(order) as order_form:

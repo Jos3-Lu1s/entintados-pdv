@@ -9,7 +9,9 @@ const pool = {
     formatCurrency: (amount) => `$ ${Number(amount).toFixed(2)}`,
     roundPrecision: (value, precision) => (precision ? Math.round(value / precision) * precision : value),
     PosOrder: class PosOrder {},
-    OrderSummary: class OrderSummary {},
+    OrderSummary: class OrderSummary {
+        async setLinePrice(line, price) { line.price_unit = price; line.price_type = 'manual'; }
+    },
     patch(target, extension) {
         Object.setPrototypeOf(extension, Object.create(Object.getPrototypeOf(target),
             Object.getOwnPropertyDescriptors(target)));
@@ -138,11 +140,19 @@ test('la recompensa nativa queda sin capturar y un pedido cobrado no cambia', ()
     assert.equal(paid.original_price_unit, 90);
 });
 
-test('el original se redondea igual que el precio que cobra la caja', () => {
+test('precio y original conservan sus decimales como en Ventas', () => {
+    // 12.25 con tarifa de -3.33 %: 100 piezas son 1184.21 en Ventas, no 1184.00.
+    const discounted = productLine({
+        product_id: { id: 4, lst_price: 12.25, product_tmpl_id: { id: 40, getPrice: () => 12.25 * (1 - 0.0333) } },
+        qty: 100, price_type: 'original', price_origin: 'list',
+    });
+    order([], [discounted]).refreshOrderPricing();
+    assert.equal((discounted.price_unit * discounted.qty).toFixed(2), '1184.21');
+
     const product = { id: 3, lst_price: 0.125, product_tmpl_id: { id: 30, getPrice: () => 0.125 } };
     const line = productLine({ product_id: product, price_type: 'original', price_origin: 'list' });
     order([], [line]).refreshOrderPricing();
-    assert.deepEqual([line.original_price_unit, line.price_unit], [0.13, 0.13]);
+    assert.deepEqual([line.original_price_unit, line.price_unit], [0.125, 0.125]);
 
     // Producto de un combo.
     const packageLine = productLine({
@@ -154,5 +164,40 @@ test('el original se redondea igual que el precio que cobra la caja', () => {
     });
     packageLine.combo_line_ids = [item];
     order([], [packageLine, item]).refreshOrderPricing();
-    assert.deepEqual([item.original_price_unit, item.price_unit], [0.13, 0.13]);
+    assert.deepEqual([item.original_price_unit, item.price_unit], [0.125, 0.125]);
+});
+
+test('el último producto del combo absorbe el residuo completo, como en Ventas', () => {
+    const { distributeComboPrice } = pool;
+    const lines = [500, 150, 50].map((base_price) => ({ qty: 1, combo_item_id: { combo_id: { base_price } } }));
+    const rounding = { round: (value) => Math.round(value * 100) / 100 };
+    const split = (total) => [...distributeComboPrice({ total, freeLines: lines, rounding }).values()];
+    assert.deepEqual(split(1000), [714.29, 214.29, 71.42]);
+    assert.deepEqual(split(11.842075), [8.46, 2.54, 0.842075]);
+});
+
+test('la línea de la caja no redondea el precio unitario, salvo con importes fijados por impuestos', () => {
+    pool.TicketScreen = class TicketScreen {};
+    pool.PosOrderline = class PosOrderline {
+        get unitPricePrecision() { return this.extra_tax_data ? this.currency : this.productPrice; }
+        setUnitPrice(price) { this.price_unit = this.unitPricePrecision.round(price); }
+    };
+    load('app/overrides/pos_order_line.js');
+    const cents = () => ({ round: (value) => Math.round(value * 100) / 100 });
+    const line = Object.assign(new pool.PosOrderline(), { currency: cents(), productPrice: cents() });
+    line.setUnitPrice(11.842075);
+    assert.equal(line.price_unit, 11.842075);
+    line.extra_tax_data = {};
+    line.setUnitPrice(11.842075);
+    assert.equal(line.price_unit, 11.84);
+});
+
+test('teclear el precio que se ve no lo vuelve manual; otro sí', async () => {
+    const summary = new pool.OrderSummary();
+    summary.pos = { currency: { round: (value) => Math.round(value * 100) / 100 } };
+    const line = productLine({ price_unit: 11.842075, price_type: 'original', price_origin: 'pricelist' });
+    await summary.setLinePrice(line, 11.84);
+    assert.deepEqual([line.price_unit, line.price_type, line.price_origin], [11.842075, 'original', 'pricelist']);
+    await summary.setLinePrice(line, 11.5);
+    assert.deepEqual([line.price_unit, line.price_type, line.price_origin], [11.5, 'manual', 'manual']);
 });

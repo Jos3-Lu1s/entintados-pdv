@@ -409,15 +409,42 @@ class TestPosPricingPersistence(TransactionCase):
         order = self._sync([self._line(self.product, original_price_unit=90.0)])
         self.assertEqual(order.lines.original_price_unit, 90.0)
 
+    def test_ticket_with_unrounded_price_matches_sale_order(self):
+        """Un precio de tarifa con más decimales que la moneda da el mismo importe en la caja y en Ventas."""
+        self.product.list_price = 12.25
+        self.product.taxes_id = self.env['account.tax'].create({
+            'name': 'IVA 16 precios', 'amount': 16.0, 'type_tax_use': 'sale'})
+        self.pricelist.item_ids = [Command.create({
+            'applied_on': '3_global', 'compute_price': 'percentage', 'percent_price': 3.33})]
+        for qty in (1, 10, 100):
+            with self.subTest(qty=qty):
+                sale = self.env['sale.order'].create({
+                    'partner_id': self.partner.id,
+                    'pricelist_id': self.pricelist.id,
+                    'order_line': [Command.create({'product_id': self.product.id, 'product_uom_qty': qty})],
+                })
+                sale_line = sale.order_line
+                # El precio que calcula la caja, sin redondear.
+                price = 12.25 - 12.25 * 0.0333
+                self.assertAlmostEqual(sale_line.price_unit, price, places=6)
+                order = self._create_order({
+                    'product_id': self.product.id, 'qty': qty, 'price_unit': price, 'discount': 0.0,
+                    'tax_ids': [Command.set(sale_line.tax_ids.ids)],
+                })
+                order._compute_prices()
+                self.assertAlmostEqual(order.lines.price_unit, sale_line.price_unit, places=6)
+                self.assertAlmostEqual(order.amount_tax, sale.amount_tax, places=2)
+                self.assertAlmostEqual(order.amount_total, sale.amount_total, places=2)
+
     def test_missing_original_price_is_computed(self):
         self.base.list_price = 300.0
         self.colorant.list_price = 5.0
         order = self._sync([self._line(self.product, price_unit=70.0, price_extra=15.0)])
         self.assertEqual(order.lines.original_price_unit, 115.0)
-        # Con el redondeo del precio que cobra la caja.
+        # Con todos sus decimales, como el precio que cobra la caja.
         self.product.list_price = 0.125
-        order = self._sync([self._line(self.product, price_unit=0.13)])
-        self.assertEqual(order.lines.original_price_unit, 0.13)
+        order = self._sync([self._line(self.product, price_unit=0.125)])
+        self.assertEqual(order.lines.original_price_unit, 0.125)
 
         lines, mapping = self._tinted(base_values={'qty': 2})
         order = self._sync(lines, mapping)
