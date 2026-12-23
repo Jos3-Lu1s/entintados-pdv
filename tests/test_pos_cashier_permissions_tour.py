@@ -54,6 +54,11 @@ class TestPosCashierPermissionsTour(TestPosHrHttpCommon):
             'available_in_pos': True,
             'taxes_id': [Command.clear()],
         })
+        cls.env['res.partner'].create({
+            'name': 'Cliente Sin Acuerdo Tour',
+            'is_customer': True,
+            'phone': '5551234569',
+        })
         cls.tour_partner = cls.env['res.partner'].create({
             'name': 'Cliente Permisos Tour',
             'is_customer': True,

@@ -17,6 +17,11 @@ class TestPosLinePromotionTour(TestPointOfSaleHttpCommon):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls.env['res.partner'].create({
+            'name': 'Cliente Sin Acuerdo Tour',
+            'is_customer': True,
+            'phone': '5551234569',
+        })
         cls.tour_partner = cls.env['res.partner'].create({
             'name': 'Cliente Tour Promo',
             'is_customer': True,
@@ -86,11 +91,11 @@ class TestPosLinePromotionTour(TestPointOfSaleHttpCommon):
         cls.tour_partner.property_product_pricelist = scheme_pricelist
 
         combos = cls.env['product.combo']
-        for name, base_price in (('Pintura', 500.0), ('Rodillo', 150.0), ('Brocha', 50.0)):
+        for name, list_price in (('Pintura', 500.0), ('Rodillo', 150.0), ('Brocha', 50.0)):
             product = cls._create_tour_product(f'{name} Combo Tour', f'TOUR-C-{name[:3].upper()}')
+            product.list_price = list_price
             combos |= combos.create({
                 'name': f'{name} Tour',
-                'base_price': base_price,
                 'combo_item_ids': [Command.create({'product_id': product.id})],
             })
         cls.fixed_combo = cls._create_tour_combo('Paquete Fijo Tour', 'TOUR-CFIJO', combos)
@@ -168,7 +173,7 @@ class TestPosLinePromotionTour(TestPointOfSaleHttpCommon):
         self.assertEqual(fixed_package.price_unit, 0.0)
         self.assertEqual(fixed_package.pricing_rule_type, 'fixed_price')
         self.assertEqual(fixed_package.combo_line_ids.mapped('price_unit'), [142.86, 42.86, 14.28])
-        self.assertEqual(set(fixed_package.combo_line_ids.mapped('price_origin')), {'combo'})
+        self.assertEqual(set(fixed_package.combo_line_ids.mapped('price_origin')), {'combo_fixed_price'})
 
         promo_package = self.env['pos.order.line'].search([('product_id', '=', self.promo_combo.id)], limit=1)
         self.assertEqual(promo_package.promo_reward_id, self.combo_program.reward_ids)
