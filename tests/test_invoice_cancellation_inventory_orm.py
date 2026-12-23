@@ -1,13 +1,17 @@
-"""Standalone stock regression on Osel_Test; no PAC calls and full rollback."""
+"""Standalone stock regression; no PAC calls and full rollback.
+
+Receives the name of a disposable database as its only argument.
+"""
+import sys
 from unittest.mock import patch
 from odoo import api, SUPERUSER_ID
 from odoo.tools import config
 from odoo.modules.registry import Registry
 
 
-def run():
-    config.parse_config(['-c', '/etc/odoo/odoo.conf', '-d', 'Osel_Test', '--no-http'])
-    registry = Registry('Osel_Test')
+def run(database):
+    config.parse_config(['-c', '/etc/odoo/odoo.conf', '-d', database, '--no-http'])
+    registry = Registry(database)
     with registry.cursor() as cr:
         try:
             env = api.Environment(cr, SUPERUSER_ID, {})
@@ -123,4 +127,6 @@ def run():
 
 
 if __name__ == '__main__':
-    run()
+    if len(sys.argv) != 2:
+        sys.exit('Indique la base de pruebas: python3 test_invoice_cancellation_inventory_orm.py <base>')
+    run(sys.argv[1])
