@@ -1,5 +1,6 @@
 """End-to-end invoice collection regression checks, always rolled back; no PAC calls."""
 import logging
+import sys
 from unittest.mock import patch
 
 from odoo import api, Command, fields, SUPERUSER_ID
@@ -7,11 +8,20 @@ from odoo.exceptions import UserError
 from odoo.modules.registry import Registry
 from odoo.tools import config
 
-config.parse_config(['-c', '/etc/odoo/odoo.conf', '-d', 'Osel_Test', '--no-http'])
+if len(sys.argv) < 2:
+    raise SystemExit('Indica la base de datos como primer argumento.')
+database = sys.argv[1]
+config.parse_config(['-c', '/etc/odoo/odoo.conf', '-d', database, '--no-http'])
 logging.getLogger('odoo.tools.translate').setLevel(logging.ERROR)
-with Registry('Osel_Test').cursor() as cr:
+with Registry(database).cursor() as cr:
     env = api.Environment(cr, SUPERUSER_ID, {'mail_notify_force_send': False})
-    company = env.company
+    company = env['res.company'].create({
+        'name': 'Collection test company', 'country_id': env.ref('base.mx').id,
+        'currency_id': env.ref('base.MXN').id,
+    })
+    env['account.chart.template'].try_loading('mx', company=company, install_demo=False)
+    env = env(context=dict(env.context, allowed_company_ids=company.ids))
+    company = company.with_env(env)
     company.advance_risk_enabled = False
     def account(code, kind, reconcile=False):
         return env['account.account'].create({
@@ -30,9 +40,8 @@ with Registry('Osel_Test').cursor() as cr:
     bank = env['account.journal'].create({'name': 'Collection test bank', 'code': 'CTB', 'type': 'bank', 'company_id': company.id})
     method = env['pos.payment.method'].create({'name': 'Collection test transfer', 'journal_id': bank.id, 'company_id': company.id})
     deferred = env['pos.payment.method'].create({'name': 'Collection test debt', 'journal_id': False, 'company_id': company.id, 'split_transactions': True})
-    source_config = env['pos.config'].search([('company_id', '=', company.id)], limit=1)
-    pos = source_config.copy({'name': 'Collection test POS', 'cash_control': False,
-                              'payment_method_ids': [Command.set((method | deferred).ids)]})
+    pos = env['pos.config'].create({'name': 'Collection test POS', 'company_id': company.id, 'cash_control': False,
+                                    'payment_method_ids': [Command.set((method | deferred).ids)]})
     session = env['pos.session'].create({'config_id': pos.id})
     session.action_pos_session_open()
     def invoice(amount):

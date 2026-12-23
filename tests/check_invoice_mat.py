@@ -4,16 +4,26 @@ import sys
 import odoo
 if not hasattr(odoo, 'Command'):
     import odoo.init
-from odoo import api, SUPERUSER_ID
+from odoo import api, Command, SUPERUSER_ID
 from odoo.modules.registry import Registry
 from odoo.tools import config
 from odoo.tools.convert import convert_file
 from odoo.tools.image import image_data_uri
 
+from common_pdf import render_offline_pdf
+
+
+def printed_amounts(table):
+    rows = table.xpath('./tbody/tr[td and not(td[@colspan])]')
+    return [float(''.join(char for char in row.xpath('./td')[-1].text_content() if char.isdigit() or char == '.'))
+            for row in rows]
+
+
 database = sys.argv[1]
 config.parse_config(['-c', '/etc/odoo/odoo.conf', '-d', database, '--no-http',
     '--db_host=' + os.environ['HOST'], '--db_user=' + os.environ['USER'],
     '--db_password=' + os.environ['PASSWORD']])
+previews = '/mnt/extra-addons/modules/entintados_pdv/tmp/pdfs/'
 with Registry(database).cursor() as cr:
     env = api.Environment(cr, SUPERUSER_ID, {})
     try:
@@ -22,9 +32,19 @@ with Registry(database).cursor() as cr:
             cr.commit()
             print('Installed invoice templates in ' + database)
             raise SystemExit(0)
-        invoice = env['account.move'].search([('move_type','=','out_invoice'),
-            ('invoice_line_ids','!=',False)], limit=1)
-        assert invoice, 'No customer invoice to render'
+        company = env['res.company'].create({'name': 'Diseño de factura QA',
+            'country_id': env.ref('base.mx').id, 'currency_id': env.ref('base.MXN').id})
+        env['account.chart.template'].try_loading('mx', company=company, install_demo=False)
+        env = env(context=dict(env.context, allowed_company_ids=company.ids))
+        partner = env['res.partner'].create({'name': 'Cliente factura QA', 'phone': '5551234567',
+            'is_customer': True})
+        item = env['product.product'].create({'name': 'Pintura factura QA', 'default_code': 'FACTURA-QA',
+            'list_price': 100})
+        invoice, vendor = env['account.move'].create([{'move_type': move_type, 'partner_id': partner.id,
+            'invoice_date': '2026-01-15', 'invoice_line_ids': [Command.create({'product_id': item.id,
+                'quantity': quantity, 'price_unit': 100}) for quantity in (3, 0.5)]}
+            for move_type in ('out_invoice', 'in_refund')])
+        assert invoice.invoice_line_ids.tax_ids, 'Default sale tax'
         from lxml import etree
         native_view = etree.parse('/usr/lib/python3/dist-packages/odoo/addons/mail/static/src/core/common/attachment_view.xml')
         assert native_view.xpath('//iframe[@t-ref="iframeViewerPdf"]')
@@ -47,6 +67,7 @@ with Registry(database).cursor() as cr:
         count = len(table.xpath('./thead/tr/th'))
         for row in table.xpath('./tbody/tr[td and not(td[@colspan])]'):
             assert len(row.xpath('./td')) == count, 'Invoice column alignment'
+        assert printed_amounts(table) == [300, 50], printed_amounts(table)
         assert 'Valor unitario' in table.text_content()
         assert 'Impuestos' not in table.xpath('./thead')[0].text_content()
         assert 'Unidades' not in table.text_content()
@@ -65,7 +86,6 @@ with Registry(database).cursor() as cr:
         assert abs(result['unit'] - 100) < .01, result
         assert abs(result['discount'] - 20) < .01, result
         assert original == (invoice.amount_untaxed, invoice.amount_tax, invoice.amount_total)
-        from odoo import Command
         discounted = env['account.move'].create({'move_type': 'out_invoice',
             'partner_id': invoice.partner_id.id, 'journal_id': invoice.journal_id.id,
             'invoice_date': invoice.invoice_date,
@@ -79,21 +99,21 @@ with Registry(database).cursor() as cr:
         assert abs(summary['gross'] - 200) < .01, summary
         discounted_html, _ = env['ir.actions.report']._render_qweb_html('account.account_invoices', discounted.ids)
         assert b'Descuento' in discounted_html
-        printed = html_parser.fromstring(discounted_html).xpath('//table[@name="mat_invoice_lines"]//tbody')[0]
+        printed = html_parser.fromstring(discounted_html).xpath('//table[@name="mat_invoice_lines"]')[0]
+        assert printed_amounts(printed) == [200], printed_amounts(printed)
         assert 'B0827' in printed.text_content(), 'Tint color code on the printed invoice'
-        with open('/mnt/extra-addons/modules/entintados_pdv/tmp/pdfs/invoice_mat_preview.html', 'wb') as stream:
+        os.makedirs(previews, exist_ok=True)
+        with open(previews + 'invoice_mat_preview.html', 'wb') as stream:
             stream.write(html)
-        pdf, _ = env['ir.actions.report']._render_qweb_pdf('account.account_invoices', invoice.ids)
-        with open('/mnt/extra-addons/modules/entintados_pdv/tmp/pdfs/invoice_mat_preview.pdf', 'wb') as stream:
+        pdf, _ = render_offline_pdf(env['ir.actions.report'], 'account.account_invoices', invoice.ids)
+        with open(previews + 'invoice_mat_preview.pdf', 'wb') as stream:
             stream.write(pdf)
-        pdf, _ = env['ir.actions.report']._render_qweb_pdf('account.account_invoices', discounted.ids)
-        with open('/mnt/extra-addons/modules/entintados_pdv/tmp/pdfs/invoice_mat_discount_preview.pdf', 'wb') as stream:
+        pdf, _ = render_offline_pdf(env['ir.actions.report'], 'account.account_invoices', discounted.ids)
+        with open(previews + 'invoice_mat_discount_preview.pdf', 'wb') as stream:
             stream.write(pdf)
         # Supplier credit notes continue using the original layout.
-        vendor = env['account.move'].search([('move_type','=','in_refund')], limit=1)
-        if vendor:
-            html, _ = env['ir.actions.report']._render_qweb_html('account.account_invoices', vendor.ids)
-            assert b'mat-document-header' not in html
+        html, _ = env['ir.actions.report']._render_qweb_html('account.account_invoices', vendor.ids)
+        assert b'mat-document-header' not in html
         print('PASS: invoice HTML/PDF rendered; supplier layout preserved')
     finally:
         cr.rollback()

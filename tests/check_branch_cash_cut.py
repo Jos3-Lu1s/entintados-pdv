@@ -2,10 +2,13 @@
 import sys
 from unittest.mock import patch
 
+from lxml import html as html_parser
+
 from odoo import api, Command, fields, SUPERUSER_ID
 from odoo.exceptions import UserError
 from odoo.modules.registry import Registry
 from odoo.tools import config
+from odoo.tools.convert import convert_file
 
 from common_pdf import render_offline_pdf
 
@@ -14,6 +17,7 @@ database = sys.argv[1] if len(sys.argv) > 1 else 'OSEL_UAT'
 config.parse_config(['-c', '/etc/odoo/odoo.conf', '-d', database, '--no-http'])
 with Registry(database).cursor() as cr:
     env = api.Environment(cr, SUPERUSER_ID, {'mail_notify_force_send': False})
+    convert_file(env, 'entintados_pdv', 'report/branch_cash_cut.xml', {}, mode='update')
     company = env['res.company'].create({
         'name': 'Cash cut test company', 'country_id': env.ref('base.mx').id,
         'currency_id': env.ref('base.MXN').id,
@@ -89,8 +93,22 @@ with Registry(database).cursor() as cr:
     assert 'credit_billed' not in data['totals']
     html, _ = env['ir.actions.report']._render_qweb_html('entintados_pdv.action_branch_cash_cut_pdf', cut.ids)
     assert all(heading.encode() in html for heading in (
-        'Método de pago', 'Contado cobrado', 'Anticipos recibidos', 'Devoluciones', 'Total neto',
+        'Método de pago', 'Contado cobrado', 'Abonos a crédito',
+        'Anticipos recibidos', 'Devoluciones', 'Total neto',
     ))
+    summary = html_parser.fromstring(html).xpath('//table[thead/tr/th[1][normalize-space()="Método de pago"]]')[0]
+    headings = [cell.text_content().strip() for cell in summary.xpath('./thead/tr/th')]
+    printed_rows = summary.xpath('./tbody/tr')
+    assert len(printed_rows) == 2
+    for printed_row in printed_rows:
+        cells = [cell.text_content() for cell in printed_row.xpath('./td')]
+        assert len(cells) == len(headings)
+        printed = dict(zip(headings[1:], (
+            float(''.join(char for char in cell if char.isdigit() or char in '.-')) for cell in cells[1:])))
+        assert printed == {
+            'Contado cobrado': 0, 'Abonos a crédito': 50, 'Anticipos recibidos': 0,
+            'Devoluciones': 0, 'Total neto': 50,
+        }, printed
     assert cut.action_print_cut()['url'].startswith(f'/report/pdf/entintados_pdv.branch_cash_cut_pdf/{cut.id}?')
     pdf, kind = render_offline_pdf(env['ir.actions.report'], 'entintados_pdv.action_branch_cash_cut_pdf', cut.ids)
     assert kind == 'pdf' and pdf.startswith(b'%PDF')

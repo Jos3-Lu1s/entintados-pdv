@@ -256,6 +256,7 @@ class ProductStockLookup(models.TransientModel):
         if not request or (request.state == 'draft' and not request.purchase_id and not request.picking_id):
             legacy = requests.search([
                 ('sale_line_id.order_id', '=', order.id),
+                ('sale_order_id', '=', False),
                 ('company_id', '=', order.company_id.id),
                 ('state', 'not in', ('done', 'cancel')),
                 ('remainder_closed', '=', False),
@@ -299,6 +300,8 @@ class ProductStockLookup(models.TransientModel):
                 raise UserError(_('El almacén tiene existencias suficientes para la cotización.'))
             request = requests.with_company(order.company_id).create({
                 'sale_order_id': order.id,
+                # Evita que el valor por defecto de la consulta marque el folio agrupado como faltante por línea.
+                'sale_line_id': False,
                 'company_id': order.company_id.id,
                 'warehouse_id': order.warehouse_id.id,
                 'user_id': self.env.uid,

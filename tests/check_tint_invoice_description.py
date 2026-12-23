@@ -6,7 +6,9 @@ from odoo import Command, api, SUPERUSER_ID
 from odoo.modules.registry import Registry
 from odoo.tools import config
 
-database = sys.argv[1] if len(sys.argv) > 1 else 'Osel_Test'
+if len(sys.argv) < 2:
+    raise SystemExit('Indica la base de datos como primer argumento.')
+database = sys.argv[1]
 config.parse_config(['-c', '/etc/odoo/odoo.conf', '-d', database, '--no-http'])
 for variable, key in [('HOST', 'db_host'), ('USER', 'db_user'), ('PASSWORD', 'db_password')]:
     if not config[key] and os.environ.get(variable):
@@ -14,10 +16,12 @@ for variable, key in [('HOST', 'db_host'), ('USER', 'db_user'), ('PASSWORD', 'db
 with Registry(database).cursor() as cr:
     try:
         env = api.Environment(cr, SUPERUSER_ID, {})
-        session = env['pos.session'].search([], limit=1)
-        assert session
-        base = env['product.product'].search([('tint_role', '=', 'base')], limit=1).copy({
-            'name': 'Base factura QA', 'default_code': 'BASE-QA'})
+        pos = env['pos.config'].create({'name': 'Caja factura QA'})
+        session = env['pos.session'].create({'config_id': pos.id, 'state': 'opened'})
+        base = env['product.product'].create({
+            'name': 'Base factura QA', 'default_code': 'BASE-QA', 'tint_role': 'base',
+            'tint_base_type_id': env['tint.base.type'].search([], limit=1).id,
+            'tint_size_id': env['tint.size'].search([], limit=1).id, 'is_storable': True})
         order = env['pos.order'].create({
             'session_id': session.id, 'amount_tax': 0, 'amount_total': 100,
             'amount_paid': 0, 'amount_return': 0,
@@ -35,8 +39,9 @@ with Registry(database).cursor() as cr:
         assert result[0]['name'] == expected, result
         assert not any(item.get('display_type') == 'line_note' for item in result), result
         assert result[0]['quantity'] == 1 and result[0]['price_unit'] == 100
-        colorant = env['product.product'].search([('tint_role', '=', 'colorant')], limit=1)
-        assert colorant
+        colorant = env['product.product'].create({
+            'name': 'Colorante factura QA', 'default_code': 'COLORANTE-QA', 'tint_role': 'colorant',
+            'uom_id': env.ref('entintados_pdv.uom_tint_point').id, 'is_storable': True})
         env['pos.order.line'].create({
             'order_id': order.id, 'product_id': colorant.id, 'combo_parent_id': line.id,
             'qty': 1, 'price_unit': 0, 'price_subtotal': 0, 'price_subtotal_incl': 0,

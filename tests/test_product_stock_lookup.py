@@ -154,6 +154,21 @@ class TestProductStockLookup(TransactionCase):
         self.assertEqual(available[self.warehouse], 7)
         self.assertEqual(available[self.second], 20)
 
+    def test_single_line_shortage_can_be_sent_again_and_updated(self):
+        order = self._order()
+        lookup = self._confirm_with_shortage(order)
+        requests = self.env['branch.purchase.request']
+        request = requests.search([('sale_order_id', '=', order.id)])
+        self.assertFalse(request.sale_line_id)
+        self.assertEqual(lookup.action_request_supply()['tag'], 'display_notification')
+        order.order_line.product_uom_qty = 15
+        order.action_release_waiting_delivery()
+        self.assertEqual(request.line_ids.quantity, 8)
+        # Folios agrupados que ya guardaron la línea de venta.
+        request.sale_line_id = order.order_line
+        lookup.action_request_supply()
+        self.assertEqual(requests.search([('sale_order_id', '=', order.id)]), request)
+
     def test_shortage_without_other_stock(self):
         lookup = self._confirm_with_shortage(self._order())
         others = lookup.line_ids.filtered(lambda row: row.warehouse_id != self.warehouse)
