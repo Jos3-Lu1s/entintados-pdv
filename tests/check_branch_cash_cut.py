@@ -7,13 +7,23 @@ from odoo.exceptions import UserError
 from odoo.modules.registry import Registry
 from odoo.tools import config
 
+from common_pdf import render_offline_pdf
+
 
 database = sys.argv[1] if len(sys.argv) > 1 else 'OSEL_UAT'
 config.parse_config(['-c', '/etc/odoo/odoo.conf', '-d', database, '--no-http'])
 with Registry(database).cursor() as cr:
     env = api.Environment(cr, SUPERUSER_ID, {'mail_notify_force_send': False})
-    company = env.company
-    partner = company.partner_id
+    company = env['res.company'].create({
+        'name': 'Cash cut test company', 'country_id': env.ref('base.mx').id,
+        'currency_id': env.ref('base.MXN').id,
+    })
+    env['account.chart.template'].try_loading('mx', company=company, install_demo=False)
+    env = env(context=dict(env.context, allowed_company_ids=company.ids))
+    partner = env['res.partner'].create({
+        'name': 'Cash cut test customer', 'phone': '5551234567', 'is_customer': True,
+        'is_credit': True, 'credit_limit': 1000,
+    })
     today = fields.Date.context_today(env['branch.cash.cut'])
     sale_journal = env['account.journal'].search([('company_id', '=', company.id), ('type', '=', 'sale')], limit=1)
     bank = env['account.journal'].search([('company_id', '=', company.id), ('type', '=', 'bank')], limit=1)
@@ -41,6 +51,7 @@ with Registry(database).cursor() as cr:
     })
     with patch.object(type(invoice), '_l10n_mx_edi_cfdi_invoice_try_send', return_value=None):
         invoice.with_context(bypass_risk=True).action_post()
+    assert invoice.state == 'posted' and invoice.l10n_mx_edi_payment_policy == 'PPD'
     receivable = invoice.line_ids.filtered(lambda line: line.account_type == 'asset_receivable')
     for amount in (20, 30):
         payment = env['account.payment'].create({
@@ -59,22 +70,29 @@ with Registry(database).cursor() as cr:
     filters = header.action_change_filters()
     assert filters['target'] == 'new' and filters['context']['default_date_from'] == today
     assert filters['context']['default_include_pos'] and filters['context']['default_include_sale']
-    assert header.action_print_detail()['report_name'] == 'entintados_pdv.branch_cash_cut_detail_pdf'
-    rows = env['branch.cash.cut.line'].search([('cut_id', '=', cut.id), ('invoice_id', '=', invoice.id)])
-    assert len(rows) == 3
-    assert sorted(rows.filtered('payment_move_id').mapped('credit_receipts')) == [20, 30]
-    assert sum(rows.mapped('net')) == 50 and sum(rows.mapped('credit_billed')) == 100
+    assert filters['context']['default_sale_payment_type'] == 'cash'
+    detail_action = header.action_print_detail()
+    assert detail_action['type'] == 'ir.actions.act_url'
+    assert detail_action['url'].startswith(f'/report/pdf/entintados_pdv.branch_cash_cut_detail_pdf/{cut.id}?')
+    invoice_lines = [('cut_id', '=', cut.id), ('invoice_id', '=', invoice.id)]
+    assert not env['branch.cash.cut.line'].search_count(invoice_lines)
+    cut.sale_payment_type = 'credit'
+    cut.action_open_cut()
+    line = env['branch.cash.cut.line'].search(invoice_lines)
+    assert len(line) == 1 and line.credit_billed == 100 and not line.net
+    receipts = [row for row in cut._collect_rows() if row['invoice_id'] == invoice.id and row.get('payment_move_id')]
+    assert sorted(row['credit_receipts'] for row in receipts) == [20, 30]
+    assert sum(row['net'] for row in receipts) == 50 and not any(row['cash_sales'] for row in receipts)
     report = env['report.entintados_pdv.branch_cash_cut_pdf']
     data = report._get_report_values(cut.ids)
     assert data['totals']['credit_receipts'] >= 50
     assert 'credit_billed' not in data['totals']
     html, _ = env['ir.actions.report']._render_qweb_html('entintados_pdv.action_branch_cash_cut_pdf', cut.ids)
     assert all(heading.encode() in html for heading in (
-        'Método de pago', 'Subtipo', 'Contado cobrado', 'Abonos a crédito',
-        'Anticipos recibidos', 'Devoluciones', 'Total neto',
+        'Método de pago', 'Contado cobrado', 'Anticipos recibidos', 'Devoluciones', 'Total neto',
     ))
-    assert cut.action_print_cut()['report_name'] == 'entintados_pdv.branch_cash_cut_pdf'
-    pdf, kind = env['ir.actions.report']._render_qweb_pdf('entintados_pdv.action_branch_cash_cut_pdf', cut.ids)
+    assert cut.action_print_cut()['url'].startswith(f'/report/pdf/entintados_pdv.branch_cash_cut_pdf/{cut.id}?')
+    pdf, kind = render_offline_pdf(env['ir.actions.report'], 'entintados_pdv.action_branch_cash_cut_pdf', cut.ids)
     assert kind == 'pdf' and pdf.startswith(b'%PDF')
     detail_ref = 'entintados_pdv.action_branch_cash_cut_detail_pdf'
     detail_html, _ = env['ir.actions.report']._render_qweb_html(detail_ref, cut.ids)
@@ -82,11 +100,11 @@ with Registry(database).cursor() as cr:
     assert b'Tipo de pago' in detail_html and 'Crédito'.encode() in detail_html
     assert b'cash_cut_payments' in detail_html and b'Contado cobrado' not in detail_html
     assert b'Cash cut test service' not in detail_html
-    detail_pdf, kind = env['ir.actions.report']._render_qweb_pdf(detail_ref, cut.ids)
+    detail_pdf, kind = render_offline_pdf(env['ir.actions.report'], detail_ref, cut.ids)
     assert kind == 'pdf' and detail_pdf.startswith(b'%PDF')
     cut.include_sale = False
     cut.action_open_cut()
-    assert not env['branch.cash.cut.line'].search_count([('cut_id', '=', cut.id), ('invoice_id', '=', invoice.id)])
+    assert not env['branch.cash.cut.line'].search_count(invoice_lines)
     cut.include_pos = False
     try:
         cut.action_print_cut()
@@ -98,4 +116,4 @@ with Registry(database).cursor() as cr:
     assert menu.parent_id == env.ref('entintados_pdv.menu_osel_reports')
     assert menu.parent_id.parent_id == env.ref('account.menu_finance_reports')
     cr.rollback()
-    print('OK: dos abonos, crédito separado, filtro de origen, menú de Reportes y PDF con siete columnas.')
+    print('OK: dos abonos, contado y crédito separados, filtro de origen, menú de Reportes y PDF general y detallado.')
