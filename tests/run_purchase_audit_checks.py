@@ -55,6 +55,7 @@ def checks(env):
     product.categ_id = category
     product.is_storable = True
     line.price_unit = 150
+    order.picking_type_id.warehouse_id.purchase_receipt_role = 'principal'
     order.button_confirm()
     picking = order.picking_ids
     picking.move_ids.quantity = 1

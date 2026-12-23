@@ -6,6 +6,10 @@ from pathlib import Path
 
 
 if __name__ == '__main__':
+    inspect_pos = '--inspect-pos' in sys.argv
+    databases = [arg for arg in sys.argv[1:] if not arg.startswith('--')]
+    if not databases and not inspect_pos:
+        raise SystemExit('Indica la base de datos como primer argumento.')
     root = Path('/usr/lib/python3/dist-packages/odoo/addons/point_of_sale/static/src')
     checks = (
         'app/components/popups/number_popup/number_popup.js',
@@ -22,7 +26,7 @@ if __name__ == '__main__':
         for line in content.splitlines():
             if 'total_included_currency' in line or 'get prices' in line:
                 print('POS price API:', line.strip(), flush=True)
-    if '--inspect-pos' in sys.argv:
+    if inspect_pos:
         store = (root / 'app/services/pos_store.js').read_text()
         start = store.index('async addLineToCurrentOrder')
         print(store[start:start + 700], flush=True)
@@ -31,7 +35,7 @@ if __name__ == '__main__':
         raise SystemExit(0)
     args = [
         'odoo', '--db_host=' + os.environ['HOST'], '--db_user=' + os.environ['USER'],
-        '--db_password=' + os.environ['PASSWORD'], '-d', 'codex_vendor_credit_test_20261013',
+        '--db_password=' + os.environ['PASSWORD'], '-d', databases[0],
         '-u', 'entintados_pdv', '--test-enable',
         '--test-tags', '/entintados_pdv:TestAdvanceAccounting,/entintados_pdv:TestVendorCreditGroup',
         '--without-demo=True', '--stop-after-init', '--http-port=8079', '--max-cron-threads=0',

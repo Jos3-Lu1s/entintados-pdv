@@ -1,4 +1,5 @@
 """Customer adjustment checks against a local database; always rolled back."""
+from unittest.mock import patch
 import test_stock_return_credit_orm as runner
 
 
@@ -149,8 +150,8 @@ def checks(env):
 
     # Divided invoices are found from either the main invoice or an extra one.
     split_first, split_second = invoice(), invoice(price_unit=375)
-    session = env['pos.session'].search([('company_id', '=', env.company.id)], limit=1)
-    assert session, 'A local POS session is needed to test split invoice relationships'
+    split_config = env['pos.config'].create({'name': 'Adjustment split invoice test POS'})
+    session = env['pos.session'].create({'config_id': split_config.id, 'state': 'opened'})
 
     def link_split(invoices, pos_session=None):
         return env['pos.order'].create({
@@ -283,7 +284,9 @@ def checks(env):
     # Methods without an outstanding account still need a posted refund entry.
     settlement.outbound_payment_method_line_ids.filtered(lambda m: m.code == 'manual').payment_account_id = False
     fallback_adjustment = group(source=invoice(), amount=15)
-    fallback_adjustment.action_create_credits()
+    # Without the Accounting app, Odoo assigns its own outstanding account first.
+    with patch.object(type(env['account.move']), '_get_invoice_in_payment_state', return_value='in_payment'):
+        fallback_adjustment.action_create_credits()
     assert fallback_adjustment.payment_ids.move_id.state == 'posted'
     assert fallback_adjustment.payment_ids.outstanding_account_id == settlement.default_account_id
     fallback_adjustment.action_cancel()

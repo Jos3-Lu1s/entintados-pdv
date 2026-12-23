@@ -49,8 +49,8 @@ class ReportAmounts(TestSaleTint):
         self.assertAlmostEqual(row.sale_price, 403.20, places=2)
         self.assertAlmostEqual(row.invoiced_amount, 467.71, places=2)
 
-        session = self.env['pos.session'].search([('company_id', '=', self.env.company.id)], limit=1)
-        self.assertTrue(session)
+        pos = self.env['pos.config'].create({'name': 'Caja reporte QA'})
+        session = self.env['pos.session'].create({'config_id': pos.id, 'state': 'opened'})
         ticket = self.env['pos.order'].create({
             'session_id': session.id, 'partner_id': self.partner.id,
             'amount_total': 208.80, 'amount_tax': 28.80, 'amount_paid': 208.80, 'amount_return': 0,
