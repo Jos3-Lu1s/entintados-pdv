@@ -201,11 +201,14 @@ def run():
     if '--list-databases' in sys.argv:
         print('Bases locales disponibles:', ', '.join(databases))
         return
-    database = sys.argv[sys.argv.index('--database') + 1] if '--database' in sys.argv else 'Osel_Test'
+    if '--database' not in sys.argv[:-1]:
+        sys.exit('Indique la base de pruebas: python3 test_stock_return_credit_orm.py --database <base>')
+    database = sys.argv[sys.argv.index('--database') + 1]
     if database not in databases:
         raise RuntimeError('No se encontró la base de pruebas indicada; no se modificó otra base.')
     registry = Registry(database)
-    with registry.cursor() as cr:
+    with registry.cursor() as cr, \
+         patch.object(cr, 'commit', side_effect=AssertionError('Una prueba no debe guardar cambios')):
         try:
             # Inicializar las columnas nuevas solo dentro de esta transacción;
             # no actualizar el módulo ni modificar vistas de la base en servicio.
