@@ -185,6 +185,13 @@ function comboSteps() {
         badgeContains(`${COMBO_PROGRAM} · 20%`),
         comboItemsHave(PROMO_COMBO, { badge: `↳ ${COMBO_PROGRAM} · 20%`, ruleType: "promo" }),
 
+        selectComboItem(PROMO_COMBO, 1),
+        Numpad.click("%"),
+        Numpad.click("5"),
+        Notification.has("es parte del combo"),
+        comboItemsHave(PROMO_COMBO, { badge: `↳ ${COMBO_PROGRAM} · 20%`, ruleType: "promo" }),
+
+        ProductScreen.clickLine(PROMO_COMBO),
         ProductScreen.totalAmountIs("1,000.00"),
         ProductScreen.clickPayButton(),
         PaymentScreen.clickPaymentMethod("Cash"),
@@ -262,6 +269,8 @@ function promotionUiSteps() {
         },
 
         clickGridProduct(PROMO_COMBO),
+        // La línea anterior también tiene estrella: hay que esperar a que se elija el paquete.
+        ProductScreen.selectedOrderlineHas(PROMO_COMBO, "1"),
         clickStar(),
         pickInPopup(COMBO_PROGRAM),
         badgeContains(`${COMBO_PROGRAM} · 20%`),

@@ -326,6 +326,20 @@ function comboPriceLockMessage(line) {
 }
 
 patch(OrderSummary.prototype, {
+    /**
+     * El core pasa al paquete el descuento tecleado en un producto de combo. Aquí se manda la
+     * línea elegida, para que `setDiscountFromUI` lo rechace y el paquete no cambie.
+     */
+    _setValue(val) {
+        const line = this.currentOrder.getSelectedOrderline();
+        if (this.pos.numpadMode === "discount" && val !== "remove" && isComboItem(line)) {
+            this.numberBuffer.reset();
+            this.pos.setDiscountFromUI(line, val);
+            return;
+        }
+        return super._setValue(...arguments);
+    },
+
     /** Precio tecleado: queda manual solo si cambió, como `_onchange_price_unit_manual`. */
     async setLinePrice(line, price) {
         const lockMessage = comboPriceLockMessage(line);

@@ -17,7 +17,7 @@ class TestPosLinePromotionTour(TestPointOfSaleHttpCommon):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.env['res.partner'].create({
+        partner_without_agreement = cls.env['res.partner'].create({
             'name': 'Cliente Sin Acuerdo Tour',
             'is_customer': True,
             'phone': '5551234569',
@@ -88,7 +88,8 @@ class TestPosLinePromotionTour(TestPointOfSaleHttpCommon):
             'pricelist_id': scheme_pricelist.id,
             'available_pricelist_ids': [Command.link(scheme_pricelist.id)],
         })
-        cls.tour_partner.property_product_pricelist = scheme_pricelist
+        # Con las tarifas activas, la clase base asigna otra tarifa a los clientes nuevos.
+        (cls.tour_partner | partner_without_agreement).property_product_pricelist = scheme_pricelist
 
         combos = cls.env['product.combo']
         for name, list_price in (('Pintura', 500.0), ('Rodillo', 150.0), ('Brocha', 50.0)):
