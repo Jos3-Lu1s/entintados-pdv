@@ -134,14 +134,6 @@
             </record>
         </field>
     </record>
-    <record id="action_vendor_monthly_payment_dashboard" model="ir.actions.client">
-        <field name="name">Pagos mensuales a proveedores</field>
-        <field name="tag">account_report</field>
-        <field name="context" eval="{'report_id': ref('vendor_monthly_payment_account_report')}"/>
-    </record>
-    <menuitem id="menu_vendor_monthly_payment_report" name="Reporte mensual de pagos"
-              parent="account_vendor_invoices_section" action="action_vendor_monthly_payment_dashboard"
-              sequence="40" groups="account.group_account_invoice"/>
     <record id="customer_monthly_payment_account_report" model="account.report">
         <field name="name">Pagos mensuales de clientes</field>
         <field name="custom_handler_model_id" ref="model_account_vendor_monthly_payment_report_handler"/>

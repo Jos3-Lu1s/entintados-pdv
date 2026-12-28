@@ -19,13 +19,6 @@ class AccountPayment(models.Model):
     )
     supplier_prepayment_commercial_id = fields.Many2one(related='partner_id.commercial_partner_id')
 
-    def _action_open_supplier_prepayment(self):
-        self.ensure_one()
-        self.check_access('read')
-        if not self.is_supplier_prepayment:
-            raise UserError(_('Este pago no es un anticipo a proveedor.'))
-        return self.env['ir.actions.actions']._for_xml_id('entintados_pdv.action_supplier_prepayments')
-
     def action_apply_supplier_prepayment_to_bill(self):
         self.ensure_one()
         self.check_access('write')
@@ -90,25 +83,21 @@ class AccountPayment(models.Model):
             ('date', '>=', date_from), ('date', '<=', date_to),
         ]
         if partner_ids:
-            domain.append(('partner_id', 'in', [int(partner_id) for partner_id in partner_ids]))
+            domain.append(('partner_id', 'in', partner_ids))
         payments = self.search(domain, order='date, id')
-        months = payments._monthly_payment_rows()
-        rows = (row for section in months.values() for row in section['rows'])
         providers = {}
         totals = defaultdict(float)
-        for payment, row in zip(payments, rows):
+        for payment in payments:
+            values = payment._monthly_payment_values()
             month = payment.date.strftime('%Y-%m')
-            group = providers.setdefault((month, payment.partner_id.id, row[-2]), {
-                'id': payment.id, 'name': row[2], 'month': month,
-                'currency': row[-2], 'amount': 0, 'payments': [],
+            group = providers.setdefault((month, payment.partner_id.id, values['currency']), {
+                'id': payment.id, 'name': values['partner'], 'month': month,
+                'currency': values['currency'], 'amount': 0, 'payments': [],
             })
-            group['payments'].append({'id': payment.id, 'values': row})
-            group['amount'] += row[-1]
-            totals[row[-2]] += row[-1]
-        return {
-            'date_from': date_from, 'date_to': date_to, 'ids': payments.ids,
-            'providers': list(providers.values()), 'totals': dict(totals),
-        }
+            group['payments'].append((payment, values))
+            group['amount'] += payment.amount
+            totals[values['currency']] += payment.amount
+        return {'providers': list(providers.values()), 'totals': dict(totals)}
 
     monthly_vendor_group_ids = fields.Many2many('vendor.payment.group', string='Pagos agrupados',
                                                 compute='_compute_monthly_vendor_documents')
@@ -147,39 +136,43 @@ class AccountPayment(models.Model):
 
     def _compute_monthly_vendor_documents(self):
         groups = defaultdict(lambda: self.env['vendor.payment.group'])
-        bills = defaultdict(lambda: self.env['account.move'])
         for group in self.env['vendor.payment.group'].search([('payment_ids', 'in', self.ids)]):
             for payment in group.payment_ids & self:
                 groups[payment.id] |= group
-        for bill in self.env['account.move'].search([
-            ('move_type', 'in', ['in_invoice', 'out_invoice']), ('matched_payment_ids', 'in', self.ids),
-        ]):
-            for payment in bill.matched_payment_ids & self:
-                bills[payment.id] |= bill
         for payment in self:
             payment.monthly_vendor_group_ids = groups[payment.id]
             customer = payment.partner_type == 'customer'
             reconciled = payment.reconciled_invoice_ids if customer else payment.reconciled_bill_ids
             move_type = 'out_invoice' if customer else 'in_invoice'
-            payment.monthly_vendor_bill_ids = (reconciled | bills[payment.id]).filtered(
+            payment.monthly_vendor_bill_ids = reconciled.filtered(
                 lambda invoice: invoice.move_type == move_type
             )
+
+    def _monthly_payment_values(self):
+        """El orden de las claves es el de las columnas de _monthly_payment_headers."""
+        self.ensure_one()
+        return {
+            'date': self.date,
+            'payment': self.name,
+            'partner': self.partner_id.display_name,
+            'kind': self.monthly_vendor_payment_kind,
+            'journal': self.journal_id.display_name,
+            'method': self.payment_method_line_id.name,
+            'sat': self.l10n_mx_edi_payment_method_id.display_name or '',
+            'bills': ', '.join(self.monthly_vendor_bill_ids.mapped('name')),
+            'groups': ', '.join(self.monthly_vendor_group_ids.mapped('name')),
+            'currency': self.currency_id.name,
+            'amount': self.amount,
+        }
 
     def _monthly_payment_rows(self):
         self.check_access('read')
         months = {}
         for payment in self.sorted(lambda item: (item.date, item.id)):
-            bills = payment.monthly_vendor_bill_ids
-            kind = payment.monthly_vendor_payment_kind
+            values = payment._monthly_payment_values()
             section = months.setdefault(payment.date.strftime('%Y-%m'), {'rows': [], 'totals': defaultdict(float)})
-            section['rows'].append((
-                payment.date, payment.name, payment.partner_id.display_name, kind,
-                payment.journal_id.display_name, payment.payment_method_line_id.name,
-                payment.l10n_mx_edi_payment_method_id.display_name or '',
-                ', '.join(bills.mapped('name')), ', '.join(payment.monthly_vendor_group_ids.mapped('name')),
-                payment.currency_id.name, payment.amount,
-            ))
-            section['totals'][payment.currency_id.name, kind] += payment.amount
+            section['rows'].append(tuple(values.values()))
+            section['totals'][values['currency'], values['kind']] += payment.amount
         return months
 
     def _monthly_payment_headers(self):
@@ -248,7 +241,7 @@ class VendorMonthlyPaymentReportHandler(models.AbstractModel):
         customer_report = self.env.ref('entintados_pdv.customer_monthly_payment_account_report', raise_if_not_found=False)
         return self.env['account.payment']._get_monthly_vendor_report_data(
             dates['date_from'], dates['date_to'], options.get('partner_ids'),
-            [company['id'] for company in options.get('companies', [])],
+            self.env['account.report'].get_report_company_ids(options),
             customer=bool(customer_report and options['report_id'] == customer_report.id),
         )
 
@@ -280,26 +273,27 @@ class VendorMonthlyPaymentReportHandler(models.AbstractModel):
             }))
         return lines
 
+    def _custom_unfold_all_batch_data_generator(self, report, options, lines_to_expand_by_function):
+        return self._vendor_report_data(options)['providers'] if lines_to_expand_by_function else None
+
     def _report_expand_unfoldable_line_vendor_payment(self, line_dict_id, groupby, options, progress,
                                                       offset, unfold_all_batch_data=None):
         report = self.env['account.report'].browse(options['report_id'])
-        anchor = report._parse_line_id(line_dict_id)[-1][2]
-        provider = next((item for item in self._vendor_report_data(options)['providers'] if item['id'] == anchor), None)
+        _model, anchor = report._get_model_info_from_id(line_dict_id)
+        providers = (self._vendor_report_data(options)['providers']
+                     if unfold_all_batch_data is None else unfold_all_batch_data)
+        provider = next((item for item in providers if item['id'] == anchor), None)
         lines = []
         if provider and not offset:
-            payments = self.env['account.payment'].browse([payment['id'] for payment in provider['payments']])
-            bills_by_payment = {payment.id: payment.monthly_vendor_bill_ids for payment in payments}
             currency = self.env['res.currency'].search([('name', '=', provider['currency'])], limit=1)
-            labels = ('date', 'payment', 'partner', 'kind', 'journal', 'method', 'sat', 'bills', 'groups', 'currency', 'amount')
-            for payment in provider['payments']:
-                values = dict(zip(labels, payment['values']))
-                payment_line_id = report._get_generic_line_id('account.payment', payment['id'], parent_line_id=line_dict_id)
+            for payment, values in provider['payments']:
+                payment_line_id = report._get_generic_line_id('account.payment', payment.id, parent_line_id=line_dict_id)
                 lines.append({
                     'id': payment_line_id,
                     'parent_id': line_dict_id, 'name': values['payment'], 'level': 4,
                     'columns': self._vendor_report_columns(report, options, values, currency),
                 })
-                for bill in bills_by_payment.get(payment['id'], ()):
+                for bill in payment.monthly_vendor_bill_ids:
                     lines.append({
                         'id': report._get_generic_line_id('account.move', bill.id, parent_line_id=payment_line_id),
                         'parent_id': payment_line_id,
@@ -321,18 +315,17 @@ class VendorDocumentReportHandler(models.AbstractModel):
         if report == self.env.ref('entintados_pdv.vendor_invoice_detail_report'):
             options['ignore_totals_below_sections'] = True
             options['custom_display_config']['css_custom_class'] = 'vendor_documents_report'
-            consolidated = {'applied', 'kind', 'journal', 'sat', 'groups'}
-            options['columns'] = [
-                column for column in options['columns'] if column['expression_label'] not in consolidated
-            ]
 
     def _vendor_document_groups(self, options):
         dates = options['date']
-        companies = [company['id'] for company in options.get('companies', [])] or self.env.company.ids
-        domain = [('company_id', 'in', companies)]
-        partners = [int(partner) for partner in options.get('partner_ids', [])]
+        domain = [('company_id', 'in', self.env['account.report'].get_report_company_ids(options))]
+        partners = options.get('partner_ids')
         if partners:
             domain.append(('partner_id', 'child_of', partners))
+        payment_domain = domain + [
+            ('partner_type', '=', 'supplier'), ('payment_type', '=', 'outbound'),
+            ('state', 'in', ['in_process', 'paid']),
+        ]
         invoice_report = self.env.ref('entintados_pdv.vendor_invoice_detail_report')
         invoice_mode = options['report_id'] == invoice_report.id
         if invoice_mode:
@@ -340,16 +333,13 @@ class VendorDocumentReportHandler(models.AbstractModel):
                 ('move_type', 'in', ['in_invoice', 'in_receipt']), ('state', '=', 'posted'),
                 ('invoice_date', '>=', dates['date_from']), ('invoice_date', '<=', dates['date_to']),
             ], order='invoice_date, id')
-            payments = self.env['account.payment'].search(domain + [
-                ('partner_type', '=', 'supplier'), ('payment_type', '=', 'outbound'),
-                ('state', 'in', ['in_process', 'paid']),
+            payments = self.env['account.payment'].search(payment_domain + [
                 ('date', '>=', dates['date_from']), ('date', '<=', dates['date_to']),
             ], order='date, id')
             documents = [*invoices, *payments]
         else:
-            documents = self.env['account.payment'].search(domain + [
-                ('partner_type', '=', 'supplier'), ('payment_type', '=', 'outbound'),
-                ('state', 'in', ['in_process', 'paid']), ('move_id.state', '=', 'posted'),
+            documents = self.env['account.payment'].search(payment_domain + [
+                ('move_id.state', '=', 'posted'),
                 ('move_id.date', '>=', dates['date_from']), ('move_id.date', '<=', dates['date_to']),
             ], order='date, id')
         groups = {}
@@ -360,14 +350,15 @@ class VendorDocumentReportHandler(models.AbstractModel):
                 'name': f"{partner.display_name or _('Sin proveedor')} · {currency.name}",
                 'currency': currency, 'anchor': document, 'rows': [],
             })
-            if invoice_mode and document._name == 'account.move':
+            if document._name == 'account.move':
                 group['rows'].append((document, document.name, {
                     'date': document.invoice_date, 'due': document.invoice_date_due,
                     'ref': document.ref or '', 'untaxed': document.amount_untaxed,
                     'tax': document.amount_tax, 'amount': document.amount_total, 'balance': document.amount_residual,
                 }))
-            elif invoice_mode:
-                folios = ', '.join(document.monthly_vendor_group_ids.mapped('name'))
+                continue
+            folios = ', '.join(document.monthly_vendor_group_ids.mapped('name'))
+            if invoice_mode:
                 group['rows'].append((document, document.name, {
                     'date': document.date,
                     'ref': ' · '.join(filter(None, (
@@ -379,16 +370,12 @@ class VendorDocumentReportHandler(models.AbstractModel):
                     'paid': document.amount,
                 }))
             else:
-                folios = ', '.join(document.monthly_vendor_group_ids.mapped('name'))
                 for line in document.move_id.line_ids:
                     group['rows'].append((line, document.name, {
                         'date': line.date, 'entry': document.move_id.name,
                         'journal': document.journal_id.display_name, 'account': line.account_id.display_name,
                         'memo': line.name, 'groups': folios, 'debit': line.debit, 'credit': line.credit,
                     }))
-        if invoice_mode:
-            for group in groups.values():
-                group['rows'].sort(key=lambda entry: (entry[0]._name, entry[2]['date'], entry[0].id))
         return groups.values()
 
     def _dynamic_lines_generator(self, report, options, all_column_groups_expression_totals, warnings=None):
@@ -420,11 +407,15 @@ class VendorDocumentReportHandler(models.AbstractModel):
             }))
         return lines
 
+    def _custom_unfold_all_batch_data_generator(self, report, options, lines_to_expand_by_function):
+        return self._vendor_document_groups(options) if lines_to_expand_by_function else None
+
     def _report_expand_unfoldable_line_vendor_document(self, line_dict_id, groupby, options, progress,
                                                        offset, unfold_all_batch_data=None):
         report = self.env['account.report'].browse(options['report_id'])
-        _markup, model, record_id = report._parse_line_id(line_dict_id)[-1]
-        group = next((group for group in self._vendor_document_groups(options)
+        model, record_id = report._get_model_info_from_id(line_dict_id)
+        groups = self._vendor_document_groups(options) if unfold_all_batch_data is None else unfold_all_batch_data
+        group = next((group for group in groups
                       if group['anchor']._name == model and group['anchor'].id == record_id), None)
         lines = []
         if group and not offset:
@@ -446,15 +437,14 @@ class VendorDocumentReportHandler(models.AbstractModel):
                     'parent_id': line_dict_id, 'name': name, 'level': 4,
                     'columns': self._vendor_report_columns(report, options, values, group['currency']),
                 }
-                if record._name in ('account.move', 'account.payment'):
-                    line['caret_options'] = record._name
-                if combined and record._name == 'account.payment':
-                    line['class'] = 'o_vendor_documents_payment'
-                lines.append(line)
+                children = []
                 if record._name == 'account.move':
-                    lines.extend(self._vendor_bill_document_lines(report, options, line_dict_id, record))
+                    line['caret_options'] = 'account.move'
+                    children = self._vendor_bill_document_lines(report, options, line_dict_id, record)
                 elif record._name == 'account.payment':
-                    lines.extend(self._vendor_payment_bill_lines(report, options, line['id'], record))
+                    line.update({'caret_options': 'account.payment', 'class': 'o_vendor_documents_payment'})
+                    children = self._vendor_payment_bill_lines(report, options, line['id'], record)
+                lines += [line, *children]
         return {'lines': lines, 'offset_increment': len(lines), 'has_more': False, 'progress': progress}
 
     def _vendor_payment_bill_lines(self, report, options, payment_line_id, payment):
@@ -482,11 +472,7 @@ class VendorDocumentReportHandler(models.AbstractModel):
         return lines
 
     def _vendor_bill_document_lines(self, report, options, group_line_id, bill):
-        payable = bill.line_ids.filtered(lambda line: line.account_type == 'liability_payable')
-        reconciled_moves = (
-            payable.matched_debit_ids.debit_move_id | payable.matched_credit_ids.credit_move_id
-        ).move_id
-        credits = (reconciled_moves | bill.reversal_move_ids).filtered(
+        credits = (bill._get_reconciled_amls().move_id | bill.reversal_move_ids).filtered(
             lambda move: move.move_type == 'in_refund' and move.state == 'posted'
         )
         lines = []
