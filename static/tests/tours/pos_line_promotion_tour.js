@@ -18,6 +18,23 @@ const FIXED_COMBO = "Paquete Fijo Tour";
 const PROMO_COMBO = "Paquete Promo Tour";
 const COMBO_PROGRAM = "Esp Tour";
 
+/** Elige un producto en la cuadrícula; la caja abre los productos en lista. */
+function clickGridProduct(name) {
+    return [
+        {
+            content: "mostrar los productos en cuadrícula",
+            trigger: ".o-tint-tabs .btn-group button:has(.fa-th-large)",
+            run: "click",
+        },
+        ...ProductScreen.clickDisplayedProduct(name),
+    ];
+}
+
+/** El primer cobro tras arrancar el servidor tarda más que la espera normal de un paso. */
+function receiptIsShown() {
+    return ReceiptScreen.isShown().map((step) => ({ ...step, timeout: 40000 }));
+}
+
 function badgeContains(text) {
     return [
         {
@@ -59,9 +76,11 @@ function markSelectedAsTintedBase(productName) {
 function schemePricelistAndManualDiscountSteps() {
     return [
         ReceiptScreen.clickNextOrder(),
-        ProductScreen.clickDisplayedProduct(SCHEME_PRODUCT),
+        ProductScreen.clickPartnerButton(),
+        ProductScreen.clickCustomer("Cliente Sin Acuerdo Tour"),
+        clickGridProduct(SCHEME_PRODUCT),
         ProductScreen.selectedOrderlineHas(SCHEME_PRODUCT, "1", "90.00"),
-        ProductScreen.clickDisplayedProduct(OTHER_SCHEME_PRODUCT),
+        clickGridProduct(OTHER_SCHEME_PRODUCT),
         ProductScreen.selectedOrderlineHas(OTHER_SCHEME_PRODUCT, "1", "100.00"),
 
         ProductScreen.clickPartnerButton(),
@@ -78,7 +97,7 @@ function schemePricelistAndManualDiscountSteps() {
         ProductScreen.selectedOrderlineHas(SCHEME_PRODUCT, "3"),
         badgeContains("Manual · 7%"),
 
-        ProductScreen.clickDisplayedProduct(TINT_BASE),
+        clickGridProduct(TINT_BASE),
         markSelectedAsTintedBase(TINT_BASE),
         Numpad.click("%"),
         Numpad.click("5"),
@@ -96,7 +115,7 @@ function comboPackage(packageName) {
 }
 
 /** Revisa en el modelo el precio y el badge de los productos de un paquete. */
-function comboItemsHave(packageName, { prices, badge, ruleType }) {
+function comboItemsHave(packageName, { prices, badge, ruleType, origin = "combo" }) {
     return [
         {
             content: `los productos de '${packageName}' tienen ${prices || ""} ${badge}`,
@@ -113,7 +132,7 @@ function comboItemsHave(packageName, { prices, badge, ruleType }) {
                             `Badge del producto del combo: ${line.pricing_rule_type} '${line.pricing_rule_origin}'`
                         );
                     }
-                    if (line.price_origin !== "combo") {
+                    if (line.price_origin !== origin) {
                         throw new Error(`Origen del precio del producto del combo: ${line.price_origin}`);
                     }
                 }
@@ -144,16 +163,16 @@ function comboSteps() {
         ProductScreen.clickPartnerButton(),
         ProductScreen.clickCustomer("Cliente Tour Promo"),
 
-        ProductScreen.clickDisplayedProduct(FIXED_COMBO),
+        clickGridProduct(FIXED_COMBO),
         comboItemsHave(FIXED_COMBO, {
             prices: [142.86, 42.86, 14.28],
             badge: "↳ Precio fijo",
             ruleType: "fixed_price",
+            origin: "combo_fixed_price",
         }),
         ProductScreen.totalAmountIs("200.00"),
 
-        ProductScreen.clickDisplayedProduct(PROMO_COMBO),
-        ProductScreen.clickLine(PROMO_COMBO),
+        clickGridProduct(PROMO_COMBO),
         badgeContains("Producto · 15%"),
         comboItemsHave(PROMO_COMBO, {
             prices: [714.29, 214.29, 71.42],
@@ -177,7 +196,7 @@ function comboSteps() {
         ProductScreen.clickPayButton(),
         PaymentScreen.clickPaymentMethod("Cash"),
         PaymentScreen.clickValidate(),
-        ReceiptScreen.isShown(),
+        receiptIsShown(),
     ].flat();
 }
 
@@ -202,15 +221,15 @@ function promotionUiSteps() {
         ProductScreen.clickPartnerButton(),
         ProductScreen.clickCustomer("Cliente Tour Promo"),
 
-        ProductScreen.clickDisplayedProduct(OTHER_SCHEME_PRODUCT),
+        clickGridProduct(OTHER_SCHEME_PRODUCT),
         {
             content: "una línea sin promociones no tiene estrella",
             trigger: `.orderline.selected:has(.product-name:contains("${OTHER_SCHEME_PRODUCT}")):not(:has(.o-line-promo-star))`,
         },
 
-        ProductScreen.clickDisplayedProduct(PRODUCT),
+        clickGridProduct(PRODUCT),
         promotionsButtonHas(
-            '.control-buttons button:contains("Promociones (1)")',
+            '.control-buttons button:not(.disabled):contains("Promociones"):has(.o-promotion-line-count:contains("(1)"))',
             "el botón cuenta una línea con promociones"
         ),
 
@@ -221,9 +240,9 @@ function promotionUiSteps() {
         },
         {
             content: "la opción dice cuánto ahorra",
-            trigger: `.selection-item:contains("${PROGRAM} - 20 %"):contains("ahorra"):contains("10.00 más")`,
+            trigger: `.selection-item:contains("${PROGRAM}"):contains("${PRODUCT} - 20 %"):contains("ahorra"):contains("10.00 más")`,
         },
-        pickInPopup(`${PROGRAM} - 20 %`),
+        pickInPopup(`${PRODUCT} - 20 %`),
         badgeContains(`${PROGRAM} · 20%`),
         {
             content: "la estrella queda llena",
@@ -249,8 +268,9 @@ function promotionUiSteps() {
             run: "click",
         },
 
-        ProductScreen.clickDisplayedProduct(PROMO_COMBO),
-        ProductScreen.clickLine(PROMO_COMBO),
+        clickGridProduct(PROMO_COMBO),
+        // La línea anterior también tiene estrella: hay que esperar a que se elija el paquete.
+        ProductScreen.selectedOrderlineHas(PROMO_COMBO, "1"),
         clickStar(),
         pickInPopup(COMBO_PROGRAM),
         badgeContains(`${COMBO_PROGRAM} · 20%`),
@@ -281,7 +301,7 @@ function promotionUiSteps() {
         ProductScreen.clickPayButton(),
         PaymentScreen.clickPaymentMethod("Cash"),
         PaymentScreen.clickValidate(),
-        ReceiptScreen.isShown(),
+        receiptIsShown(),
     ].flat();
 }
 
@@ -295,7 +315,7 @@ registry.category("web_tour.tours").add("EntintadosPosLinePromotionTour", {
             Dialog.confirm("Open Register"),
             ProductScreen.clickPartnerButton(),
             ProductScreen.clickCustomer("Cliente Tour Promo"),
-            ProductScreen.clickDisplayedProduct(PRODUCT),
+            clickGridProduct(PRODUCT),
             badgeContains("Producto"),
 
             clickStar(),
@@ -317,7 +337,7 @@ registry.category("web_tour.tours").add("EntintadosPosLinePromotionTour", {
             ProductScreen.clickPayButton(),
             PaymentScreen.clickPaymentMethod("Cash"),
             PaymentScreen.clickValidate(),
-            ReceiptScreen.isShown(),
+            receiptIsShown(),
 
             schemePricelistAndManualDiscountSteps(),
             comboSteps(),

@@ -154,7 +154,7 @@ class PosOrderQuotation(models.Model):
                       'price_subtotal_incl', 'full_product_name', 'customer_note', 'tint_color_code',
                       'sale_order_line_id', 'sale_order_origin_id', 'refunded_orderline_id', 'advance_source_ref',
                       'price_origin', 'price_origin_label', 'pricing_rule_type', 'pricing_rule_origin', 'pricing_rule_id',
-                      'promo_reward_id']
+                      'promo_reward_id', 'original_price_unit', 'price_extra', 'is_reward_line']
         lines = self.env['pos.order.line']
         parents = {}
         identifiers = {}
@@ -300,9 +300,10 @@ class PosOrderQuotation(models.Model):
                 if line.product_id.type == 'combo':
                     raise UserError(_('Los combos comerciales se cotizan desde Ventas.'))
                 snapshot = self._quotation_tint_snapshot(line)
-                description = (quotation._tint_base_description(snapshot) if snapshot
-                               else '\n'.join(filter(None, [line.full_product_name or line.product_id.display_name,
-                                                            line.customer_note])))
+                description = '\n'.join(filter(None, [
+                    quotation._tint_base_description(snapshot) if snapshot
+                    else line.full_product_name or line.product_id.display_name,
+                    line.customer_note]))
                 if snapshot and line.price_origin in TINT_PRICE_ORIGINS and line.price_origin_label:
                     origin, origin_label = line.price_origin, line.price_origin_label
                     snapshot.update(price_origin=origin, price_origin_label=origin_label)
@@ -315,6 +316,7 @@ class PosOrderQuotation(models.Model):
                 values = {'order_id': quotation.id, 'sequence': sequence * 10,
                           'product_id': line.product_id.id, 'product_uom_id': line.product_id.uom_id.id,
                           'product_uom_qty': line.qty, 'price_unit': line.price_unit,
+                          'original_price_unit': line.original_price_unit or line._get_original_price(),
                           'technical_price_unit': line.price_unit, 'discount': line.discount,
                           'technical_discount': line.discount,
                           'price_origin': origin, 'price_origin_label': origin_label,
@@ -383,9 +385,10 @@ class PosOrderQuotation(models.Model):
                 or any(child.product_id.tint_role != 'colorant' or child.price_unit for child in children)):
             raise UserError(_('El entintado debe incluir una base y su fórmula completa de colorantes sin precio separado.'))
         point = self.env.ref('entintados_pdv.uom_tint_point')
-        colors = self.env['tint.color'].search([('code', '=', line.tint_color_code)], limit=2) if line.tint_color_code else self.env['tint.color']
-        color_name = colors.name if len(colors) == 1 else line.customer_note or line.tint_color_code or line.product_id.name
-        snapshot = {'name': color_name, 'color_name': color_name, 'color_code': line.tint_color_code or '',
+        color_name = line.tint_color_name or line.tint_color_id.name or ''
+        snapshot = {'name': color_name or line.tint_color_code or line.product_id.name,
+                    'color_id': line.tint_color_id.id, 'color_name': color_name,
+                    'color_code': line.tint_color_code or '',
                     'size_name': line.product_id.tint_size_id.display_name, 'formula_id': False,
                     'base_id': line.product_id.id, 'base_only': True, 'currency_id': self.currency_id.id,
                     'line_id': line.product_id.lines_product_id.id, 'scheme_id': line.product_id.scheme_id.id,
@@ -488,8 +491,8 @@ class SaleOrderLinePosQuotation(models.Model):
     @api.model
     def _load_pos_data_fields(self, config):
         return list(dict.fromkeys(super()._load_pos_data_fields(config) + [
-            'tint_snapshot', 'tint_container_qty', 'tint_display_name', 'promo_reward_id',
-            'linked_line_id', 'combo_item_id', 'product_no_variant_attribute_value_ids',
+            'tint_snapshot', 'tint_container_qty', 'tint_display_name', 'tint_note', 'promo_reward_id',
+            'linked_line_id', 'combo_item_id', 'product_no_variant_attribute_value_ids', 'original_price_unit',
         ]))
 
 

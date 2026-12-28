@@ -64,7 +64,7 @@ def checks(env):
 
     with Form(env['pos.accounting.return']) as form:
         form.order_id = order
-        form.reason = 'Devolución parcial de ticket'
+        form.reason_id = env.ref('entintados_pdv.customer_credit_reason_return')
         assert len(form.line_ids) == 1
         with form.line_ids.edit(0) as row:
             row.selected = True

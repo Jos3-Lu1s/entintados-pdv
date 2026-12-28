@@ -17,7 +17,10 @@ export const TINT_PRICE_LABEL = "Precio del entintado: base más colorantes";
 
 const NO_RANGE = Object.freeze({ priceMin: 0, priceMax: 0, priceOsel: 0, hasRange: false });
 
-/** Obtiene el precio de venta por punto del colorante. */
+/**
+ * Precio de venta por punto del colorante. Su precio está en su unidad de medida (punto u onza)
+ * y el punto es la unidad de referencia: el factor son los puntos que contiene.
+ */
 export function colorantPointPrice(colorant) {
     if (!colorant) {
         return 0;
@@ -32,7 +35,7 @@ export function colorantPointPrice(colorant) {
             colorant.display_name || colorant.name || colorant.id
         );
     }
-    return price;
+    return price / (tmpl?.uom_id?.factor || 1);
 }
 
 /** Obtiene los impuestos configurados en el producto o plantilla. */
@@ -238,11 +241,16 @@ export function syncTintColorantsOrigin(base) {
     }
 }
 
-/** Escribe en la base entintada y en sus colorantes el origen de un precio recién calculado. */
+/**
+ * Escribe en la base entintada y en sus colorantes el origen de un precio recién calculado, y en
+ * la base el precio de lista por envase con el que se calculó: el de la base y sus colorantes,
+ * que un precio fijo de la base no cambia.
+ */
 export function applyTintPriceOrigin(line, details, { formatMoney, pricelist = false }) {
     const { key, label } = tintPriceOrigin(details, { formatMoney, pricelist });
     line.price_origin = key;
     line.price_origin_label = label;
+    line.original_price_unit = details.listBasePrice + details.colorantsPrice;
     syncTintColorantsOrigin(line);
 }
 
@@ -301,19 +309,6 @@ export function extractionLiters(baseType, size) {
         return 0;
     }
     return (size.volume_liters * (baseType.extraction_percentage || 0)) / 100;
-}
-
-/** Genera la nota comercial limpia y confidencial para el cliente (sin revelar receta). */
-export function buildCustomerNote({ color }) {
-    const colorCode = color?.code ? `[${color.code}] ` : "";
-    const colorName = color?.name || "";
-    if (!colorName && !colorCode) {
-        return "";
-    }
-    return _t("Color: %(code)s%(name)s", {
-        code: colorCode,
-        name: colorName,
-    });
 }
 
 /**
@@ -382,6 +377,7 @@ export async function addTintedBaseToOrder(
             combo_line_ids: comboLines,
             is_tinted_base: true,
             tint_color_code: color?.code || false,
+            tint_color_name: color?.name || false,
             tint_color_id: pos.models["tint.color"]?.get(recordId(formula?.color_id) || color?.id) || false,
         },
         {
@@ -400,7 +396,6 @@ export async function addTintedBaseToOrder(
         parent.setUnitPrice(finalUnitPrice);
         parent.price_type = "manual";
         parent.manual_price = true;
-        parent.setCustomerNote(buildCustomerNote({ color }));
         applyTintPriceOrigin(parent, details, {
             formatMoney: orderMoneyFormatter(order),
             pricelist: orderPricelist(order),
@@ -417,33 +412,27 @@ export function isTintColorant(line) {
         line?.product_id?.product_tmpl_id?.tint_role === "colorant");
 }
 
+/** `[B0827] AGUAMARINA`, igual que `color_label` en el servidor. */
+export function colorLabel(code, name) {
+    const cleanCode = (code || "").trim();
+    return [cleanCode ? `[${cleanCode}]` : "", (name || "").trim()].filter(Boolean).join(" ");
+}
+
+/** `Base + [B0827] AGUAMARINA`, igual que `tint_label` en el servidor. */
+export function tintLabel(baseName, color) {
+    return [baseName, color ? `+ ${color}` : ""].filter(Boolean).join(" ");
+}
+
 export function tintedProductName(line) {
     if (!isTintedBase(line)) {
         return "";
     }
     const product = line.product_id;
-    const recipe = line.sale_order_line_id?.tint_snapshot || {};
-    const code = recipe.color_code || line.tint_color_code || "";
-    const color = code ? line.models?.["tint.color"]?.getAll()?.find((item) => item.code === code) : null;
-    let name = recipe.color_name || color?.name || "";
-    if (!name) {
-        const note = (line.customer_note || "").split("\n").find((part) => /^\s*(Color:|\+)/.test(part)) || "";
-        name = note.replace(/^\s*(?:Color:|\+)\s*/, "").trim();
-        if (code && name.startsWith(`[${code}]`)) {
-            name = name.slice(code.length + 2).trim();
-        }
-        const gallery = line.models?.["tint.gallery"]?.getAll()?.find(
-            (item) => item.name && name.endsWith(` (${item.name})`));
-        if (gallery) {
-            name = name.slice(0, -(gallery.name.length + 3)).trim();
-        }
-    }
     const productCode = product?.default_code || product?.product_tmpl_id?.default_code || "";
     const baseName = product?.name || product?.display_name || "";
     const base = productCode && !baseName.startsWith(`[${productCode}] `)
         ? `[${productCode}] ${baseName}` : baseName;
-    const colorName = [code ? `[${code}]` : "", name].filter(Boolean).join(" ");
-    return [base, colorName].filter(Boolean).join(" + ");
+    return tintLabel(base, colorLabel(line.tint_color_code, line.tint_color_name || line.tint_color_id?.name));
 }
 
 export function isTintedBase(line) {

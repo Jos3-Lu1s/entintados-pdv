@@ -7,7 +7,7 @@
         <xpath expr="//button[@t-on-click='() => this.clickRewards()']" position="replace">
             <button class="control-button"
                 t-att-class="buttonClass"
-                t-attf-class="{{state.nbrRewards ? 'highlight' : 'disabled'}}"
+                t-attf-class="{{hasPromotionOptions ? 'highlight' : 'disabled'}}"
                 t-on-click="() => this.clickRewards()">
                 <i class="fa fa-star me-1 text-favourite"/>Promociones<span t-if="promotionLineCount" class="o-promotion-line-count ms-1">(<t t-esc="promotionLineCount"/>)</span>
             </button>

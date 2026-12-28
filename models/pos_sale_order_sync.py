@@ -23,9 +23,33 @@ class PosOrderSaleSync(models.Model):
     def _process_saved_order(self, draft):
         self.ensure_one()
         save_quotation = self.env.context.get('pos_save_quotation_uuid') == self.uuid
+        if self.state != 'cancel' and not self.is_refund and not draft:
+            self._check_sale_not_delivered()
         if self.state != 'cancel' and not self.is_refund and (not draft or save_quotation):
             self._sync_pos_sale_changes(draft)
         return super()._process_saved_order(draft)
+
+    def _check_sale_not_delivered(self):
+        """Rechaza cobrar lo que Ventas ya entregó: el ticket genera su propia salida.
+
+        La carga en la caja ya lo impide; esto cubre el pedido que se confirma en Ventas con la
+        cotización abierta en la caja.
+        """
+        self.ensure_one()
+        sale_lines = self.lines.filtered(lambda line: line.qty > 0).sale_order_line_id
+        if not sale_lines:
+            return
+        self.env['res.company']._with_locked_records(sale_lines.order_id)
+        sale_lines.invalidate_recordset(['move_ids'])
+        delivered = sale_lines.sudo().filtered(lambda line: line._has_net_delivery())
+        if delivered:
+            raise UserError(_(
+                'El pedido %(orders)s se confirmó en Ventas mientras estaba abierto en la caja y su material '
+                'ya se entregó: %(products)s. No se registró el cobro. Quita la cotización del ticket y '
+                'cobra el pedido desde Ventas.',
+                orders=', '.join(delivered.order_id.mapped('name')),
+                products=', '.join(delivered.product_id.mapped('display_name')),
+            ))
 
     def _sync_pos_sale_changes(self, draft):
         self.ensure_one()
@@ -86,21 +110,30 @@ class PosOrderSaleSync(models.Model):
             sale_line = by_product.get(line.product_id.id)
             if sale_line and (not line.sale_order_origin_id or line.sale_order_origin_id == sale_order):
                 line.write({'sale_order_line_id': sale_line.id, 'sale_order_origin_id': sale_order.id})
-        linked = lines.filtered(lambda line: line.sale_order_line_id.order_id == sale_order
-                                and line.sale_order_line_id.product_id == line.product_id
-                                and not line.sale_order_line_id.is_downpayment
-                                and not line.sale_order_line_id.display_type)
+        # Los productos de un combo llevan su precio; van después de su paquete, que al escribirse
+        # les copia acuerdo y cantidad.
+        combo_items = lines.combo_line_ids.filtered(lambda line: line.qty > 0 and line.combo_item_id)
+        linked = (lines | combo_items).filtered(
+            lambda line: line.sale_order_line_id.order_id == sale_order
+            and line.sale_order_line_id.product_id == line.product_id
+            and not line.sale_order_line_id.is_downpayment
+            and not line.sale_order_line_id.display_type)
         items = linked.grouped('sale_order_line_id')
         previous_notes = self.env.context.get('previous_pos_sale_notes', {})
         updated, conflicting = [], []
         for sale_line, pos_lines in items.items():
-            sale_line = SaleLine.browse(sale_line.id)
+            sale_line = sale_line.with_env(SaleLine.env)
             if (sale_line.invoice_lines.filtered(lambda line: line.parent_state != 'cancel')
-                    or sale_line.move_ids.filtered(lambda move: move.state == 'done')
                     or (sale_line.pos_order_line_ids.order_id - self).filtered(lambda order: order.state != 'cancel')):
                 continue
             qty = sum(line.product_id.uom_id._compute_quantity(
                 line.qty, sale_line.product_uom_id, round=False) for line in pos_lines)
+            # Lo ya entregado conserva su cantidad: del ticket solo toma lo cobrado.
+            delivered = bool(sale_line.move_ids.filtered(lambda move: move.state == 'done'))
+            if delivered:
+                if draft:
+                    continue
+                qty = sale_line.product_uom_qty
             values = {pos_line._charged_sale_line_values(sale_line) for pos_line in pos_lines}
             if len(values) != 1:
                 if qty != sale_line.product_uom_qty:
@@ -114,9 +147,12 @@ class PosOrderSaleSync(models.Model):
             taxes = pos_lines[0].tax_ids_after_fiscal_position
             vals.update(product_uom_qty=qty)
             name = sale_line.name
-            if previous_note := previous_notes.get(sale_line.id):
+            if previous_note := sale_line.tint_note or previous_notes.get(sale_line.id):
                 name = name.removesuffix('\n' + previous_note)
-            if (note := pos_lines[0].customer_note) and note not in name:
+            # La nota de un entintado puede repetir parte del color: se compara por renglón completo.
+            note = pos_lines[0].customer_note
+            has_note = '\n%s\n' % note in '\n%s\n' % name if sale_line.tint_snapshot else note and note in name
+            if note and not has_note:
                 name += '\n' + note
             vals['name'] = name
             if sale_line.tint_snapshot:
@@ -127,8 +163,11 @@ class PosOrderSaleSync(models.Model):
                            else sale_line[key]) != value}
             if set(sale_line.tax_ids.ids) != set(taxes.ids):
                 changes['tax_ids'] = [Command.set(taxes.ids)]
+            original_price = pos_lines[0]._original_price_for_sale(sale_line.product_uom_id)
+            if changes or sale_line.original_price_unit != original_price:
+                # Siempre explícito: cambiar la cantidad lo volvería a capturar con la lista de hoy.
+                sale_line.write(dict(changes, original_price_unit=original_price))
             if changes:
-                sale_line.write(changes)
                 updated.append(sale_line)
         for line in lines.filtered(lambda line: not line.sale_order_line_id and line.product_id.type != 'combo'
                                    and (not line.sale_order_origin_id or line.sale_order_origin_id == sale_order)
@@ -136,11 +175,13 @@ class PosOrderSaleSync(models.Model):
             vals = dict(line._charged_sale_line_values(SaleLine.new({'product_uom_id': line.product_id.uom_id.id})))
             vals.update(order_id=sale_order.id, product_id=line.product_id.id,
                         product_uom_id=line.product_id.uom_id.id, product_uom_qty=line.qty,
-                        tax_ids=[Command.set(line.tax_ids_after_fiscal_position.ids)],
-                        name='\n'.join(filter(None, [line.full_product_name or line.product_id.display_name,
-                                                    line.customer_note])))
+                        original_price_unit=line.original_price_unit,
+                        tax_ids=[Command.set(line.tax_ids_after_fiscal_position.ids)])
+            description = line.full_product_name or line.product_id.display_name
             if snapshot := self._quotation_tint_snapshot(line):
                 vals.update(tint_snapshot=snapshot, tint_container_qty=line.qty)
+                description = sale_order._tint_base_description(snapshot)
+            vals['name'] = '\n'.join(filter(None, [description, line.customer_note]))
             sale_line = SaleLine.create(vals)
             line.write({'sale_order_line_id': sale_line.id, 'sale_order_origin_id': sale_order.id})
             updated.append(sale_line)
@@ -191,8 +232,29 @@ class SaleOrderPosPendingBalance(models.Model):
             order.amount_unpaid = max(order.amount_total - invoiced - paid - order.amount_paid, 0.0)
 
 
+class SaleOrderLinePosDelivery(models.Model):
+    _inherit = 'sale.order.line'
+
+    def _has_net_delivery(self):
+        """La línea tiene material entregado por Ventas que no se ha devuelto."""
+        self.ensure_one()
+        quantity = 0
+        for move in self.move_ids.filtered(lambda move: move.state == 'done'):
+            moved = move.product_uom._compute_quantity(move.quantity, self.product_uom_id, round=False)
+            if move.location_dest_id.usage == 'customer':
+                quantity += moved
+            elif move.location_id.usage == 'customer':
+                quantity -= moved
+        return self.product_uom_id.compare(quantity, 0) > 0
+
+
 class PosOrderLineSaleSync(models.Model):
     _inherit = 'pos.order.line'
+
+    def _original_price_for_sale(self, uom):
+        """Precio original del ticket, en la unidad de la línea de venta."""
+        self.ensure_one()
+        return self.product_id.uom_id._compute_price(self.original_price_unit, uom)
 
     def _charged_sale_line_values(self, sale_line):
         """Valores cobrados para `sale_line`, como tupla ordenada para poder compararlos.

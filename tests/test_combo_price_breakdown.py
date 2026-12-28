@@ -162,6 +162,24 @@ class TestComboPriceBreakdown(TransactionCase):
         self.assertAlmostEqual(brocha['unit_price'], 81.42, places=2)
         self.assertAlmostEqual(items[2].price_unit, 81.42, places=2)
 
+    def test_extra_price_in_other_currency(self):
+        """Los cargos extra del desglose van en la moneda del pedido, como el precio."""
+        currency = self.env['res.currency'].create({
+            'name': 'XCB', 'symbol': 'X', 'rounding': 0.01,
+            'rate_ids': [Command.create({'name': '2020-01-01', 'rate': 0.05})],
+        })
+        self.pricelist.currency_id = currency
+        self._item(self.combos[0], self.esmalte).extra_price = 100.0
+
+        _order, _package_line, items = self._quote(
+            choices=[self.esmalte, self.rodillo_chico, self.brocha_2])
+
+        self.assertEqual(items.currency_id, currency)
+        snapshot = items[0].combo_price_snapshot
+        self.assertEqual((snapshot['extra_price'], snapshot['attributes_extra']), (5.0, 0.0))
+        for line in items:
+            self.assertAlmostEqual(line.combo_price_snapshot['unit_price'], line.price_unit, places=6)
+
     def test_zero_total_reference(self):
         products = self.env['product.product'].create([
             {'name': f'Gratis Combo {i}', 'list_price': 0.0, 'taxes_id': [(5, 0, 0)]}
@@ -177,10 +195,10 @@ class TestComboPriceBreakdown(TransactionCase):
         _order, _package_line, items = self._quote(choices=products)
         first, last = (line.combo_price_snapshot for line in items)
 
-        self.assertEqual(items.mapped('price_unit'), [0.0, 1000.0])
+        self.assertEqual(items.mapped('price_unit'), [500.0, 500.0])
         self.assertEqual(first['total_reference'], 0.0)
-        self.assertEqual((first['share_rounded'], first['rounding_adjustment']), (0.0, 0.0))
-        self.assertEqual((last['share_rounded'], last['rounding_adjustment']), (0.0, 1000.0))
+        self.assertEqual((first['share_rounded'], first['rounding_adjustment']), (500.0, 0.0))
+        self.assertEqual((last['share_rounded'], last['rounding_adjustment']), (500.0, 0.0))
         self.assertEqual([first['unit_price'], last['unit_price']], items.mapped('price_unit'))
 
     def test_snapshot_refreshes_on_quantity_and_pricelist(self):

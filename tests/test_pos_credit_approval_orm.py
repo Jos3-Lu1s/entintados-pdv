@@ -1,4 +1,8 @@
-"""Approval permissions and single-ticket authorization on Osel_Test; rollback."""
+"""Approval permissions and single-ticket authorization; full rollback.
+
+Receives the name of a disposable database as its only argument.
+"""
+import sys
 from unittest.mock import patch
 from uuid import uuid4
 from odoo import api, SUPERUSER_ID, Command
@@ -15,14 +19,15 @@ def rejects(callback, error=UserError):
     raise AssertionError('Operation unexpectedly accepted')
 
 
-def run():
-    config.parse_config(['-c', '/etc/odoo/odoo.conf', '-d', 'Osel_Test', '--no-http'])
-    with Registry('Osel_Test').cursor() as cr:
+def run(database):
+    config.parse_config(['-c', '/etc/odoo/odoo.conf', '-d', database, '--no-http'])
+    with Registry(database).cursor() as cr, \
+         patch.object(cr, 'commit', side_effect=AssertionError('Unexpected commit')):
         try:
             env = api.Environment(cr, SUPERUSER_ID, {
                 'mail_notify_force_send': False, 'mail_auto_subscribe_no_notify': True,
             })
-            pos = env['pos.config'].search([], limit=1)
+            pos = env['pos.config'].create({'name': 'Credit approval regression'})
             pos.action_prepare_deferred_payments()
             partner = env['res.partner'].create({
                 'name': 'Credit approval regression', 'phone': '5551234567',
@@ -38,7 +43,7 @@ def run():
                 'name': user.name, 'user_id': user.id, 'company_id': pos.company_id.id,
                 'department_id': env.ref('entintados_pdv.hr_department_tesoreria').id,
             })
-            session = pos.current_session_id or env['pos.session'].create({'config_id': pos.id})
+            session = env['pos.session'].create({'config_id': pos.id})
             product = env['product.product'].create({'name': 'Approval test goods', 'type': 'service'})
 
             def request_for(uuid, total, credit, config=pos, new_attempt=False):
@@ -191,7 +196,8 @@ def run():
             assert request.state == 'used' and request.used_order_id == order
             assert request.cancel_reason == 'Orden del PdV cancelada.'
             rejects(lambda: order._require_credit_approval(partner, 200, 0))
-            assert env.ref('entintados_pdv.menu_pos_credit_approval').parent_id == env.ref('account.menu_finance_receivables')
+            assert env.ref('entintados_pdv.menu_pos_credit_approval').parent_id == env.ref(
+                'entintados_pdv.account_customer_authorizations_section')
             partner.is_credit = False
             rejects(lambda: pos.request_credit_approval(partner.id, str(uuid4()), 200, 200))
             print('PASS: persistent order link, reload lookup, cross-cashier reuse,cancellation/reuse prevention, preserved approval/cancellation audit, department permissions, amount/risk checks and idempotent consumption. No invoice posted; full rollback.')
@@ -200,4 +206,6 @@ def run():
 
 
 if __name__ == '__main__':
-    run()
+    if len(sys.argv) != 2:
+        sys.exit('Indique la base de pruebas: python3 test_pos_credit_approval_orm.py <base>')
+    run(sys.argv[1])

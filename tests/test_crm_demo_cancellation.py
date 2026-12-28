@@ -77,9 +77,15 @@ class TestCrmDemoCancellation(TransactionCase):
         request.approver_ids.write({'status': 'pending'})
         request.action_reject_demo()
         line.write({'quantity': 3})
-        self.env['crm.material.line'].create({'lead_id': lead.id, 'product_id': product.id})
-        lead._ensure_material_request_allowed()
         self.assertEqual(line.quantity, 3)
+        # Un producto repetido se suma a su línea existente.
+        repeated = self.env['crm.material.line'].create({'lead_id': lead.id, 'product_id': product.id})
+        self.assertEqual(repeated, line)
+        self.assertEqual(line.quantity, 4)
+        other_product = self.env['product.product'].create({'name': 'Demo additional product'})
+        added = self.env['crm.material.line'].create({'lead_id': lead.id, 'product_id': other_product.id})
+        self.assertEqual(lead.material_line_ids, line | added)
+        lead._ensure_material_request_allowed()
         self.assertEqual(picking.state, 'cancel')
         self.assertEqual(lead.picking_count, 1)
 

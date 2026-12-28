@@ -8,7 +8,7 @@ from . import test_sale_credit
 
 
 @tagged('post_install', '-at_install')
-class TestSaleInvoiceDivision(test_sale_credit.TestSaleCredit):
+class TestSaleInvoiceDivision(test_sale_credit.SaleCreditCommon):
     def _division(self, order, lines):
         return self.env['sale.invoice.division'].create({
             'order_id': order.id, 'order_line_ids': [Command.set(lines.ids)],

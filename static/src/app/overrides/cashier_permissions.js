@@ -4,10 +4,10 @@ import { _t } from "@web/core/l10n/translation";
 import { PosStore } from "@point_of_sale/app/services/pos_store";
 import { ProductScreen } from "@point_of_sale/app/screens/product_screen/product_screen";
 import { OrderSummary } from "@point_of_sale/app/screens/product_screen/order_summary/order_summary";
-import { cashierEditRights } from "@entintados_pdv/app/utils/cashier_permissions";
+import { cashierEditRights, linePriceLock } from "@entintados_pdv/app/utils/cashier_permissions";
 
 /**
- * Permiso del cajero activo para teclear precio y descuento.
+ * Permiso del cajero activo y bloqueos de la línea para teclear precio y descuento.
  *
  * Solo se revisa en las entradas del teclado (botones, `setLinePrice` y `setDiscountFromUI`):
  * los recálculos de tarifa, acuerdo, combo, entintado o promoción escriben sin pasar por aquí.
@@ -19,6 +19,8 @@ const PRICE_DENIED = () => _t("No tienes permiso para modificar el precio de ven
 const DISCOUNT_DENIED = () => _t("No tienes permiso para modificar el descuento.");
 const FIXED_PRICE_LOCKED = () =>
     _t("El precio está pactado por acuerdo comercial y no se puede modificar.");
+const TINT_PRICE_LOCKED = () =>
+    _t("El precio de un entintado no se teclea: lo dan su base, sus colorantes y su acuerdo.");
 const FIXED_PRICE_NO_DISCOUNT = () => _t("Los productos con precio fijo pactado no admiten descuento.");
 
 /** Aviso que impide teclear `mode` ("price" o "discount") en `line`, o `null` si se permite. */
@@ -27,8 +29,9 @@ function keyboardBlockMessage(pos, mode, line) {
         if (!pos.canEditUnitPrice) {
             return PRICE_DENIED();
         }
-        if (line?.fixed_price_locked) {
-            return FIXED_PRICE_LOCKED();
+        const lock = linePriceLock(line);
+        if (lock) {
+            return lock === "tint" ? TINT_PRICE_LOCKED() : FIXED_PRICE_LOCKED();
         }
     }
     if (mode === "discount") {
@@ -88,11 +91,8 @@ patch(ProductScreen.prototype, {
     getNumpadButtons() {
         const buttons = super.getNumpadButtons();
         const line = this.currentOrder?.getSelectedOrderline();
-        const canEditPrice = this.pos.canEditUnitPrice && !line?.fixed_price_locked;
-        const canEditDiscount =
-            this.pos.canEditDiscount &&
-            !line?.fixed_price_locked &&
-            line?.pricing_rule_type !== "base_fixed_price";
+        const canEditPrice = !keyboardBlockMessage(this.pos, "price", line);
+        const canEditDiscount = !keyboardBlockMessage(this.pos, "discount", line);
 
         if (!canEditPrice && this.pos.numpadMode === "price") {
             this.pos.numpadMode = "quantity";

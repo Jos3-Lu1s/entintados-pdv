@@ -11,10 +11,28 @@ import { registry } from "@web/core/registry";
 
 const PRODUCT = "Esmalte Permisos Tour";
 const CUSTOMER = "Cliente Permisos Tour";
+const CUSTOMER_WITHOUT_AGREEMENT = "Cliente Sin Acuerdo Tour";
 const CASHIER = "Cajero Sin Permiso Tour";
 const CASHIER_PIN = "1357";
 const SUPERVISOR = "Supervisor Permisos Tour";
 const SUPERVISOR_PIN = "2468";
+
+/** Elige un producto en la cuadrícula; la caja abre los productos en lista. */
+function clickGridProduct(name) {
+    return [
+        {
+            content: "mostrar los productos en cuadrícula",
+            trigger: ".o-tint-tabs .btn-group button:has(.fa-th-large)",
+            run: "click",
+        },
+        ...ProductScreen.clickDisplayedProduct(name),
+    ];
+}
+
+/** El primer cobro tras arrancar el servidor tarda más que la espera normal de un paso. */
+function receiptIsShown() {
+    return ReceiptScreen.isShown().map((step) => ({ ...step, timeout: 40000 }));
+}
 
 function numpadButtons(disabled) {
     const state = disabled ? "[disabled]" : ":not([disabled])";
@@ -40,9 +58,11 @@ function badgeContains(text) {
 }
 
 function selectedLineHas(priceUnit, discount) {
+    // El importe en pantalla confirma que la caja ya aplicó lo tecleado.
+    const amount = (priceUnit * (1 - discount / 100)).toFixed(2);
     return {
         content: `la línea seleccionada tiene precio ${priceUnit} y descuento ${discount}`,
-        trigger: `.orderline.selected:has(.product-name:contains("${PRODUCT}"))`,
+        trigger: `.orderline.selected:has(.product-name:contains("${PRODUCT}")):has(.price:contains("${amount}"))`,
         run: () => {
             const line = posmodel.getOrder().getSelectedOrderline();
             if (line.price_unit !== priceUnit || line.discount !== discount) {
@@ -65,8 +85,12 @@ registry.category("web_tour.tours").add("EntintadosPosCashierPermissionsTour", {
             PosHr.login(CASHIER, CASHIER_PIN),
             Dialog.confirm("Open Register"),
 
+            // La caja pide un cliente antes de mostrar los productos.
+            ProductScreen.clickPartnerButton(),
+            ProductScreen.clickCustomer(CUSTOMER_WITHOUT_AGREEMENT),
+
             // 1. Sin permiso: «Precio» y «%» desactivados.
-            ProductScreen.clickDisplayedProduct(PRODUCT),
+            clickGridProduct(PRODUCT),
             ProductScreen.selectedOrderlineHas(PRODUCT, "1", "100.00"),
             numpadButtons(true),
 
@@ -93,7 +117,6 @@ registry.category("web_tour.tours").add("EntintadosPosCashierPermissionsTour", {
             // 4. El cliente con acuerdo de 10 % no pisa lo tecleado.
             ProductScreen.clickPartnerButton(),
             ProductScreen.clickCustomer(CUSTOMER),
-            ProductScreen.clickLine(PRODUCT),
             selectedLineHas(80, 7),
             badgeContains("Manual · 7%"),
 
@@ -101,6 +124,6 @@ registry.category("web_tour.tours").add("EntintadosPosCashierPermissionsTour", {
             ProductScreen.clickPayButton(),
             PaymentScreen.clickPaymentMethod("Cash"),
             PaymentScreen.clickValidate(),
-            ReceiptScreen.isShown(),
+            receiptIsShown(),
         ].flat(),
 });

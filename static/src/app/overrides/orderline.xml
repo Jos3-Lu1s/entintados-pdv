@@ -3,7 +3,7 @@
     <t t-name="entintados_pdv.Orderline" t-inherit="point_of_sale.Orderline" t-inherit-mode="extension">
         <xpath expr="//li[@t-if='vals.discount']" position="replace">
             <li t-if="vals.pricingRuleType === 'promo'" class="price-per-unit pricing-rule-indicator promo-indicator" t-att-class="vals.isDisplay and vals.pricingRuleColor">
-                <span class="cursor-pointer" role="button" t-on-click.stop="() => this.onSelectLinePromotion(props.line)" title="Cambiar o ver las promociones de la línea">
+                <span class="cursor-pointer" role="button" t-on-pointerdown.stop="() => {}" t-on-click.stop="() => this.onSelectLinePromotion(props.line)" title="Cambiar o ver las promociones de la línea">
                     <i t-attf-class="fa {{vals.pricingRuleIcon}} pe-1"/>
                     <t t-esc="vals.pricingRuleOrigin"/>
                 </span>
@@ -35,7 +35,7 @@
             <span t-if="props.mode !== 'receipt' and this.canHavePromotion(props.line)"
                   class="o-line-promo-star cursor-pointer ms-1 px-1"
                   role="button"
-                  t-on-click.stop="() => this.onSelectLinePromotion(props.line)"
+                  t-on-pointerdown.stop="() => {}" t-on-click.stop="() => this.onSelectLinePromotion(props.line)"
                   t-att-title="this.getPromotionButtonTitle(props.line)">
                 <i t-attf-class="fa #{this.isPromotionStarFilled(props.line) ? 'fa-star text-primary' : 'fa-star-o text-muted'}"/>
             </span>
@@ -47,7 +47,7 @@
                   class="o_pos_price_origin_icon d-flex align-items-center cursor-pointer px-1 me-1"
                   t-att-title="vals.priceOriginTitle + (vals.priceOriginDetail ? ' — ' + vals.priceOriginDetail : '')"
                   t-att-aria-label="vals.priceOriginTitle"
-                  t-on-click.stop="(ev) => this.onPriceOriginClick(ev, props.line)">
+                  t-on-pointerdown.stop="() => {}" t-on-click.stop="(ev) => this.onPriceOriginClick(ev, props.line)">
                 <span class="o_price_origin_stack">
                     <i role="img" t-attf-class="fa fa-fw {{vals.priceOriginIcon}} {{vals.priceOriginColor}}"/>
                     <i t-if="vals.priceOriginOverlay" t-attf-class="o_price_origin_overlay bg-view fa {{vals.priceOriginOverlay.icon}} {{vals.priceOriginOverlay.color}}"/>

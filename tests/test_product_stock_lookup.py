@@ -135,22 +135,45 @@ class TestProductStockLookup(TransactionCase):
         with self.assertRaises(ValidationError), self.cr.savepoint():
             wizard.product_id = self.other
 
-    def test_shortage_reports_other_branches_and_keeps_draft(self):
-        order = self._order()
+    def _confirm_with_shortage(self, order):
+        """Confirma sin existencia suficiente y devuelve la consulta que se abre al usuario."""
+        action = order.action_confirm()
+        self.assertEqual(order.state, 'sale')
+        self.assertTrue(order.delivery_waiting_stock)
+        self.assertFalse(order.picking_ids)
+        self.assertEqual(action['res_model'], 'product.stock.lookup')
+        request = self.env['branch.purchase.request'].search([('sale_order_id', '=', order.id)])
+        self.assertEqual(
+            request.line_ids.mapped(lambda line: (line.product_id, line.quantity)), [(self.product, 5)])
+        return self.env['product.stock.lookup'].browse(action['res_id'])
+
+    def test_shortage_shows_other_branches_and_waits_for_stock(self):
         self.env['stock.quant']._update_available_quantity(self.product, self.second.lot_stock_id, 20)
-        with self.assertRaises(UserError) as error:
-            order.action_confirm()
-        message = str(error.exception)
-        self.assertIn(self.warehouse.display_name, message)
-        self.assertIn(self.second.display_name, message)
-        self.assertIn('cubre lo solicitado', message)
-        self.assertIn('20', message)
-        self.assertEqual(order.state, 'draft')
+        lookup = self._confirm_with_shortage(self._order())
+        available = {row.warehouse_id: row.available for row in lookup.line_ids}
+        self.assertEqual(available[self.warehouse], 7)
+        self.assertEqual(available[self.second], 20)
+
+    def test_single_line_shortage_can_be_sent_again_and_updated(self):
+        order = self._order()
+        lookup = self._confirm_with_shortage(order)
+        requests = self.env['branch.purchase.request']
+        request = requests.search([('sale_order_id', '=', order.id)])
+        self.assertFalse(request.sale_line_id)
+        self.assertEqual(lookup.action_request_supply()['tag'], 'display_notification')
+        order.order_line.product_uom_qty = 15
+        order.action_release_waiting_delivery()
+        self.assertEqual(request.line_ids.quantity, 8)
+        # Folios agrupados que ya guardaron la línea de venta.
+        request.sale_line_id = order.order_line
+        lookup.action_request_supply()
+        self.assertEqual(requests.search([('sale_order_id', '=', order.id)]), request)
 
     def test_shortage_without_other_stock(self):
-        with self.assertRaises(UserError) as error:
-            self._order().action_confirm()
-        self.assertIn('Sin stock disponible en otras sucursales', str(error.exception))
+        lookup = self._confirm_with_shortage(self._order())
+        others = lookup.line_ids.filtered(lambda row: row.warehouse_id != self.warehouse)
+        self.assertIn(self.second, others.warehouse_id)
+        self.assertFalse(any(others.mapped('available')))
 
     def test_available_order_confirms_normally(self):
         order = self._order(quantity=2)

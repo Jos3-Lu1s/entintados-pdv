@@ -4,10 +4,14 @@ from collections import defaultdict
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError, ValidationError
-from odoo.tools import float_compare, format_amount
+from odoo.tools import float_compare, float_round, format_amount
 
 from ..utils.origin_badge import COMBO_ORIGIN_PREFIX, FIXED_PRICE_LABEL, format_origin_badge
 from ..utils.pricing_selection import PRICE_ORIGINS, PRICING_RULE_TYPES
+
+# El último producto de un combo recibe una resta: a 8 decimales, como la caja, pierde el ruido
+# de coma flotante (71.42000000000002) sin redondearse a la moneda.
+COMBO_PRICE_DIGITS = 8
 
 AGREEMENT_DISCOUNT_TYPES = ('product', 'line', 'scheme', 'global', 'tint')
 # Escritura de lo cobrado en la caja: la cantidad que `pos_sale` cuenta como facturada por el
@@ -96,6 +100,20 @@ class SaleOrderLine(models.Model):
         store=True,
         precompute=True,
         readonly=True,
+        copy=False,
+    )
+    # Precio de lista por unidad de la línea, en su UdM y su moneda, del momento en que se calculó
+    # `price_unit`: compara lo que valía el producto con lo que se vendió. Tampoco se redondea,
+    # para no mostrar como rebaja una diferencia de decimales. Lleva su propio cálculo
+    # para que guardar un `price_unit` del formulario no impida actualizarlo. No es `readonly`
+    # porque el ORM descartaría el valor que trae una línea del Punto de Venta.
+    original_price_unit = fields.Float(
+        string='Precio original',
+        min_display_digits='Product Price',
+        compute='_compute_original_price_unit',
+        store=True,
+        precompute=True,
+        readonly=False,
         copy=False,
     )
     # Línea del paquete: suma de sus productos, el subtotal que la lista de escritorio muestra en
@@ -492,16 +510,16 @@ class SaleOrderLine(models.Model):
         split_price_lines = self.browse()
         if typed_write and 'price_unit' in vals and 'product_id' in vals:
             split_price_lines = self.filtered('combo_item_id')
-        if (
-            'price_unit' not in vals
-            and 'product_id' not in vals
-            and not self.env.context.get('skip_manual_discount_breakdown')
-        ):
+        if typed_write and 'price_unit' not in vals and 'product_id' not in vals:
             # El formulario fuerza el envío del origen aunque `price_unit` no viaje (precio
             # bloqueado): escribirlo protegería del recálculo a todo `_compute_price_unit` y el
             # precio de la tarifa no se guardaría.
             vals.pop('price_origin', None)
             vals.pop('price_origin_label', None)
+        # Tras el write `_origin` ya trae el producto y la UdM nuevos: el cálculo no ve el cambio.
+        previous_units = {}
+        if vals.keys() & {'product_id', 'product_uom_id'} and 'original_price_unit' not in vals:
+            previous_units = {line: (line.product_id, line.product_uom_id) for line in self}
         recompute_lines = self.browse()
         # Precio fijo en la UdM del producto y la moneda de la compañía, por línea: se convierte a
         # su UdM y moneda finales tras el write.
@@ -641,6 +659,10 @@ class SaleOrderLine(models.Model):
             line._reset_price_unit()
             if line.currency_id.compare_amounts(line.price_unit, vals['price_unit'] or 0.0):
                 raise line._combo_item_price_error()
+        self.filtered(
+            lambda line: line in previous_units
+            and previous_units[line] != (line.product_id, line.product_uom_id)
+        )._capture_original_price()
         return res
 
     def copy_data(self, default=None):
@@ -779,6 +801,86 @@ class SaleOrderLine(models.Model):
                         origin.technical_price_unit, origin.currency_id),
                 })
 
+        if force_recompute:
+            # El recálculo forzado llama a este método directamente, sin pasar por las dependencias.
+            self._compute_original_price_unit()
+
+    @api.depends(
+        'product_id',
+        'product_uom_id',
+        'product_uom_qty',
+        'order_id.pricelist_id',
+    )
+    def _compute_original_price_unit(self):
+        for line in self:
+            if line._keeps_original_price():
+                line.original_price_unit = line._origin.original_price_unit
+            else:
+                line.original_price_unit = line._get_original_price()
+
+    def _capture_original_price(self):
+        """Captura el precio de lista vigente aunque el precio de la línea se conserve."""
+        for line in self:
+            if not line.qty_invoiced:
+                line.original_price_unit = line._get_original_price()
+
+    def _keeps_original_price(self):
+        """El precio original se conserva con el precio de la línea: manual, fijo congelado o ya
+        facturado. Con otro producto, UdM o moneda el valor guardado ya no es comparable."""
+        self.ensure_one()
+        origin = self._origin
+        if (
+            not origin.id
+            or self.product_id != origin.product_id
+            or self.product_uom_id != origin.product_uom_id
+            or self.currency_id != origin.currency_id
+        ):
+            return False
+        if self.qty_invoiced > 0:
+            return True
+        if self.env.context.get('force_price_recomputation'):
+            return self._keeps_manual_price() and not self._has_fixed_price_agreement()
+        return (
+            self._keeps_manual_price()
+            or self._has_core_manual_price()
+            or (origin.pricing_rule_type == 'fixed_price' and self._keeps_saved_pricing())
+        )
+
+    def _get_original_price(self):
+        """Precio de lista del producto en la UdM y la moneda de la línea, con la posición fiscal
+        del pedido: el `price_unit` que tendría la línea sin tarifa ni acuerdo.
+
+        0 en las líneas sin precio de lista propio: secciones, anticipos, descuentos, recompensas
+        de descuento y el paquete de un combo, cuyo importe está en sus productos.
+        """
+        self.ensure_one()
+        line = self.with_company(self.company_id)
+        product = line.product_id
+        if (
+            not product
+            or not line.product_uom_id
+            or line.display_type
+            or line.is_downpayment
+            or line.product_type == 'combo'
+            or line._is_global_discount()
+            or product == line.company_id.sale_discount_product_id
+            or (line.reward_id and line.reward_id.sudo().reward_type != 'product')
+        ):
+            return 0.0
+        # Sin regla de tarifa el core devuelve el precio de lista con los extras de atributos.
+        price = line.env['product.pricelist.item']._compute_price(
+            product=product.with_context(**line._get_product_price_context()),
+            quantity=line.product_uom_qty or 1.0,
+            uom=line.product_uom_id,
+            date=line._get_order_date() or fields.Datetime.now(),
+            currency=line._get_price_currency(),
+        )
+        return product._get_tax_included_unit_price_from_price(
+            price,
+            product_taxes=product.taxes_id._filter_taxes_by_company(line.company_id),
+            fiscal_position=line.order_id.fiscal_position_id,
+        )
+
     def _has_core_manual_price(self):
         """Mismo criterio que el core: `price_unit` distinto del último precio calculado."""
         self.ensure_one()
@@ -801,9 +903,10 @@ class SaleOrderLine(models.Model):
         # repartido del paquete del pedido, que en el onchange ya trae la tarifa y la moneda nuevas.
         self.ensure_one()
         package_price = self._get_combo_package_line()._get_combo_package_price()
-        return super(
+        price = super(
             SaleOrderLine, self.with_context(combo_package_price=package_price)
         )._get_combo_item_display_price()
+        return float_round(price, precision_digits=COMBO_PRICE_DIGITS)
 
     def _get_combo_package_price(self):
         self.ensure_one()
@@ -878,8 +981,8 @@ class SaleOrderLine(models.Model):
         pricing = combo_line._get_combo_package_pricing()
         package_price = pricing['price']
 
-        def to_order_currency(combo, amount):
-            return combo.currency_id._convert(
+        def to_order_currency(record, amount):
+            return record.currency_id._convert(
                 from_amount=amount,
                 to_currency=currency,
                 company=self.company_id,
@@ -905,19 +1008,24 @@ class SaleOrderLine(models.Model):
                 'reference_product': reference_item.product_id.display_name or '',
             })
         total_reference = sum(group['reference'] for group in groups)
-        # Divisor 1 con referencias en 0: el reparto sale mal y el ajuste lo corrige, como el core.
+        # Con todas las referencias en 0 se reparte en partes iguales, como el core.
         shares = {
-            group['combo_id']: group['reference'] * package_price / (total_reference or 1)
+            group['combo_id']: (group['reference'] * package_price / total_reference
+                                if total_reference else package_price / len(groups))
             for group in groups
         }
         rounded = {combo_id: currency.round(share) for combo_id, share in shares.items()}
         delta = package_price - sum(rounded.values())
         own_combo = self.combo_item_id.combo_id
         adjustment = delta if delta and groups and groups[-1]['combo_id'] == own_combo.id else 0.0
-        extra_price = self.combo_item_id.extra_price
-        attributes_extra = self.product_id._get_no_variant_attributes_price_extra(
+        item = self.combo_item_id
+        attributes_amount = self.product_id._get_no_variant_attributes_price_extra(
             self.product_no_variant_attribute_value_ids
         )
+        # Se convierten juntos, como el core, para que el redondeo sume lo mismo que el precio.
+        extra_total = to_order_currency(item, item.extra_price + attributes_amount)
+        attributes_extra = to_order_currency(item, attributes_amount)
+        extra_price = currency.round(extra_total - attributes_extra)
         share_rounded = rounded.get(own_combo.id, 0.0)
         agreement = pricing['agreement']
         return {
@@ -940,7 +1048,9 @@ class SaleOrderLine(models.Model):
             'rounding_adjustment': currency.round(adjustment),
             'extra_price': extra_price,
             'attributes_extra': attributes_extra,
-            'unit_price': share_rounded + adjustment + extra_price + attributes_extra,
+            'unit_price': float_round(
+                share_rounded + adjustment + extra_total,
+                precision_digits=COMBO_PRICE_DIGITS),
         }
 
     def _reset_price_unit(self):
@@ -1402,7 +1512,11 @@ class SaleOrderLine(models.Model):
         self.ensure_one()
         rule = self._get_agreement_rule()
         if rule.get('type') == 'fixed_price':
-            fixed_subtotal = self.currency_id.round(rule['price'] * self.product_uom_qty)
+            fixed_subtotal = sum(
+                line.currency_id.round(line._get_taxes_without_discount(
+                    line._agreement_fixed_price_unit(rule))['total_excluded'])
+                for line in price_lines
+            )
             return {
                 'label': rule.get('origin_label') or FIXED_PRICE_LABEL,
                 'difference': self.currency_id.round(sum(price_lines.mapped('price_subtotal')) - fixed_subtotal),
@@ -1412,6 +1526,21 @@ class SaleOrderLine(models.Model):
             'label': rule.get('origin_label') or _("sin acuerdo"),
             'difference': difference(agreement),
         }
+
+    def _agreement_fixed_price_unit(self, rule):
+        """`price_unit` que tendría la línea con el precio fijo vigente `rule`: el suyo o, en un
+        producto de combo, su parte del precio fijo del paquete con sus extras."""
+        self.ensure_one()
+        if not self.combo_item_id:
+            return self._fixed_price_in_line_units(rule['price'])
+        line = self.with_company(self.company_id).with_context(
+            force_price_recomputation=True, reset_manual_pricing=True)
+        # Como `_reset_price_unit` del core.
+        return line.product_id._get_tax_included_unit_price_from_price(
+            line._get_combo_item_display_price(),
+            product_taxes=line.product_id.taxes_id._filter_taxes_by_company(line.company_id),
+            fiscal_position=line.order_id.fiscal_position_id,
+        )
 
     def action_set_line_promotion(self, reward_id=False):
         """Aplica la promoción `reward_id` a la línea, o la quita si es falso. Lo usa el selector
@@ -1436,10 +1565,10 @@ class SaleOrderLine(models.Model):
         order._reevaluate_line_promotions()
         return True
 
-    def _get_taxes_without_discount(self):
+    def _get_taxes_without_discount(self, price_unit=None):
         self.ensure_one()
         return self.tax_ids.compute_all(
-            self.price_unit, self.currency_id, self.product_uom_qty,
+            self.price_unit if price_unit is None else price_unit, self.currency_id, self.product_uom_qty,
             product=self.product_id, partner=self.order_id.partner_shipping_id,
         )
 
@@ -1524,8 +1653,11 @@ class SaleOrderLine(models.Model):
         """Valores con los que la línea vuelve a su acuerdo vigente al quitar su promoción."""
         self.ensure_one()
         rule = self._get_agreement_rule()
+        if rule.get('type') == 'fixed_price':
+            price = self._fixed_price_in_line_units(rule['price'])
+            return {'promo_reward_id': False, **self._fixed_price_agreement_values(rule, price)}
         discount, (rule_type, origin, rule_id) = self._agreement_discount_badge(rule)
-        values = {
+        return {
             'promo_reward_id': False,
             'discount': discount,
             'technical_discount': discount,
@@ -1533,9 +1665,6 @@ class SaleOrderLine(models.Model):
             'pricing_rule_origin': origin,
             'pricing_rule_id': rule_id,
         }
-        if rule_type == 'fixed_price':
-            values.update(price_unit=rule['price'], technical_price_unit=rule['price'])
-        return values
 
     @api.constrains('promo_reward_id')
     def _check_line_promotion(self):

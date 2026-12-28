@@ -159,7 +159,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         self.assertEqual(rule_p1['discount'], 5.0)
 
         # Nivel 4: Regla en Esquema A (10%)
-        rule_scheme = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '2_scheme',
             'rule_type': 'discount',
@@ -172,7 +172,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         self.assertEqual(self.partner._get_partner_pricing_rule(self.prod_3)['discount'], 5.0)
 
         # Nivel 3: Regla en Línea 1 (18%)
-        rule_line1 = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '1_line',
             'rule_type': 'discount',
@@ -196,7 +196,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
 
         # Nivel 1: Precio Fijo en Producto 1 ($350.00)
         rule_prod1_disc.unlink()
-        rule_prod1_fixed = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '0_product',
             'rule_type': 'fixed_price',
@@ -677,7 +677,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
 
     def test_pos_order_line_fields_persistence(self):
         """Validar persistencia de pricing_rule_* en pos.order.line y exposición en _load_pos_data_fields."""
-        fixed_rule = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '0_product',
             'rule_type': 'fixed_price',
@@ -694,7 +694,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
     def test_sent_quotation_change_partner_updates_pricing_rule_origin(self):
         """Reproducir bug: en cotización 'sent', cambiar partner_id debe actualizar precio, descuento y pricing_rule_origin."""
         self.partner.discount_rule_ids.unlink()
-        fixed_rule = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '0_product',
             'rule_type': 'fixed_price',
@@ -736,7 +736,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
     def test_sent_quotation_change_partner_with_onchange_and_save(self):
         """Simular el ciclo completo del cliente web en estado 'sent': onchange + save con líneas."""
         self.partner.discount_rule_ids.unlink()
-        fixed_rule = self.rules.create({
+        self.rules.create({
             'partner_id': self.partner.id,
             'applied_on': '0_product',
             'rule_type': 'fixed_price',
@@ -1223,7 +1223,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         self.assertAlmostEqual(line.price_subtotal, 85.50)
 
     def test_update_prices_keeps_agreement_discount(self):
-        """AUD-0021: "Actualizar precios" reaplica el acuerdo vigente sobre el precio de tarifa."""
+        """"Actualizar precios" reaplica el acuerdo vigente sobre el precio de tarifa."""
         self._enable_line_discounts()
         partner = self._create_pricelist_partner(
             'Cliente Tarifa Lista', self.env['product.pricelist'].create({'name': 'Tarifa Lista'}))
@@ -1465,7 +1465,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
             self.assertEqual(self._line_values(order.order_line), (475.0, 0.0, 'none', 'pricelist'))
 
     def test_manual_price_survives_partner_change_in_same_edit(self):
-        """AUD-0026: cambiar el cliente y teclear un precio en la misma edición del formulario
+        """Cambiar el cliente y teclear un precio en la misma edición del formulario
         conserva el precio tecleado al guardar, en cualquier orden. Sin él, B tendría 100."""
         self._enable_line_discounts()
         partner = self._create_agreement_partner('Cliente Misma Edición A', self._create_percentage_pricelist())
@@ -1637,7 +1637,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
 
     def test_pricelist_switch_never_marks_price_manual(self):
         """Cambiar de tarifa en el formulario y guardar nunca deja el origen en manual, aunque la
-        tarifa dé más decimales que los de `price_unit` (12.25 - 10 % = 11.025 → 11.03)."""
+        tarifa dé más decimales que la moneda (12.25 - 10 % = 11.025 → 11.03)."""
         self.env.user.group_ids |= self.env.ref('product.group_product_pricelist')
         product = self.products.create({'name': 'Producto 12.25', 'list_price': 12.25})
 
@@ -1669,7 +1669,8 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         ):
             with Form(order) as order_form:
                 order_form.pricelist_id = pricelist
-            self.assertEqual((line.price_unit, line.price_origin), (price, origin), pricelist.name)
+            self.assertEqual((line.currency_id.round(line.price_unit), line.price_origin),
+                             (price, origin), pricelist.name)
 
         # Un precio tecleado sigue siendo manual.
         self._edit_first_line(order, price_unit=11.5)
@@ -1785,6 +1786,9 @@ class TestPartnerDiscountHierarchy(TransactionCase):
 
     def _create_order_with_posted_down_payment(self, amount):
         """Pedido confirmado P × 10 a 100, sin impuestos, con un anticipo fijo publicado."""
+        # Sin producto previo: uno ligado a otras cuentas impediría preparar la configuración.
+        self.env.company.advance_product_id = False
+        self.env.company.action_setup_advance_accounts()
         product = self.templates.create({
             'name': 'Producto Anticipo',
             'list_price': 100.0,
@@ -1913,6 +1917,21 @@ class TestPartnerDiscountHierarchy(TransactionCase):
                 self.assertEqual(self._line_values(order.order_line), (70.0, 0.0, 'fixed_price', 'fixed_price'))
                 order.write({'partner_id': target.id})
                 self.assertEqual(self._line_values(order.order_line), expected)
+
+    def test_price_origin_without_price_is_ignored(self):
+        """El origen que reenvía el formulario sin precio no sustituye al calculado, y un precio
+        manual conserva el suyo al cambiar de cliente."""
+        self._enable_line_discounts()
+        pricelist = self._create_percentage_pricelist()
+        line = self._create_order(
+            self._create_pricelist_partner('Cliente Origen', pricelist), self.prod_3).order_line
+        label = line.price_origin_label
+        line.write({'price_origin': 'fixed_price', 'price_origin_label': 'Precio fijo', 'product_uom_qty': 2.0})
+        self.assertEqual((line.price_unit, line.price_origin, line.price_origin_label), (95.0, 'pricelist', label))
+
+        line.write({'price_unit': 85.0})
+        line.order_id.write({'partner_id': self._create_pricelist_partner('Cliente Destino', pricelist).id})
+        self.assertEqual((line.price_unit, line.price_origin), (85.0, 'manual'))
 
     def test_update_prices_button_hidden(self):
         """El botón "Actualizar precios" queda oculto en el formulario del pedido."""
@@ -2149,15 +2168,16 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         for pricelist, price in ((pricelist_o, 3.81), (pricelist_c, 70.0)):
             with Form(order) as order_form:
                 order_form.pricelist_id = pricelist
-            self.assertEqual(line.price_unit, price, pricelist.name)
+            self.assertEqual(line.currency_id.round(line.price_unit), price, pricelist.name)
             self.assertFalse(line._has_core_manual_price(), pricelist.name)
-        self.assertEqual(line.technical_price_unit, 70.0)
+        self.assertAlmostEqual(line.price_unit, 70.0, places=6)
+        self.assertAlmostEqual(line.technical_price_unit, 70.0, places=6)
 
         with Form(order) as order_form:
             order_form.pricelist_id = pricelist_o
             with order_form.order_line.edit(0) as line_form:
                 # Lo que ve el usuario antes de guardar.
-                self.assertEqual(line_form.price_unit, 3.81)
+                self.assertEqual(other.round(line_form.price_unit), 3.81)
         self.assertEqual(self._line_values(line), (3.81, 0.0, 'fixed_price', 'fixed_price'))
 
     def test_fixed_price_uom_change_after_currency_change(self):
@@ -2180,7 +2200,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
                 order = self._create_order(partner, product)
                 line = order.order_line
                 self._save_pricelist_and_line(order, path, {}, pricelist=pricelist_o)
-                self.assertEqual(line.price_unit, 3.81)
+                self.assertEqual(other.round(line.price_unit), 3.81)
 
                 if path == 'Form':
                     with Form(order) as order_form:
@@ -2222,7 +2242,7 @@ class TestPartnerDiscountHierarchy(TransactionCase):
         self.assertEqual(line.technical_price_unit, line.price_unit)
 
     def test_write_product_batch_keeps_each_partner_agreement(self):
-        """AUD-0027: cambiar el producto de líneas de varios clientes en un solo `write` aplica a
+        """Cambiar el producto de líneas de varios clientes en un solo `write` aplica a
         cada una su propio acuerdo, en cualquier orden."""
         pricelist = self.env['product.pricelist'].create({'name': 'Tarifa Lote'})
         partner_a = self._create_fixed_price_partner('Cliente Lote A', pricelist, price=60.0)

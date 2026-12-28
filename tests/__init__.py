@@ -3,6 +3,7 @@
 from . import test_res_partner_phone
 from . import test_res_partner_vat
 from . import test_tint_points
+from . import test_tint_label
 from . import test_tint_capacity
 from . import test_tint_base_type_code
 from . import test_tint_size_code
@@ -77,3 +78,5 @@ from . import test_osel_operation_controls
 from . import test_partner_tint_agreements
 from . import test_field_labels
 from . import test_invoice_discount_report
+from . import test_invoice_discount_amounts
+from . import test_original_price

@@ -27,34 +27,10 @@ class PosOrder(models.Model):
 
     def _get_invoice_lines_values(self, line_values, pos_line, move_type):
         values = super()._get_invoice_lines_values(line_values, pos_line, move_type)
-        description, _note = pos_line._tint_invoice_description()
+        description = pos_line._tint_description()
         if description:
             values['name'] = description
         return values
-
-    def _prepare_invoice_lines(self, move_type):
-        commands = []
-        for order in self:
-            notes = {}
-            for line in order.lines:
-                description, note = line._tint_invoice_description()
-                if description and line.customer_note:
-                    notes[(line.product_id.id, description, line.customer_note)] = note
-            current = (False, '')
-            for command in super(PosOrder, order)._prepare_invoice_lines(move_type):
-                values = command[2]
-                if values.get('display_type') == 'line_note':
-                    key = (*current, values.get('name'))
-                    if key in notes:
-                        note = notes[key]
-                        current = (False, '')
-                        if not note:
-                            continue
-                        values['name'] = note
-                else:
-                    current = (values.get('product_id'), values.get('name'))
-                commands.append(command)
-        return commands
 
     @api.model
     def _process_order(self, order, existing_order):
@@ -83,6 +59,16 @@ class PosOrder(models.Model):
         order_id = super(PosOrder, processor)._process_order(
             order, existing_order.with_env(processor.env) if existing_order else existing_order,
         )
+        # Los colorantes se enlazan a su base al final del super(): el respaldo de su precio
+        # original solo se puede calcular completo aquí.
+        missing = {
+            command[2].get('uuid') for command in order.get('lines', [])
+            if len(command) > 2 and command[0] == 0 and isinstance(command[2], dict)
+            and self.env['pos.order.line']._lacks_original_price(command[2])
+        }
+        for line in self.browse(order_id).lines:
+            if line.uuid in missing and line.combo_line_ids:
+                line.original_price_unit = line._get_original_price()
         self.browse(order_id)._check_pos_refunds_disabled()
         self.browse(order_id)._check_colorant_lines()
         self.browse(order_id)._check_pricing_coherence()

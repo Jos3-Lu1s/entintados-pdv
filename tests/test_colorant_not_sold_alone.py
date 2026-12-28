@@ -159,11 +159,11 @@ class TestColorantNotSoldAlone(TransactionCase):
         child = self.env['pos.order.line'].search([('uuid', '=', child_uuid)])
         self.assertEqual(child.combo_parent_id.uuid, base_uuid)
 
-    def test_pos_refund_with_colorant_not_validated(self):
-        self._sync([self._line(self.colorant, -24)])
-        self.assertTrue(self.env['pos.order.line'].search([
+    def test_pos_refund_with_colorant_is_blocked(self):
+        with self.assertRaisesRegex(UserError, 'reembolso está bloqueada'), self.cr.savepoint():
+            self._sync([self._line(self.colorant, -24)])
+        self.assertFalse(self.env['pos.order.line'].search([
             ('product_id', '=', self.colorant.product_variant_id.id),
-            ('qty', '=', -24),
         ]))
 
 

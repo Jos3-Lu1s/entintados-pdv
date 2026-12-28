@@ -19,12 +19,11 @@ class TestSaleLineEditLock(TransactionCase):
         cls.company = cls.env.company
         cls.group_price = cls.env.ref('entintados_pdv.group_sale_edit_price_unit')
         cls.group_discount = cls.env.ref('entintados_pdv.group_sale_edit_discount')
-        base_groups = 'sales_team.group_sale_salesman,product.group_product_pricelist,' \
-            'sale.group_discount_per_so_line,uom.group_uom'
-        cls.salesman = new_test_user(cls.env, login='spec10_salesman', groups=base_groups)
+        common_groups = 'product.group_product_pricelist,sale.group_discount_per_so_line,uom.group_uom'
+        cls.salesman = new_test_user(
+            cls.env, login='line_lock_salesman', groups=f'sales_team.group_sale_salesman,{common_groups}')
         cls.manager = new_test_user(
-            cls.env, login='spec10_manager',
-            groups=base_groups.replace('group_sale_salesman', 'group_sale_manager'))
+            cls.env, login='line_lock_manager', groups=f'sales_team.group_sale_manager,{common_groups}')
         cls.product = cls.env['product.template'].create({
             'name': 'Brocha Bloqueo', 'list_price': 100.0,
         }).product_variant_ids[0]
@@ -33,7 +32,10 @@ class TestSaleLineEditLock(TransactionCase):
 
     @classmethod
     def _create_partner(cls, name, pricelist, rule=None):
-        partner = cls.env['res.partner'].create({'name': name, 'is_customer': True, 'discount': 0.0})
+        # El vendedor del pedido se toma del contacto; sin dueño, el vendedor no podría leer sus pedidos.
+        partner = cls.env['res.partner'].create({
+            'name': name, 'is_customer': True, 'discount': 0.0, 'user_id': cls.salesman.id,
+        })
         partner.property_product_pricelist = pricelist
         if rule:
             cls.env['res.partner.discount.rule'].create(dict(rule, partner_id=partner.id, applied_on='0_product'))
@@ -46,17 +48,18 @@ class TestSaleLineEditLock(TransactionCase):
         })
 
     def _set_exempt_groups(self, user, price=False, discount=False):
-        user.group_ids -= self.group_price | self.group_discount
+        exempt = self.env['res.groups']
         if price:
-            user.group_ids |= self.group_price
+            exempt |= self.group_price
         if discount:
-            user.group_ids |= self.group_discount
+            exempt |= self.group_discount
+        # Una sola escritura: cada cambio de grupos vacía las cachés del registro.
+        user.group_ids = (user.group_ids - self.group_price - self.group_discount) | exempt
 
-    def _create_order(self, user, partner=None, product=None, company=None):
+    def _create_order(self, partner=None, product=None, company=None, qty=1.0):
         values = {
             'partner_id': (partner or self.partner).id,
-            'user_id': user.id,
-            'order_line': [(0, 0, {'product_id': (product or self.product).id, 'product_uom_qty': 1.0})],
+            'order_line': [(0, 0, {'product_id': (product or self.product).id, 'product_uom_qty': qty})],
         }
         if company:
             values['company_id'] = company.id
@@ -69,9 +72,9 @@ class TestSaleLineEditLock(TransactionCase):
 
     def test_lock_flags_truth_table(self):
         """Cada fila de la tabla de verdad, por campo, y el Administrador de ventas sin grupo."""
+        order = self._create_order()
         for user in (self.salesman, self.manager):
-            order = self._create_order(user)
-            for field_name in ('price_unit', 'discount'):
+            for field_name, flag, index in (('price_unit', 'price', 0), ('discount', 'discount', 1)):
                 for editable, exempt, locked in (
                     (True, False, False),
                     (True, True, False),
@@ -79,28 +82,23 @@ class TestSaleLineEditLock(TransactionCase):
                     (False, True, False),
                 ):
                     with self.subTest(user=user.login, field=field_name, editable=editable, exempt=exempt):
-                        is_price = field_name == 'price_unit'
                         # El otro campo queda bloqueado y sin grupo: no debe afectar a este.
-                        self._set_company_flags(
-                            price=editable if is_price else False,
-                            discount=False if is_price else editable,
-                        )
-                        self._set_exempt_groups(user, price=is_price and exempt, discount=not is_price and exempt)
-                        price_locked, discount_locked = self._locks(order, user)
-                        self.assertEqual(price_locked if is_price else discount_locked, locked)
-                        self.assertTrue(discount_locked if is_price else price_locked)
+                        self._set_company_flags(**{'price': False, 'discount': False, flag: editable})
+                        self._set_exempt_groups(user, **{flag: exempt})
+                        locks = self._locks(order, user)
+                        self.assertEqual(locks[index], locked)
+                        self.assertTrue(locks[1 - index])
 
     def test_lock_uses_order_company(self):
         """El bloqueo sigue a la compañía del pedido, no a la compañía activa del usuario."""
         other_company = self.env['res.company'].create({'name': 'Compañía Bloqueo 2', 'phone': '1234567890'})
         self.env.user.company_ids |= other_company
         self.salesman.company_ids |= other_company
-        self._set_exempt_groups(self.salesman)
         self._set_company_flags(price=True, discount=True)
         self._set_company_flags(other_company, price=False, discount=False)
 
-        order_main = self._create_order(self.salesman)
-        order_other = self._create_order(self.salesman, company=other_company)
+        order_main = self._create_order()
+        order_other = self._create_order(company=other_company)
         self.assertEqual(self.salesman.company_id, self.company)
         self.assertEqual(self._locks(order_main, self.salesman), (False, False))
         self.assertEqual(self._locks(order_other, self.salesman), (True, True))
@@ -110,8 +108,7 @@ class TestSaleLineEditLock(TransactionCase):
         self._set_company_flags(price=False, discount=False)
 
         with self.subTest('vendedor sin grupo'):
-            self._set_exempt_groups(self.salesman)
-            order = self._create_order(self.salesman)
+            order = self._create_order()
             with Form(order.with_user(self.salesman)) as order_form:
                 with order_form.order_line.edit(0) as line_form:
                     with self.assertRaises(AssertionError):
@@ -123,7 +120,7 @@ class TestSaleLineEditLock(TransactionCase):
 
         with self.subTest('vendedor con los dos grupos'):
             self._set_exempt_groups(self.salesman, price=True, discount=True)
-            order = self._create_order(self.salesman)
+            order = self._create_order()
             with Form(order.with_user(self.salesman)) as order_form:
                 with order_form.order_line.edit(0) as line_form:
                     line_form.price_unit = 80.0
@@ -156,17 +153,23 @@ class TestSaleLineEditLock(TransactionCase):
         })
         return company_currency, other
 
-    def _screen_values(self, line_form):
-        return (round(line_form.price_unit, 2), round(line_form.discount, 2),
-                line_form.pricing_rule_type, line_form.price_origin)
-
-    def _db_values(self, line):
+    def _line_values(self, line):
+        """Precio, descuento y origen de una línea guardada o de su formulario."""
         return (round(line.price_unit, 2), round(line.discount, 2), line.pricing_rule_type, line.price_origin)
+
+    def _edit_line(self, order, line_values, order_values=None):
+        """Edita el pedido y su primera línea como el vendedor; devuelve lo que muestra la pantalla."""
+        with Form(order.with_user(self.salesman)) as order_form:
+            for field_name, value in (order_values or {}).items():
+                setattr(order_form, field_name, value)
+            with order_form.order_line.edit(0) as line_form:
+                for field_name, value in line_values.items():
+                    setattr(line_form, field_name, value)
+                return self._line_values(line_form)
 
     def test_locked_form_save_matches_screen(self):
         """Con bloqueo y sin grupo, lo que se guarda coincide con la pantalla y nada queda manual."""
         self._set_company_flags(price=False, discount=False)
-        self._set_exempt_groups(self.salesman)
         company_currency, other = self._setup_other_currency()
         pricelist_c = self.env['product.pricelist'].create({'name': 'T-C Bloqueo', 'currency_id': company_currency.id})
         pricelist_o = self.env['product.pricelist'].create({'name': 'T-O Bloqueo', 'currency_id': other.id})
@@ -190,16 +193,10 @@ class TestSaleLineEditLock(TransactionCase):
         )
         for label, partner, order_values, line_values in scenarios:
             with self.subTest(label):
-                order = self._create_order(self.salesman, partner=partner)
-                with Form(order.with_user(self.salesman)) as order_form:
-                    for field_name, value in order_values.items():
-                        setattr(order_form, field_name, value)
-                    with order_form.order_line.edit(0) as line_form:
-                        for field_name, value in line_values.items():
-                            setattr(line_form, field_name, value)
-                        screen = self._screen_values(line_form)
+                order = self._create_order(partner=partner)
+                screen = self._edit_line(order, line_values, order_values)
                 line = order.order_line
-                self.assertEqual(self._db_values(line), screen)
+                self.assertEqual(self._line_values(line), screen)
                 self.assertNotEqual(line.pricing_rule_type, 'manual')
 
     def _create_tier_pricelist(self, tiers):
@@ -218,7 +215,6 @@ class TestSaleLineEditLock(TransactionCase):
     def test_locked_tier_change_saves_screen_price(self):
         """Con el precio bloqueado, cruzar un escalón de la tarifa guarda el precio de la pantalla."""
         self._set_company_flags(price=False)
-        self._set_exempt_groups(self.salesman)
         dozen = self.env.ref('uom.product_uom_dozen')
         one_tier = [(3, 90.0)]
         two_tiers = [(3, 90.0), (10, 80.0)]
@@ -233,22 +229,14 @@ class TestSaleLineEditLock(TransactionCase):
         for label, tiers, qty, confirm, line_values, price, origin in scenarios:
             with self.subTest(label):
                 partner = self._create_partner(f'Cliente Escalón {label}', self._create_tier_pricelist(tiers))
-                order = self.env['sale.order'].create({
-                    'partner_id': partner.id,
-                    'user_id': self.salesman.id,
-                    'order_line': [(0, 0, {'product_id': self.product.id, 'product_uom_qty': qty})],
-                })
+                order = self._create_order(partner=partner, qty=qty)
                 if confirm:
                     order.action_confirm()
                     self.assertEqual(order.state, 'sale')
-                with Form(order.with_user(self.salesman)) as order_form:
-                    with order_form.order_line.edit(0) as line_form:
-                        for field_name, value in line_values.items():
-                            setattr(line_form, field_name, value)
-                        screen = self._screen_values(line_form)
+                screen = self._edit_line(order, line_values)
                 line = order.order_line
                 self.assertEqual(screen, (price, 0.0, 'none', origin))
-                self.assertEqual(self._db_values(line), screen)
+                self.assertEqual(self._line_values(line), screen)
                 self.assertEqual(round(line.price_subtotal, 2), round(price * line.product_uom_qty, 2))
 
     def test_discount_button_hidden_when_locked(self):
@@ -261,7 +249,7 @@ class TestSaleLineEditLock(TransactionCase):
 
     def _loose_line_at_150(self):
         product = self.env['product.product'].create({'name': 'Rodillo Mismo Precio', 'list_price': 150.0})
-        order = self._create_order(self.manager, product=product)
+        order = self._create_order(product=product)
         minus_10 = self.env['product.pricelist'].create({
             'name': 'Tarifa -10 %',
             'item_ids': [(0, 0, {'compute_price': 'percentage', 'percent_price': 10.0, 'applied_on': '3_global'})],

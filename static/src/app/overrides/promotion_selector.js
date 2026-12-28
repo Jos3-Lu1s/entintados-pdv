@@ -135,6 +135,18 @@ patch(ControlButtons.prototype, {
         return order ? promotionLineCount(order) : 0;
     },
 
+    /** El botón abre el selector si hay algo que aplicar o quitar, no solo recompensas nativas. */
+    get hasPromotionOptions() {
+        const order = this.pos.getOrder();
+        return Boolean(
+            this.state.nbrRewards ||
+                (order &&
+                    (availablePromotionRewards(order).length ||
+                        order.order_promo_reward_id ||
+                        order.getOrderlines().some((line) => line.promo_reward_id)))
+        );
+    },
+
     /** Recompensas nativas del core más las promociones por línea y de pedido de la caja. */
     async clickRewards() {
         const order = this.pos.getOrder();

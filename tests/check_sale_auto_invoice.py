@@ -87,7 +87,8 @@ class SaleAutoInvoice(TestSaleCredit):
         action = blocked.action_generate_validated_invoice()
         self.assertEqual(blocked.invoice_ids.state, 'draft')
         self.assertTrue(blocked.invoice_ids.sale_credit_request_ids)
-        self.assertEqual(action['tag'], 'display_notification')
+        self.assertEqual((action['res_model'], action['res_id']), ('account.move', blocked.invoice_ids.id))
+        self.assertEqual(blocked.invoice_ids.sale_credit_request_ids.request_status, 'pending')
         self.assertFalse(blocked.invoice_ids.reconciled_payment_ids)
 
     def test_invalid_cash_configuration_rolls_back_invoice(self):

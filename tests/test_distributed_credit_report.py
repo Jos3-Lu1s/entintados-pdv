@@ -1,4 +1,3 @@
-from pathlib import Path
 from io import BytesIO
 from zipfile import ZipFile
 import xml.etree.ElementTree as ET
@@ -21,9 +20,6 @@ from ..controllers import distributed_credit_report as report_controller
 class TestDistributedCreditReport(TransactionCase):
     _invoice = TestVendorCreditGroup._invoice
     _group = TestVendorCreditGroup._group
-
-    def _render_offline_pdf(self, renderer, ids, data=None):
-        return render_offline_pdf(renderer, renderer.report_name, ids, data=data)
 
     @classmethod
     def setUpClass(cls):
@@ -76,7 +72,6 @@ class TestDistributedCreditReport(TransactionCase):
         group = self._group(self._invoice() | self._invoice())
         group.action_create_credit()
         content = self.env['report.entintados_pdv.distributed_credit_report']._build_xlsx(group.ids)
-        Path('/tmp/distributed_credit_qa.xlsx').write_bytes(content)
         ns = {'x': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
         with ZipFile(BytesIO(content)) as archive:
             workbook = ET.fromstring(archive.read('xl/workbook.xml'))
@@ -142,13 +137,11 @@ class TestDistributedCreditReport(TransactionCase):
         self.assertIn(b'credit-brand', html)
         self.assertNotIn(b'HEADER_FROM_EXTERNAL_LAYOUT_MUST_NOT_OVERLAP', html)
         renderer = report.with_context(force_report_rendering=True)
-        pdf, _ = self._render_offline_pdf(renderer, group.ids)
+        pdf, _ = render_offline_pdf(renderer, renderer.report_name, group.ids)
         self.assertTrue(pdf.startswith(b'%PDF'))
-        Path('/tmp/distributed_credit_individual_qa.pdf').write_bytes(pdf)
         groups = group
         for _ in range(25):
             groups |= self._group(self._invoice())
-        pdf, _ = self._render_offline_pdf(renderer, groups.ids,
-            data={'summary_only': True, 'doc_ids': groups.ids})
+        pdf, _ = render_offline_pdf(renderer, renderer.report_name, groups.ids,
+                                  data={'summary_only': True, 'doc_ids': groups.ids})
         self.assertTrue(pdf.startswith(b'%PDF'))
-        Path('/tmp/distributed_credit_general_qa.pdf').write_bytes(pdf)

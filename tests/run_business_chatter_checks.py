@@ -47,6 +47,7 @@ def checks(env):
     before = audit_messages(purchase)
     purchase_line.write({'price_unit': 35, 'product_qty': 2})
     assert any('30.0 → 35.0' in str(m.body) for m in audit_messages(purchase) - before)
+    purchase.picking_type_id.warehouse_id.purchase_receipt_role = 'principal'
     purchase.button_confirm()
     assert purchase.state == 'purchase'
     picking = purchase.picking_ids.with_context(**active)

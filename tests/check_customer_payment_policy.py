@@ -20,6 +20,11 @@ common.get_db_name = lambda: database
 
 @common.tagged('post_install', '-at_install')
 class CustomerPaymentPolicy(common.TransactionCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.env.company.account_fiscal_country_id = cls.env.ref('base.mx')
+
     def test_sale_defaults_required_credit_and_view(self):
         customer = self.env['res.partner'].create({'name': 'Cliente Ventas QA',
             'phone': '5551234567', 'is_customer': True})

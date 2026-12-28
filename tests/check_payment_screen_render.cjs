@@ -3,7 +3,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const assert = require('node:assert/strict');
-const runtime = process.argv[2] || path.join(os.tmpdir(), 'codex-owl-render-check');
+const runtime = process.argv[2] || path.join(os.tmpdir(), 'owl-render-check');
+if (!['owl.js', 'node_modules/jsdom'].every((file) => fs.existsSync(path.join(runtime, file)))) {
+    console.error(`Falta el entorno de renderizado en ${runtime}.\n` +
+        `Prepararlo con: npm install --prefix "${runtime}" jsdom@26\n` +
+        'y copiar ahí addons/web/static/lib/owl/owl.js de Odoo, o indicar otra carpeta como primer argumento.');
+    process.exit(1);
+}
 const { JSDOM } = require(path.join(runtime, 'node_modules/jsdom'));
 const dom = new JSDOM('<!doctype html><html><body><main id="app"></main></body></html>', {
     runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/',
@@ -13,15 +19,16 @@ w.eval(fs.readFileSync(path.join(runtime, 'owl.js'), 'utf8'));
 const { Component, App, reactive, useEffect } = w.owl;
 const root = path.join(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
-const componentXml = read('static/src/app/components/customer_payment_summary/customer_payment_summary.xml');
+const readModule = (file) => read(file).replace(/^import\s[^;]*;\r?\n/gm, '').replace(/^export /gm, '');
+const componentXml = read('static/src/app/components/customer_payment_summary/customer_payment_summary.xml').replace(/^<\?xml[^>]*\?>\s*/, '');
 const template = `<templates>${componentXml}<t t-name="PaymentFixture"><CustomerPaymentSummary currentOrder="currentOrder"/></t><t t-name="entintados_pdv.CustomerContactInfo"><span>Cliente</span></t></templates>`;
 class CustomerContactInfo extends Component {
     static template = 'entintados_pdv.CustomerContactInfo';
     static props = { partner: { type: Object, optional: true } };
 }
-const utils = new w.Function(read('static/src/app/utils/invoice_options.js').replace(/export /g, '') +
+const utils = new w.Function(readModule('static/src/app/utils/invoice_options.js') +
     '; return {canSplitInvoice, initializePaymentInvoice, isInvoiceCollection, setInvoiceSplitCount};')();
-const componentSource = read('static/src/app/components/customer_payment_summary/customer_payment_summary.js').replace(/^import .*;\r?\n/gm, '');
+const componentSource = readModule('static/src/app/components/customer_payment_summary/customer_payment_summary.js');
 const CustomerPaymentSummary = new w.Function('Component', 'useEffect', 'onMounted', 'formatFloat', 'usePos', 'ProductInfoPopup', 'CustomerContactInfo', 'customerSummary',
     ...Object.keys(utils), componentSource + '; return CustomerPaymentSummary;')(
     Component, useEffect, (fn) => fn(), String, () => ({ company: { country_id: { code: 'MX' } }, config: { _l10n_mx_edi_usage: [{ value: 'G01', name: 'Adquisición de mercancías' }, { value: 'G03', name: 'Gastos en general' }] }, models: { 'account.payment.term': { getAll: () => [] } } }),
@@ -53,7 +60,7 @@ function patch(target, extension) {
     Object.setPrototypeOf(extension, parent);
     Object.defineProperties(target, Object.getOwnPropertyDescriptors(extension));
 }
-const overrideSource = read('static/src/app/overrides/payment_screen.js').replace(/^import .*;\r?\n/gm, '');
+const overrideSource = readModule('static/src/app/overrides/payment_screen.js');
 new w.Function('patch', 'PaymentScreen', 'PaymentScreenStatus', 'CustomerPaymentSummary',
     ...Object.keys(utils), overrideSource)(patch, PaymentScreen, PaymentScreen, CustomerPaymentSummary, ...Object.values(utils));
 (async () => {
@@ -69,7 +76,11 @@ new w.Function('patch', 'PaymentScreen', 'PaymentScreenStatus', 'CustomerPayment
             return;
         }
         assert.ok(w.document.querySelector('#payment_invoice_usage'));
-        assert.equal(w.document.querySelector('#payment_invoice_usage').options.length, 2);
+        assert.deepEqual(Array.from(w.document.querySelector('#payment_invoice_usage').options, (option) => option.value),
+            ['', 'G01', 'G03']);
+        assert.equal(w.document.querySelector('#payment_invoice_usage').value, '');
+        assert.ok(w.document.querySelector('#payment_invoice_public'));
+        assert.ok(w.document.querySelector('#payment_invoice_count'));
         assert.equal(component.currentOrder.to_invoice, true);
         console.log('PASS: actual Owl payment template mounts with all three invoice selectors and invoicing enabled.');
         app.destroy();

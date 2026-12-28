@@ -146,7 +146,7 @@ class TestLineUnlink(LineSchemeUnlinkCommon):
         })
         rule = self._line_rule(self.line, other_partner)
         manager = new_test_user(
-            self.env, login='spec31_tint_manager',
+            self.env, login='scheme_unlink_tint_manager',
             groups='base.group_user,entintados_pdv.group_tint_manager',
             company_id=self.env.company.id, company_ids=[self.env.company.id],
         )

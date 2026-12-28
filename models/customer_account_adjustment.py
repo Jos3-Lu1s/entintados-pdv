@@ -319,7 +319,8 @@ class CustomerAccountAdjustment(models.Model):
                                          'product_uom_id': invoice._reajuste_product().uom_id.id,
                                          'quantity': 1, 'price_unit': line.price_unit * line.quantity * ratio,
                                          'stock_return_source_line_id': line.id})[0]
-                for key in ('move_id', 'purchase_line_id', 'sale_line_ids'):
+                for key in ('move_id', 'purchase_line_id', 'sale_line_ids', 'tint_part', 'tint_name',
+                            'tint_color_id', 'tint_color_code', 'tint_colorant_breakdown'):
                     values.pop(key, None)
                 commands.append(Command.create(values))
             credit = invoice._reverse_moves(default_values_list=[{

@@ -61,8 +61,11 @@ class PpdReceivableReport(models.Model):
                     'report_id': report.id, 'name': name, 'expression_label': label,
                     'figure_type': figure_type, 'sortable': False,
                 })
+        # El límite va primero: una columna recién creada queda al final de `column_ids` sin importar su secuencia.
+        credit_limit = report.column_ids.filtered(lambda c: c.expression_label == 'ppd_credit_limit')
         extra_labels = {label for label, _name, _figure_type in extra_columns}
-        columns = list(report.column_ids.filtered(lambda c: c.expression_label not in extra_labels))
+        columns = [credit_limit, *(report.column_ids - credit_limit).filtered(
+            lambda c: c.expression_label not in extra_labels)]
         invoice_index = next(i for i, c in enumerate(columns) if c.expression_label == 'invoice_date')
         for offset, (label, _name, _figure_type) in enumerate(extra_columns, 1):
             columns.insert(invoice_index + offset,

@@ -1,6 +1,7 @@
 """Reproduce the report-asset FK deadlock and verify the branch-numbering fix.
 
-Run inside Odoo's container. Every fixture is rolled back; no PAC call is made.
+Run inside Odoo's container with the name of a disposable database.
+Every fixture is rolled back; no PAC call is made.
 """
 import sys
 import time
@@ -10,7 +11,9 @@ from odoo import api, Command, SUPERUSER_ID
 from odoo.modules.registry import Registry
 from odoo.tools import config
 
-database = sys.argv[1] if len(sys.argv) > 1 else 'OSEL_UAT'
+if len(sys.argv) < 2 or sys.argv[1].startswith('-'):
+    sys.exit('Indique la base de pruebas: python3 test_pos_reference_report_lock.py <base> [--pdf]')
+database = sys.argv[1]
 config.parse_config(['-c', '/etc/odoo/odoo.conf', '-d', database, '--no-http'])
 registry = Registry(database)
 

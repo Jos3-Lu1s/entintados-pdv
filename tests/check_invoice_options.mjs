@@ -7,18 +7,20 @@ const { canSplitInvoice, setInvoiceSplitCount, initializePaymentInvoice } = awai
 const makeOrder = (values = {}) => ({
     uiState: {}, lines: [], payment_ids: [], state: "draft", to_invoice: false,
     getPartner: () => ({ l10n_mx_edi_usage: "G03" }),
-    setToInvoice(value) { this.to_invoice = value; }, ...values,
+    // Como en México: sin uso de CFDI no se puede marcar para facturar.
+    setToInvoice(value) { this.to_invoice = Boolean(value && this.l10n_mx_edi_usage); }, ...values,
 });
 const order = makeOrder();
 initializePaymentInvoice(order, true);
-assert.equal(order.to_invoice, true);
-assert.equal(order.l10n_mx_edi_usage, "G03");
+assert.equal(order.l10n_mx_edi_usage, false, "The cashier must choose the CFDI usage, even if the customer has one");
+assert.equal(order.to_invoice, false);
 assert.equal(order.l10n_mx_edi_cfdi_to_public, false);
-order.to_invoice = false;
+order.l10n_mx_edi_usage = "G01";
 initializePaymentInvoice(order, true);
-assert.equal(order.to_invoice, true, "Receipt/invoice stays enabled on payment screen remounts");
+assert.equal(order.l10n_mx_edi_usage, "G01", "The chosen usage survives payment screen remounts");
+assert.equal(order.to_invoice, true, "Choosing the usage enables the invoice");
 const saved = makeOrder({ l10n_mx_edi_usage: "G01", l10n_mx_edi_cfdi_to_public: true,
-    invoice_split_count: 3, uiState: { invoice_split_count: 3 } });
+    invoice_split_count: 3, uiState: { invoice_split_count: 3, paymentInvoiceDefaultApplied: true } });
 initializePaymentInvoice(saved, true);
 assert.equal(saved.l10n_mx_edi_usage, "G01");
 assert.equal(saved.l10n_mx_edi_cfdi_to_public, true);
@@ -47,4 +49,4 @@ for (const values of [
 for (const value of ["", "bad", "0", "-5"]) {
     assert.equal(setInvoiceSplitCount(makeOrder(), value), 1);
 }
-console.log("PASS: invoice stays enabled, saved fiscal choices, ordinary split counts, credit/PPD restrictions, collections and finalized orders preserved.");
+console.log("PASS: CFDI usage chosen by the cashier, saved fiscal choices, ordinary split counts, credit/PPD restrictions, collections and finalized orders preserved.");

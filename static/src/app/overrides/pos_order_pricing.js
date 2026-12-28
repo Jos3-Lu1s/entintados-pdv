@@ -19,6 +19,7 @@ import {
     TINT_PRICE_LABEL,
 } from "@entintados_pdv/app/utils/tint_order";
 import {
+    attributesExtra,
     comboItemAgreementValues,
     comboPriceOrigin,
     distributeComboPrice,
@@ -36,6 +37,11 @@ function isAdvanceLine(order, line) {
             line.advance_source_ref ||
             (line.sale_order_origin_id && nativeAdvanceProduct && line.product_id?.id === nativeAdvanceProduct.id)
     );
+}
+
+/** Precio de lista del producto con lo cargado en la caja, el mismo del que parte su precio. */
+function captureOriginalPrice(line, priceExtra = line.getPriceExtra?.()) {
+    line.original_price_unit = (Number(line.product_id?.lst_price) || 0) + (Number(priceExtra) || 0);
 }
 
 function hasManualPricing(line) {
@@ -129,13 +135,16 @@ patch(PosOrder.prototype, {
         }
         if (isAdvanceLine(this, line)) {
             clearAgreement(line);
+            line.original_price_unit = 0;
             line.price_origin = "manual";
             line.price_origin_label = MANUAL_PRICE_LABEL;
             return;
         }
         if (isTintColorant(line)) {
-            // Muestra el origen de su base; la base lo vuelve a copiar al refrescarse.
+            // Muestra el origen de su base; la base lo vuelve a copiar al refrescarse. Su precio
+            // de lista ya está en el de la base.
             clearAgreement(line);
+            line.original_price_unit = 0;
             const base = line.combo_parent_id;
             line.price_origin = base?.price_origin || "tint";
             line.price_origin_label = base?.price_origin_label || TINT_PRICE_LABEL;
@@ -164,6 +173,7 @@ patch(PosOrder.prototype, {
 
         if (agreement.type === "fixed_price" && (partnerChanged || !hasManualPricing(line))) {
             this._writeLinePrice(line, agreement.price);
+            captureOriginalPrice(line);
             line.price_type = "manual";
             line.price_origin = "fixed_price";
             line.price_origin_label = agreement.originLabel;
@@ -177,6 +187,10 @@ patch(PosOrder.prototype, {
         }
         if (line.price_type === "original") {
             this._refreshListPrice(line);
+        }
+        // Un precio conservado (tecleado o de un ticket de reemplazo) conserva su original.
+        if (line.price_type === "original" || typeof line.original_price_unit !== "number") {
+            captureOriginalPrice(line);
         }
 
         if (line.promo_reward_id || line.pricing_rule_type === "manual") {
@@ -196,6 +210,7 @@ patch(PosOrder.prototype, {
         const origin = { packageLine, pricelist, formatMoney: orderMoneyFormatter(this) };
         let total;
         packageLine.price_unit = 0;
+        packageLine.original_price_unit = 0;
         if (agreement.type === "fixed_price" && (partnerChanged || !hasManualPricing(packageLine))) {
             writeFixedPriceAgreement(packageLine, agreement);
             total = agreement.price;
@@ -223,6 +238,7 @@ patch(PosOrder.prototype, {
         });
         for (const [itemLine, price] of prices) {
             this._writeLinePrice(itemLine, price);
+            captureOriginalPrice(itemLine, attributesExtra(itemLine));
             const itemOrigin = comboPriceOrigin({ ...origin, itemLine });
             itemLine.price_origin = itemOrigin.key;
             itemLine.price_origin_label = itemOrigin.label;
@@ -286,10 +302,9 @@ patch(PosOrder.prototype, {
         line.price_origin_label = pricelistOriginLabel(pricelist, rule);
     },
 
+    /** Sin redondear, como `price_unit` en Ventas: solo se redondean los importes. */
     _writeLinePrice(line, price) {
-        const precision = this.models["decimal.precision"].find((dp) => dp.name === "Product Price");
-        const value = Number(price) || 0;
-        line.price_unit = precision ? precision.round(value) : value;
+        line.price_unit = Number(price) || 0;
     },
 });
 
@@ -311,6 +326,20 @@ function comboPriceLockMessage(line) {
 }
 
 patch(OrderSummary.prototype, {
+    /**
+     * El core pasa al paquete el descuento tecleado en un producto de combo. Aquí se manda la
+     * línea elegida, para que `setDiscountFromUI` lo rechace y el paquete no cambie.
+     */
+    _setValue(val) {
+        const line = this.currentOrder.getSelectedOrderline();
+        if (this.pos.numpadMode === "discount" && val !== "remove" && isComboItem(line)) {
+            this.numberBuffer.reset();
+            this.pos.setDiscountFromUI(line, val);
+            return;
+        }
+        return super._setValue(...arguments);
+    },
+
     /** Precio tecleado: queda manual solo si cambió, como `_onchange_price_unit_manual`. */
     async setLinePrice(line, price) {
         const lockMessage = comboPriceLockMessage(line);
@@ -322,7 +351,11 @@ patch(OrderSummary.prototype, {
         const previousPrice = line.price_unit;
         const previousType = line.price_type;
         const result = await super.setLinePrice(...arguments);
-        if (line.price_unit === previousPrice) {
+        // Se compara en la moneda: el precio calculado puede tener más decimales que los que se ven.
+        const currency = this.pos.currency;
+        const difference = line.price_unit - previousPrice;
+        if (currency ? currency.round(difference) === 0 : difference === 0) {
+            line.price_unit = previousPrice;
             line.price_type = previousType;
             return result;
         }

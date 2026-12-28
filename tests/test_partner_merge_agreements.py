@@ -19,9 +19,9 @@ class TestPartnerMergeAgreements(TransactionCase):
             'name': 'Brocha Fusión', 'list_price': 100.0,
         }).product_variant_ids[0]
         base_groups = 'base.group_user,base.group_partner_manager'
-        cls.partner_manager = new_test_user(cls.env, login='spec18_partner_manager', groups=base_groups)
+        cls.partner_manager = new_test_user(cls.env, login='merge_partner_manager', groups=base_groups)
         cls.agreements_manager = new_test_user(
-            cls.env, login='spec18_agreements',
+            cls.env, login='merge_agreements_manager',
             groups=base_groups + ',entintados_pdv.group_sale_commercial_agreements')
 
     def _partner(self, name, discount=0.0):

@@ -235,7 +235,7 @@
                                 <td><span t-field="line.name" t-options="{'widget':'text'}"/></td>
                                 <td t-if="mat_discount"><t t-if="line.discount"><span t-field="line.discount"/>%<br/><span t-out="mat_values['discount']" t-options="{'widget':'monetary','display_currency':o.currency_id}"/></t></td>
                                 <td><span t-out="mat_values['unit']" t-options="{'widget':'monetary','display_currency':o.currency_id}"/></td>
-                                <td><span t-out="mat_values['gross'] if line.quantity &gt; 2 else mat_values['unit']" t-options="{'widget':'monetary','display_currency':o.currency_id}"/></td>
+                                <td><span t-out="mat_values['gross']" t-options="{'widget':'monetary','display_currency':o.currency_id}"/></td>
                             </tr>
                             <tr t-else=""><td t-att-colspan="9 if mat_discount else 8"><span t-field="line.name" t-options="{'widget':'text'}"/></td></tr>
                         </t>

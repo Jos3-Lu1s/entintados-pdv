@@ -18,6 +18,7 @@ if '--install' in sys.argv:
 class SalePaymentDays(common.TransactionCase):
     def setUp(self):
         super().setUp()
+        self.env.company.account_fiscal_country_id = self.env.ref('base.mx')
         self.immediate = self.env.ref('account.account_payment_term_immediate')
         self.days = self.env['account.payment.term'].create({'name': '15 días QA',
             'line_ids': [Command.create({'value': 'percent', 'value_amount': 100, 'nb_days': 15})]})

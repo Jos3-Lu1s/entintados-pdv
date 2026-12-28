@@ -1,4 +1,5 @@
 """Customer adjustment checks against a local database; always rolled back."""
+from unittest.mock import patch
 import test_stock_return_credit_orm as runner
 
 
@@ -39,13 +40,24 @@ def checks(env):
                                     'type_tax_use': 'sale', 'amount_type': 'percent'})
     product = env['product.product'].create({'name': 'Customer adjustment product'})
 
+    reason = env.ref('entintados_pdv.customer_credit_reason_bonus')
+    gallery = env['tint.gallery'].create({'name': 'Customer adjustment gallery', 'code_prefix': 'AJC'})
+    color = env['tint.color'].create({'name': 'Adjustment blue', 'gallery_id': gallery.id, 'code_number': '0001'})
+    tint_values = {
+        'tint_part': 'base', 'tint_name': 'Adjustment base + blue', 'tint_color_id': color.id,
+        'tint_color_code': color.code,
+        'tint_colorant_breakdown': [{'sequence': 1, 'product_id': product.id, 'uom_id': product.uom_id.id,
+                                     'quantity_per_unit': 1, 'price_share': 0.25, 'unit_cost': 0}],
+    }
+
     def invoice(customer=partner, paid=True, post=True, price_unit=125, collections=None):
         move = env['account.move'].create({
             'move_type': 'out_invoice', 'partner_id': customer.id, 'journal_id': journal.id,
             'invoice_date': fields.Date.context_today(customer),
             'invoice_line_ids': [Command.create({'name': 'Adjustment sale', 'account_id': income.id,
                                                  'product_id': product.id, 'quantity': 1, 'price_unit': price_unit,
-                                                 'discount': 20, 'tax_ids': [Command.set(tax.ids)]})],
+                                                 'discount': 20, 'tax_ids': [Command.set(tax.ids)],
+                                                 **tint_values})],
         })
         if post:
             # El número se asigna al publicar; la auditoría debe admitir False
@@ -68,6 +80,7 @@ def checks(env):
     with Form(env['customer.account.adjustment']) as form:
         form.partner_id = partner
         form.journal_id = journal
+        form.reason_id = reason
         form.reason = 'Customer partial credit'
         assert len(form.line_ids) == 2
         for index in range(len(form.line_ids)):
@@ -84,6 +97,8 @@ def checks(env):
     credit = adjustment.credit_ids
     assert len(credit) == 1 and credit.reversed_entry_id == first
     assert credit.invoice_line_ids.product_id == env['account.move']._reajuste_product()
+    assert first.invoice_line_ids.tint_color_id == color
+    assert not any(credit.invoice_line_ids[field] for field in tint_values)
     assert credit.action_return_invoices()['res_id'] == first.id
     assert credit.return_payment_count == 1
     assert credit.state == 'posted' and credit.amount_total == 23.45 and credit.amount_residual == 0
@@ -111,7 +126,7 @@ def checks(env):
 
     def group(source=first, amount=1, selected=True):
         return env['customer.account.adjustment'].create({
-            'partner_id': partner.id, 'reason': 'More customer adjustment', 'journal_id': journal.id,
+            'partner_id': partner.id, 'reason_id': reason.id, 'reason': 'More customer adjustment', 'journal_id': journal.id,
             'line_ids': [Command.create({'invoice_id': source.id, 'amount': amount, 'selected': selected})],
         })
 
@@ -135,8 +150,8 @@ def checks(env):
 
     # Divided invoices are found from either the main invoice or an extra one.
     split_first, split_second = invoice(), invoice(price_unit=375)
-    session = env['pos.session'].search([('company_id', '=', env.company.id)], limit=1)
-    assert session, 'A local POS session is needed to test split invoice relationships'
+    split_config = env['pos.config'].create({'name': 'Adjustment split invoice test POS'})
+    session = env['pos.session'].create({'config_id': split_config.id, 'state': 'opened'})
 
     def link_split(invoices, pos_session=None):
         return env['pos.order'].create({
@@ -269,7 +284,9 @@ def checks(env):
     # Methods without an outstanding account still need a posted refund entry.
     settlement.outbound_payment_method_line_ids.filtered(lambda m: m.code == 'manual').payment_account_id = False
     fallback_adjustment = group(source=invoice(), amount=15)
-    fallback_adjustment.action_create_credits()
+    # Without the Accounting app, Odoo assigns its own outstanding account first.
+    with patch.object(type(env['account.move']), '_get_invoice_in_payment_state', return_value='in_payment'):
+        fallback_adjustment.action_create_credits()
     assert fallback_adjustment.payment_ids.move_id.state == 'posted'
     assert fallback_adjustment.payment_ids.outstanding_account_id == settlement.default_account_id
     fallback_adjustment.action_cancel()

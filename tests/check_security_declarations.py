@@ -23,11 +23,16 @@ def model_declarations():
                 if any(isinstance(base, ast.Attribute) and base.attr == 'AbstractModel'
                        for base in node.bases):
                     continue
-                for statement in node.body:
-                    if (isinstance(statement, ast.Assign)
-                            and any(isinstance(target, ast.Name) and target.id == '_name'
-                                    for target in statement.targets)):
-                        yield path, ast.literal_eval(statement.value)
+                attributes = {
+                    target.id: ast.literal_eval(statement.value)
+                    for statement in node.body if isinstance(statement, ast.Assign)
+                    for target in statement.targets
+                    if isinstance(target, ast.Name) and target.id in ('_name', '_inherit')
+                }
+                if '_name' in attributes:
+                    parents = attributes.get('_inherit', [])
+                    parents = [parents] if isinstance(parents, str) else parents
+                    yield path, attributes['_name'], attributes['_name'] in parents
 
 
 class TestSecurityDeclarations(unittest.TestCase):
@@ -50,7 +55,7 @@ class TestSecurityDeclarations(unittest.TestCase):
                 self.assertIn(path.relative_to(ROOT).as_posix(), self.data)
 
     def test_acl_models_are_declared(self):
-        models = {'model_' + name.replace('.', '_') for _, name in model_declarations()}
+        models = {'model_' + name.replace('.', '_') for _, name, _extends in model_declarations()}
         for row in self.acls:
             reference = row['model_id:id']
             if reference.startswith(MODULE + '.'):
@@ -60,8 +65,18 @@ class TestSecurityDeclarations(unittest.TestCase):
 
     def test_concrete_models_have_access(self):
         acl_models = {row['model_id:id'].removeprefix(MODULE + '.') for row in self.acls}
-        for path, model in model_declarations():
-            self.assertIn('model_' + model.replace('.', '_'), acl_models, str(path))
+        acl_models |= {
+            field.attrib['ref'].removeprefix(MODULE + '.')
+            for filename in self.data if filename.endswith('.xml')
+            for record in ElementTree.parse(ROOT / filename).iter('record')
+            if record.attrib.get('model') == 'ir.model.access'
+            for field in record.iter('field') if field.attrib.get('name') == 'model_id'
+        }
+        for path, model, extends in model_declarations():
+            # Las ampliaciones conservan los permisos del módulo que declara el modelo.
+            if not extends:
+                with self.subTest(model=model):
+                    self.assertIn('model_' + model.replace('.', '_'), acl_models, str(path))
 
     def test_acl_groups_exist_and_load_before_csv(self):
         for row in self.acls:
@@ -96,7 +111,7 @@ class TestSecurityDeclarations(unittest.TestCase):
                 self.assertEqual(self.records[group][1], 'res.groups', reference)
 
     def test_security_local_references_load_in_order(self):
-        available = {'model_' + name.replace('.', '_') for _, name in model_declarations()}
+        available = {'model_' + name.replace('.', '_') for _, name, _extends in model_declarations()}
         for filename in self.data:
             if not filename.endswith('.xml'):
                 continue

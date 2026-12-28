@@ -277,6 +277,21 @@ class TestComboAgreements(TransactionCase):
         self.assertAlmostEqual(sum(items.mapped('price_unit')), 250.0, places=2)
         self.assertEqual(items[0].combo_price_snapshot['agreement']['price'], 250.0)
 
+    def test_partner_change_by_write_updates_price_origin(self):
+        """Al pasar a un cliente sin acuerdo, el combo deja de mostrar el precio fijo anterior."""
+        self._fixed_price_rule(self.package, 200.0)
+        order, package_line, items = self._quote()
+        partner = self.env['res.partner'].create({
+            'name': 'Cliente Combo Sin Acuerdo', 'is_customer': True, 'phone': '1234567890'})
+        partner.property_product_pricelist = self.pricelist
+
+        order.write({'partner_id': partner.id})
+        self.assertAlmostEqual(sum(items.mapped('price_unit')), 1000.0, places=2)
+        price = format_amount(self.env, 1000.0, package_line.currency_id)
+        for line in package_line | items:
+            self.assertEqual((line.pricing_rule_type, line.price_origin), ('none', 'combo'))
+            self.assertIn(price, line.price_origin_label)
+
     def test_combo_items_lock_price_and_discount(self):
         _order, package_line, items = self._quote()
 

@@ -53,9 +53,13 @@ export function buildComboBreakdown(packageRecord) {
         return {
             name: group.name,
             referenceProduct: group.reference_product,
-            formula: `${number(group.reference)} / ${number(snapshot.total_reference)} × ${number(
-                snapshot.package_price
-            )} = ${number(own.share_rounded)}`,
+            formula: snapshot.total_reference
+                ? `${number(group.reference)} / ${number(snapshot.total_reference)} × ${number(
+                      snapshot.package_price
+                  )} = ${number(own.share_rounded)}`
+                : `${number(snapshot.package_price)} / ${snapshot.groups.length} = ${number(
+                      own.share_rounded
+                  )}`,
             adjustment: adjustment
                 ? `${number(own.share_rounded)} ${adjustment < 0 ? "−" : "+"} ${number(
                       Math.abs(adjustment)

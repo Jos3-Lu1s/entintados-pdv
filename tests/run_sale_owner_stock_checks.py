@@ -66,11 +66,17 @@ def checks(env):
     def pos_order(qty, item=product):
         return env['pos.order'].new({'config_id': config.id, 'company_id': config.company_id.id,
             'lines': [Command.create({'product_id': item.id, 'qty': qty})]})
-    rejected(lambda: lines([1]).action_confirm())
-    rejected(lambda: pos_order(1)._check_pos_stock())
-    rejected(lambda: pos_order(1)._process_saved_order(draft=False))
+    rejected(lambda: lines([1])._check_stock_availability())
+    waiting = env['sale.order'].create({'partner_id': partner.id, 'order_line': [
+        Command.create({'product_id': product.id, 'product_uom_qty': 1})]})
+    waiting.action_confirm()
+    assert waiting.state == 'sale' and waiting.delivery_waiting_stock and not waiting.picking_ids
+    request = env['branch.purchase.request'].search([('sale_order_id', '=', waiting.id)])
+    assert request.line_ids.product_id == product and request.line_ids.quantity == 1
+    assert pos_order(1)._pos_stock_shortages() == {product: 1}
+    rejected(lambda: pos_order(1).action_pos_order_paid())
     # Fractional quantities must not round zero inventory into an allowed sale.
-    rejected(lambda: pos_order(0.01)._check_pos_stock())
+    assert pos_order(0.01)._pos_stock_shortages()
     env['stock.quant']._update_available_quantity(product, location, -1)
     rejected(lambda: lines([1])._check_stock_availability())
     env['stock.quant']._update_available_quantity(product, location, 4)
@@ -85,7 +91,7 @@ def checks(env):
     rejected(lambda: lines([2])._check_stock_availability())
     lines([1])._check_stock_availability()
     lines([100], item=service)._check_stock_availability()
-    pos_order(100, service)._check_pos_stock()
+    assert not pos_order(100, service)._pos_stock_shortages()
     income = env['account.account'].search([('account_type', '=', 'income'), ('company_ids', 'in', env.company.ids)], limit=1)
     invoice = env['account.move'].create({'move_type': 'out_invoice', 'partner_id': partner.id,
         'invoice_user_id': cashier.id, 'invoice_line_ids': [Command.create({'product_id': service.id,

@@ -786,17 +786,19 @@ test('a quoted tinted base comes with its colorants as $0 children, like a tint 
         getOrder: () => order,
         models: { 'product.product': { get: (id) => products.get(id) } },
     });
-    const recipe = { base_only: true, color_code: 'QA-AZUL', doses: [
+    const recipe = { base_only: true, color_code: 'QA-AZUL', color_name: 'Azul', doses: [
         { product_id: 21, points: 4 }, { product_id: 22, points: 1.5 }, { product_id: 23, points: 0 },
     ] };
 
     const line = await store.addLineToCurrentOrder({
         product_id: { type: 'consu' }, qty: 2,
-        sale_order_line_id: { id: 1, name: 'Base QA\n+ [QA-AZUL] Azul', tint_snapshot: recipe },
+        sale_order_line_id: { id: 1, name: 'Base QA\n+ [QA-AZUL] Azul\nPara fachada',
+                              tint_note: 'Para fachada', tint_snapshot: recipe },
     }, {}, false);
     assert.equal(line.is_tinted_base, true);
     assert.equal(line.tint_color_code, 'QA-AZUL');
-    assert.equal(line.customer_note, 'Base QA\n+ [QA-AZUL] Azul');
+    assert.equal(line.tint_color_name, 'Azul');
+    assert.equal(line.customer_note, 'Para fachada');
     assert.deepEqual(line.combo_line_ids.map((child) => [child.product_id.id, child.qty, child.price_unit, child.unit_points]),
         [[21, 8, 0, 4], [22, 3, 0, 1.5]]);
     assert.ok(line.combo_line_ids.every((child) => child.is_tint_colorant && child.price_type === 'manual'

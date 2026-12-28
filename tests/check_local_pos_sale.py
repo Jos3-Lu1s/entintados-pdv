@@ -1,4 +1,4 @@
-"""Verify the installed native POS/Sales bridge in the local Osel database."""
+"""Verify the installed native POS/Sales bridge in an explicitly selected database."""
 import os
 import sys
 
@@ -8,15 +8,20 @@ from odoo.orm.registry import Registry
 
 
 if __name__ == '__main__':
+    if len(sys.argv) < 2 or sys.argv[1].startswith('-'):
+        raise SystemExit('Indica la base de datos como primer argumento.')
+    database = sys.argv[1]
     odoo.tools.config.parse_config([
+        '-c', '/etc/odoo/odoo.conf', '-d', database,
         '--db_host=' + os.environ['HOST'], '--db_user=' + os.environ['USER'],
         '--db_password=' + os.environ['PASSWORD'], '--no-http',
         '--log-handler=odoo.modules.loading:WARNING',
     ])
-    with Registry('Osel').cursor() as cr:
+    with Registry(database).cursor() as cr:
         env = api.Environment(cr, 1, {})
         modules = env['ir.module.module'].search([('name', 'in', ['entintados_pdv', 'pos_sale'])])
         print('Modules:', [(module.name, module.state, module.installed_version) for module in modules], flush=True)
+        assert len(modules) == 2 and set(modules.mapped('state')) == {'installed'}, 'Both modules must be installed'
         configs = env['pos.config'].search([])
         if '--prepare-flows' in sys.argv:
             for company in configs.company_id:
@@ -32,8 +37,9 @@ if __name__ == '__main__':
         print('POS:', [(config.id, config.name, config.down_payment_product_id.display_name,
                         config.company_id.advance_risk_enabled) for config in configs], flush=True)
         view = env.ref('point_of_sale.view_pos_pos_form')._get_combined_arch()
-        print('Native invoice button:', bool(view.xpath('//button[@name="action_view_invoice"]')), flush=True)
-        print('Sales button:', bool(view.xpath('//button[@name="action_view_sale_order"]')), flush=True)
+        assert view.xpath('//button[@name="action_view_invoice"]'), 'Native invoice button'
+        assert view.xpath('//button[@name="action_view_sale_order"]'), 'Sales button'
+        print('Native invoice and Sales buttons: OK', flush=True)
         if '--load-session' in sys.argv:
             for config in configs:
                 session = config.current_session_id

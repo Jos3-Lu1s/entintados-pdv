@@ -5,6 +5,7 @@ from psycopg2.errors import UniqueViolation
 
 from odoo import Command, fields
 from odoo.exceptions import UserError, ValidationError
+from odoo.tests import Form
 from odoo.tests.common import TransactionCase, new_test_user, tagged
 from odoo.addons.entintados_pdv.models.branch_purchase_request import StockPickingBranchReceipt
 
@@ -30,10 +31,12 @@ class TestOselOperationControls(TransactionCase):
         cls.destination = cls.env['stock.warehouse'].create({
             'name': 'Sucursal prueba', 'code': 'TSSU', 'company_id': cls.destination_company.id,
         })
-        cls.product = cls.env['product.product'].create({
+        product = cls.env['product.product'].create({
             'name': 'Material de prueba', 'type': 'consu', 'is_storable': True,
             'purchase_ok': True, 'standard_price': 10,
         })
+        # El registro recién creado conserva un contexto que impide generar la variante al copiarlo.
+        cls.product = cls.env['product.product'].browse(product.id)
         cls.partner = cls.env['res.partner'].create({
             'name': 'Proveedor de prueba', 'is_supplier': True, 'phone': '5551234567',
         })
@@ -133,7 +136,8 @@ class TestOselOperationControls(TransactionCase):
             Command.create({'product_id': other_purchase_product.id, 'quantity': 4, 'route_method': 'purchase',
                             'route_warehouse_id': self.source.id}),
         ]})
-        self.assertFalse(request.line_ids.filtered(lambda line: line.route_method == 'transfer').eligible_transfer_warehouse_ids)
+        transfer_lines = request.line_ids.filtered(lambda line: line.route_method == 'transfer')
+        self.assertFalse(any(transfer_lines.mapped('eligible_transfer_warehouse_ids')))
         self.assertFalse(request.can_generate_line_transfers)
         self.assertTrue(request.has_pending_line_purchase)
         with self.assertRaisesRegex(UserError, 'cambia la operación a Compra'):
@@ -142,20 +146,22 @@ class TestOselOperationControls(TransactionCase):
         quant = self.env['stock.quant']
         quant._update_available_quantity(self.product, self.source.lot_stock_id, 5)
         quant._update_available_quantity(other_product, other_source.lot_stock_id, 2)
+        # Las existencias no se recalculan al cambiar un quant dentro de la misma transacción.
+        self.env.invalidate_all()
 
         request.action_create_transfer()
-        with self.assertRaisesRegex(UserError, 'Configura una tarifa de proveedor vigente'):
+        with self.assertRaisesRegex(UserError, 'Selecciona un proveedor de compra'):
+            request.action_create_purchase()
+        purchase_line = request.line_ids.filtered(lambda line: line.product_id == purchase_product)
+        other_purchase_line = request.line_ids.filtered(lambda line: line.product_id == other_purchase_product)
+        purchase_line.purchase_vendor_id = self.partner
+        other_purchase_line.purchase_vendor_id = self.env['res.partner'].create({
+            'name': 'Contacto sin marcar QA', 'is_customer': True, 'phone': '5551234570',
+        })
+        with self.assertRaisesRegex(UserError, 'debe estar marcado como Proveedor'):
             request.action_create_purchase()
         self.assertFalse(request.purchase_id)
-        tariffs = self.env['product.supplierinfo'].create([
-            {'product_tmpl_id': purchase_product.product_tmpl_id.id, 'partner_id': self.partner.id,
-             'company_id': self.company.id, 'min_qty': 30, 'price': 10},
-            {'product_tmpl_id': other_purchase_product.product_tmpl_id.id, 'partner_id': other_vendor.id,
-             'company_id': self.company.id, 'min_qty': 4, 'price': 20},
-        ])
-        with self.assertRaisesRegex(UserError, 'La cantidad no alcanza los mínimos'):
-            request.action_create_purchase()
-        tariffs[0].min_qty = 3
+        other_purchase_line.purchase_vendor_id = other_vendor
         request.action_create_purchase()
         request.action_create_purchase()
 
@@ -176,14 +182,15 @@ class TestOselOperationControls(TransactionCase):
             company_id=self.destination_company.id,
             company_ids=[Command.set(self.destination_company.ids)],
         )
+        customer = self.env['res.partner'].create({
+            'name': 'Cliente de prueba', 'is_customer': True, 'phone': '5551234569', 'user_id': seller.id,
+        })
         order = self.env['sale.order'].with_company(self.destination_company).create({
-            'partner_id': self.partner.id,
+            'partner_id': customer.id,
             'company_id': self.destination_company.id,
             'warehouse_id': self.destination.id,
-            'user_id': seller.id,
             'order_line': [
-                Command.create({'product_id': self.product.id, 'product_uom_qty': 3}),
-                Command.create({'product_id': self.product.id, 'product_uom_qty': 2}),
+                Command.create({'product_id': self.product.id, 'product_uom_qty': 5}),
                 Command.create({'product_id': another_product.id, 'product_uom_qty': 1}),
             ],
         })
@@ -288,7 +295,22 @@ class TestOselOperationControls(TransactionCase):
         action = scoped.action_view_transfers()
         self.assertEqual(action['domain'], [('id', 'in', picking.ids)])
         self.assertIn(self.company.id, action['context']['allowed_company_ids'])
-        self.assertEqual(request.line_ids.quantity_pending, 3)
+        self.assertEqual(request.line_ids.quantity_pending, 5)
+
+    def test_request_form_opens_with_only_one_company_selected(self):
+        request = self._request()
+        request.action_send_request()
+        companies = self.company | self.destination_company
+        self.worker.write({'company_ids': [Command.set(companies.ids)]})
+
+        for company in companies:
+            with self.subTest(company=company.name):
+                self.env.invalidate_all()
+                scoped = request.with_user(self.worker).with_context(allowed_company_ids=company.ids)
+                request_form = Form(scoped)
+                self.assertEqual(request_form.picking_count, 1)
+                self.assertEqual(request_form.route_name, f'{self.source.name} → {self.destination.name}')
+                self.assertEqual(set(scoped.route_company_ids.ids), set(companies.ids))
 
     def test_manual_purchase_uses_only_shortage_and_preserves_origin(self):
         self.env['stock.quant']._update_available_quantity(self.product, self.source.lot_stock_id, 2)
