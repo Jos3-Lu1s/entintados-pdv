@@ -1,7 +1,7 @@
 import json
 from urllib.parse import urlencode
 
-from odoo import _, fields, models
+from odoo import _, api, fields, models
 
 
 class AccountMove(models.Model):
@@ -24,7 +24,7 @@ class AccountMove(models.Model):
     )
     osel_commission_available = fields.Boolean(compute='_compute_osel_commission')
     osel_payment_date = fields.Date(
-        string='Fecha último pago', compute='_compute_osel_commission', search='_search_osel_payment_date',
+        string='Fecha último pago', compute='_compute_osel_payment_date', store=True,
     )
     osel_cost = fields.Monetary(string='Costo', compute='_compute_osel_commission', currency_field='osel_commission_currency_id')
     osel_before_delay = fields.Monetary(string='Previo cobranza', compute='_compute_osel_commission', currency_field='osel_commission_currency_id')
@@ -33,22 +33,30 @@ class AccountMove(models.Model):
     osel_payment_days = fields.Integer(string='Días de cobro', compute='_compute_osel_commission')
     osel_collection_delay = fields.Integer(string='Demora cobranza', compute='_compute_osel_commission')
 
-    def _search_osel_payment_date(self, operator, value):
-        if operator not in ('>=', '<='):
-            return NotImplemented
-        date = fields.Date.to_date(value)
+    @api.depends(
+        'move_type', 'payment_state', 'company_id.partner_id.tz',
+        'matched_payment_ids.date', 'matched_payment_ids.state', 'matched_payment_ids.payment_type',
+        'line_ids.account_id.account_type',
+        'line_ids.matched_debit_ids.debit_move_id.move_id.state',
+        'line_ids.matched_debit_ids.debit_move_id.move_id.date',
+        'line_ids.matched_debit_ids.debit_move_id.move_id.journal_id.type',
+        'line_ids.matched_debit_ids.debit_move_id.move_id.origin_payment_id.date',
+        'line_ids.matched_debit_ids.debit_move_id.move_id.statement_line_id.date',
+        'line_ids.matched_credit_ids.credit_move_id.move_id.state',
+        'line_ids.matched_credit_ids.credit_move_id.move_id.date',
+        'line_ids.matched_credit_ids.credit_move_id.move_id.journal_id.type',
+        'line_ids.matched_credit_ids.credit_move_id.move_id.origin_payment_id.date',
+        'line_ids.matched_credit_ids.credit_move_id.move_id.statement_line_id.date',
+        'pos_order_ids.state', 'pos_order_ids.payment_ids.amount',
+        'pos_order_ids.payment_ids.payment_date', 'pos_order_ids.payment_ids.payment_method_id.type',
+    )
+    def _compute_osel_payment_date(self):
         report = self.env['account.sales.collection.report.handler']
-        cutoff = fields.Date.context_today(self)
-        invoices = self.search([
-            ('move_type', '=', 'out_invoice'), ('state', '=', 'posted'), ('payment_state', '=', 'paid'),
-            ('invoice_user_id', '!=', False), ('l10n_mx_edi_payment_policy', 'in', ('PUE', 'PPD')),
-        ])
-        matching_ids = []
-        for invoice in invoices:
-            payment_date = report._last_payment_date(invoice, cutoff)
-            if payment_date and (payment_date >= date if operator == '>=' else payment_date <= date):
-                matching_ids.append(invoice.id)
-        return [('id', 'in', matching_ids)]
+        for invoice in self:
+            invoice.osel_payment_date = False
+            if invoice.move_type == 'out_invoice' and invoice.payment_state == 'paid':
+                tz = invoice.company_id.partner_id.tz or 'UTC'
+                invoice.osel_payment_date = report.with_context(tz=tz)._last_payment_date(invoice, None)
 
     def _compute_osel_commission(self):
         values = {}
@@ -63,7 +71,6 @@ class AccountMove(models.Model):
             invoice.osel_commission_margin = result.get('commission_margin', 0) / 100
             invoice.osel_commission_rate = result.get('commission_rate', 0) / 100
             invoice.osel_commission_amount = result.get('commission_amount', 0)
-            invoice.osel_payment_date = result.get('commission_payment_date', False)
             invoice.osel_cost = result.get('commission_cost', 0)
             invoice.osel_before_delay = result.get('commission_before_delay', 0)
             invoice.osel_credit_days = result.get('commission_credit_days', 0)

@@ -1,4 +1,63 @@
 <odoo>
+    <template id="report_transfer_picking_operations" inherit_id="stock.report_picking">
+        <xpath expr="//div[hasclass('page')]/div[div[@name='right_box']]" position="replace">
+            <t t-set="is_warehouse_transfer" t-value="o.picking_type_code == 'internal' or o.branch_direction == 'outbound'"/>
+            <div t-if="is_warehouse_transfer" class="mb-4">
+                <div t-field="o.name" t-options="{'widget': 'barcode', 'width': 600, 'height': 100, 'img_style': 'width:250px;height:45px;'}"/>
+                <strong>Dirección de almacén:</strong>
+                <t t-set="warehouse" t-value="o.location_id.warehouse_id or o.picking_type_id.warehouse_id"/>
+                <div t-if="warehouse.partner_id" t-out="warehouse.partner_id"
+                     t-options="{'widget': 'contact', 'fields': ['name', 'address', 'phone'], 'no_marker': True}"/>
+                <div t-elif="warehouse" t-out="warehouse.name"/>
+                <h2 class="mt-4 fw-bold" t-field="o.name"/>
+            </div>
+            <t t-else="">$0</t>
+        </xpath>
+        <xpath expr="//div[hasclass('o_stock_report_header_row')]" position="attributes">
+            <attribute name="class"/>
+            <attribute name="t-attf-class">#{'my-3' if is_warehouse_transfer else 'mt32 mb32 o_stock_report_header_row'}</attribute>
+        </xpath>
+        <xpath expr="//div[@name='div_warehouse']" position="attributes">
+            <attribute name="t-if">not is_warehouse_transfer</attribute>
+        </xpath>
+        <xpath expr="//div[@name='div_operator']" position="attributes">
+            <attribute name="t-if">o.user_id and not is_warehouse_transfer</attribute>
+        </xpath>
+        <xpath expr="//t[@t-set='no_reserved_product']" position="before">
+            <table class="table o_main_table"
+                   t-if="is_warehouse_transfer and o.state in ('draft', 'waiting', 'confirmed') and not o.move_line_ids and o.move_ids">
+                <thead>
+                    <tr>
+                        <th>Producto</th>
+                        <th class="text-end">Cantidad prevista</th>
+                        <th>Desde</th>
+                        <th>Código de barras del producto</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr t-foreach="o.move_ids.filtered(lambda move: move.state != 'cancel')" t-as="move">
+                        <td><span t-field="move.product_id"/></td>
+                        <td class="text-end"><span t-field="move.product_uom_qty"/> <span t-field="move.product_uom"/></td>
+                        <td><span t-field="move.location_id"/></td>
+                        <td>
+                            <span t-if="move.product_id.barcode" t-field="move.product_id.barcode"
+                                  t-options="{'widget': 'barcode', 'width': 400, 'height': 80, 'img_style': 'max-width:145px;height:32px;'}"/>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </xpath>
+        <xpath expr="//p[contains(@t-if, 'no_reserved_product')]" position="attributes">
+            <attribute name="t-if">not is_warehouse_transfer and (o.state in ['draft', 'waiting', 'confirmed'] or no_reserved_product)</attribute>
+        </xpath>
+        <xpath expr="//p[@t-field='o.note']" position="after">
+            <div t-if="is_warehouse_transfer" class="mt-3" style="page-break-inside: avoid;">
+                <div t-foreach="range(1, 5)" t-as="signature_number" class="mb-2">
+                    <strong>Firma <t t-out="signature_number"/>:</strong> ________________________
+                </div>
+            </div>
+        </xpath>
+    </template>
     <record id="department_stock_control" model="hr.department">
         <field name="name">Autorizaciones y revisión física de almacén</field>
         <field name="company_id" eval="False"/>

@@ -15,15 +15,15 @@
                             </tr>
                             <tr>
                                 <td><strong>Agente de Ventas:</strong></td>
-                                <td><span t-esc="vals['salesperson'].name or ''"/></td>
+                                <td><span t-esc="(vals['salesperson'] and vals['salesperson'].name) or ''"/></td>
                             </tr>
                             <tr>
                                 <td><strong>Enc. de Área / Jefe de tienda:</strong></td>
-                                <td><span t-esc="vals['approver'].name or 'Sin asignar'"/></td>
+                                <td><span t-esc="(vals['approver'] and vals['approver'].name) or 'Sin asignar'"/></td>
                             </tr>
                             <tr>
                                 <td><strong>Cliente / Obra:</strong></td>
-                                <td><span t-esc="(vals['partner'].name or '') + ' - ' + (vals['lead'].name or '')"/></td>
+                                <td><span t-esc="' - '.join(filter(None, [vals['partner'] and vals['partner'].name, vals['lead'] and vals['lead'].name]))"/></td>
                             </tr>
                             <tr t-if="vals['picking']">
                                 <td><strong>Salida:</strong></td>
@@ -59,7 +59,7 @@
                                         <img t-att-src="image_data_uri(vals['signature'])" style="max-height:70px; max-width:200px; margin-bottom:5px;"/><br/>
                                     </t> -->
                                     <div style="width:80%; margin:0 auto; border-top:1px solid #000; padding-top:6px;">
-                                        <span t-esc="vals['salesperson'].name or ''"/><br/>
+                                        <span t-esc="(vals['salesperson'] and vals['salesperson'].name) or ''"/><br/>
                                         <small>Solicita — Agente de Ventas</small>
                                     </div>
                                 </td>
@@ -68,7 +68,7 @@
                                         <img t-att-src="image_data_uri(vals['signature'])" style="max-height:70px; max-width:200px; margin-bottom:5px;"/><br/>
                                     </t>
                                     <div style="width:80%; margin:0 auto; border-top:1px solid #000; padding-top:6px;">
-                                        <span t-esc="vals['approver'].name or 'Sin asignar'"/><br/>
+                                        <span t-esc="(vals['approver'] and vals['approver'].name) or 'Sin asignar'"/><br/>
                                         <small>Autoriza — Jefe directo / Gerente</small>
                                         <t t-if="vals.get('signature_date')">
                                             <br/><small style="font-size:10px; color:#555;">Firmado el: <span t-esc="vals['signature_date']"/></small>
@@ -102,15 +102,15 @@
                             </tr>
                             <tr>
                                 <td><strong>Agente de Ventas:</strong></td>
-                                <td><span t-esc="vals['salesperson'].name or ''"/></td>
+                                <td><span t-esc="(vals['salesperson'] and vals['salesperson'].name) or ''"/></td>
                             </tr>
                             <tr>
                                 <td><strong>Enc. de Área / Jefe de tienda:</strong></td>
-                                <td><span t-esc="vals['approver'].name or 'Sin asignar'"/></td>
+                                <td><span t-esc="(vals['approver'] and vals['approver'].name) or 'Sin asignar'"/></td>
                             </tr>
                             <tr>
                                 <td><strong>Cliente / Obra:</strong></td>
-                                <td><span t-esc="(vals['partner'].name or '') + ' - ' + (vals['lead'].name or '')"/></td>
+                                <td><span t-esc="' - '.join(filter(None, [vals['partner'] and vals['partner'].name, vals['lead'] and vals['lead'].name]))"/></td>
                             </tr>
                             <tr t-if="vals['picking']">
                                 <td><strong>Salida:</strong></td>
@@ -146,7 +146,7 @@
                                         <img t-att-src="image_data_uri(vals['signature'])" style="max-height:70px; max-width:200px; margin-bottom:5px;"/><br/>
                                     </t> -->
                                     <div style="width:80%; margin:0 auto; border-top:1px solid #000; padding-top:6px;">
-                                        <span t-esc="vals['salesperson'].name or ''"/><br/>
+                                        <span t-esc="(vals['salesperson'] and vals['salesperson'].name) or ''"/><br/>
                                         <small>Solicita — Agente de Ventas</small>
                                     </div>
                                 </td>
@@ -155,7 +155,7 @@
                                         <img t-att-src="image_data_uri(vals['signature'])" style="max-height:70px; max-width:200px; margin-bottom:5px;"/><br/>
                                     </t>
                                     <div style="width:80%; margin:0 auto; border-top:1px solid #000; padding-top:6px;">
-                                        <span t-esc="vals['approver'].name or 'Sin asignar'"/><br/>
+                                        <span t-esc="(vals['approver'] and vals['approver'].name) or 'Sin asignar'"/><br/>
                                         <small>Autoriza — Jefe directo / Gerente</small>
                                         <t t-if="vals.get('signature_date')">
                                             <br/><small style="font-size:10px; color:#555;">Firmado el: <span t-esc="vals['signature_date']"/></small>

@@ -1,0 +1,14 @@
+<odoo>
+    <record id="hr_employee_direct_seller_form" model="ir.ui.view">
+        <field name="name">hr.employee.direct.seller.form</field>
+        <field name="model">hr.employee</field>
+        <field name="inherit_id" ref="hr.view_employee_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet/notebook" position="before">
+                <group string="Operación comercial" groups="hr.group_hr_user">
+                    <field name="is_direct_seller"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
+</odoo>

@@ -3,10 +3,98 @@ import { _t } from "@web/core/l10n/translation";
 import { PosStore } from "@point_of_sale/app/services/pos_store";
 import { PosOrder } from "@point_of_sale/app/models/pos_order";
 import { PaymentScreen } from "@point_of_sale/app/screens/payment_screen/payment_screen";
+import { TicketScreen } from "@point_of_sale/app/screens/ticket_screen/ticket_screen";
 import { AlertDialog } from "@web/core/confirmation_dialog/confirmation_dialog";
 import { stockError, requiresPosStock } from "@entintados_pdv/app/utils/pos_stock";
 import { BranchStockDialog } from "../components/branch_stock_dialog";
 import OrderPaymentValidation from "@point_of_sale/app/utils/order_payment_validation";
+
+patch(TicketScreen.prototype, {
+    async onClickGeneratePendingDelivery(order) {
+        if (this.state.releasingDelivery || order.stock_delivery_status !== "waiting") {
+            return;
+        }
+        this.state.releasingDelivery = true;
+        try {
+            const released = await this.pos.releasePendingStockDelivery(order);
+            if (released && this.state.pendingDeliveries) {
+                const remaining = this.pos.screenState.ticketSCreen.totalCount - 1;
+                const lastPage = Math.max(1, Math.ceil(remaining / this.state.nbrByPage));
+                this.state.page = Math.min(this.state.page, lastPage);
+                await this._fetchSyncedOrders();
+            }
+        } catch (error) {
+            this.pos.notification.add(error.data?.message || error.message, { type: "warning" });
+        } finally {
+            this.state.releasingDelivery = false;
+        }
+    },
+
+    async togglePendingDeliveries() {
+        this.state.pendingDeliveries = !this.state.pendingDeliveries;
+        this.state.page = 1;
+        await this.onFilterSelected(this.state.pendingDeliveries ? "SYNCED" : this.state.filter);
+    },
+
+    async onFilterSelected(filter) {
+        if (filter !== "SYNCED") {
+            this.state.pendingDeliveries = false;
+        }
+        return super.onFilterSelected(...arguments);
+    },
+
+    onPresetSelected(preset) {
+        if (!this.state.pendingDeliveries) {
+            return super.onPresetSelected(...arguments);
+        }
+        this.state.selectedPreset = this.state.selectedPreset === preset ? null : preset;
+        this.state.page = 1;
+        return this._fetchSyncedOrders();
+    },
+
+    async _fetchSyncedOrders() {
+        const request = this.pendingDeliveryFetch = (this.pendingDeliveryFetch || 0) + 1;
+        if (!this.state.pendingDeliveries) {
+            return super._fetchSyncedOrders(...arguments);
+        }
+        this.state.pendingDeliveryIds = [];
+        const domain = [
+            ["stock_delivery_status", "=", "waiting"],
+            ...this._computeSyncedOrdersDomain(),
+        ];
+        if (this.state.selectedPreset) {
+            domain.push(["preset_id", "=", this.state.selectedPreset.id]);
+        }
+        const { ordersInfo, totalCount } = await this.pos.data.call(
+            "pos.order", "search_paid_order_ids", [], {
+                config_id: this.pos.config.id,
+                domain,
+                limit: this.state.nbrByPage,
+                offset: (this.state.page - 1) * this.state.nbrByPage,
+            }
+        );
+        if (request !== this.pendingDeliveryFetch || !this.state.pendingDeliveries) {
+            return;
+        }
+        const ids = ordersInfo.map(([id]) => id);
+        if (ids.length) {
+            await this.pos.data.loadServerOrders([["id", "in", ids]]);
+        }
+        if (request === this.pendingDeliveryFetch && this.state.pendingDeliveries) {
+            this.state.pendingDeliveryIds = ids;
+            this.pos.screenState.ticketSCreen.totalCount = totalCount;
+        }
+    },
+
+    getFilteredOrderList() {
+        if (!this.state.pendingDeliveries) {
+            return super.getFilteredOrderList(...arguments);
+        }
+        const orders = this.pos.models["pos.order"];
+        return (this.state.pendingDeliveryIds || []).map((id) => orders.get(id))
+            .filter((order) => order?.stock_delivery_status === "waiting");
+    },
+});
 
 function stockSignature(order) {
     return JSON.stringify(order.lines.filter((line) => line.qty > 0 && requiresPosStock(line.product_id))
@@ -24,6 +112,16 @@ patch(PosOrder.prototype, {
 });
 
 patch(PosStore.prototype, {
+    async releasePendingStockDelivery(order) {
+        const released = await this.data.call("pos.order", "action_release_pos_delivery", [[order.id]]);
+        if (released) {
+            order.update({ stock_delivery_status: "released" });
+        } else {
+            this.openPosBranchAvailability(order);
+        }
+        return released;
+    },
+
     async addLineToOrder(vals, order, opts = {}, configure = true) {
         // Los colorantes hijos llegan en combo_line_ids de la base.
         if (this._isColorantLine(vals)) {

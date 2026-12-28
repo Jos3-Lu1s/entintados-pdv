@@ -241,6 +241,13 @@ class ProductStockLookup(models.TransientModel):
         self._check_scope()
         if order.company_id != self.company_id:
             raise UserError(_('La compañía de la consulta debe coincidir con la de la cotización.'))
+        if order._is_direct_seller_order():
+            direct_warehouse = order.company_id.sudo().direct_seller_warehouse_id
+            if not direct_warehouse or not direct_warehouse.active:
+                raise UserError(_('Configura el almacén de vendedores directos en Sucursales de resurtido.'))
+            if order.warehouse_id != direct_warehouse:
+                raise UserError(_('Para enviar el faltante de esta venta, el almacén de la orden debe ser %s.',
+                                  direct_warehouse.display_name))
         can_request = order.state in ('draft', 'sent') or (order.state == 'sale' and order.delivery_waiting_stock)
         if not can_request or not order.warehouse_id:
             raise UserError(_('Envía el faltante desde una cotización abierta o una orden pendiente de entrega con almacén asignado.'))
@@ -429,6 +436,22 @@ class ProductStockLookupSaleLine(models.Model):
 
 class ProductStockLookupSaleOrder(models.Model):
     _inherit = 'sale.order'
+
+    def _is_direct_seller_order(self):
+        self.ensure_one()
+        return bool(self.user_id and self.company_id and self.env['hr.employee'].sudo().search_count([
+            ('user_id', '=', self.user_id.id),
+            ('company_id', '=', self.company_id.id),
+            ('is_direct_seller', '=', True),
+        ], limit=1))
+
+    def _compute_warehouse_id(self):
+        super()._compute_warehouse_id()
+        for order in self:
+            if (order.state in ('draft', 'sent') or not order.ids) and order._is_direct_seller_order():
+                warehouse = order.company_id.sudo().direct_seller_warehouse_id
+                if warehouse.active:
+                    order.warehouse_id = warehouse.id
 
     branch_stock_request_ids = fields.One2many('branch.purchase.request', 'sale_order_id')
     branch_stock_request_count = fields.Integer(compute='_compute_branch_stock_request_count')

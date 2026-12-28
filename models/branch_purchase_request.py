@@ -7,6 +7,7 @@ from odoo.exceptions import UserError, ValidationError
 from odoo.tools import formatLang
 
 PURCHASE_RECEIPT_ROLES = ('principal', 'veracruz')
+ROUTE_FOLIO_PATTERN = re.compile(r'(?:(.+)/)?(PO|RES|SRO)/(\d+)')
 
 
 class ResCompanyBranch(models.Model):
@@ -26,17 +27,22 @@ class ResCompanyBranch(models.Model):
         store=True,
     )
     branch_requisition_allowed = fields.Boolean(
-        string='Puede solicitar resurtido', compute='_compute_branch_requisition_allowed', store=True,
+        string='Puede solicitar resurtido', compute='_compute_branch_requisition_allowed',
     )
     branch_warehouse_id = fields.Many2one(
         'stock.warehouse', string='Almacén de sucursal', check_company=True, copy=False,
         help='Almacén que se propone al solicitar o surtir materiales desde esta sucursal.',
     )
+    direct_seller_warehouse_id = fields.Many2one(
+        'stock.warehouse', string='Almacén de vendedores directos', copy=False,
+        help='Almacén de las nuevas cotizaciones y los resurtidos de vendedores directos de esta compañía.',
+    )
 
-    @api.constrains('branch_warehouse_id')
+    @api.constrains('branch_warehouse_id', 'direct_seller_warehouse_id')
     def _check_branch_warehouse(self):
         for company in self:
-            if company.branch_warehouse_id and company.branch_warehouse_id.company_id != company:
+            warehouses = company.branch_warehouse_id | company.direct_seller_warehouse_id
+            if warehouses.filtered(lambda warehouse: warehouse.company_id != company):
                 raise ValidationError(_('El almacén configurado debe pertenecer a esta sucursal.'))
 
     @api.depends('branch_supply_role')
@@ -63,14 +69,36 @@ class ResCompanyBranch(models.Model):
         all_companies._compute_branch_supply_center()
         parameters.set_param(key, '1')
 
-    @api.depends('branch_supply_center')
     def _compute_branch_requisition_allowed(self):
         for company in self:
-            company.branch_requisition_allowed = not company.branch_supply_center
+            company.branch_requisition_allowed = True
 
 
 class StockWarehouse(models.Model):
     _inherit = 'stock.warehouse'
+
+    replenishment_transfer_user_ids = fields.Many2many(
+        'res.users', 'stock_warehouse_replenishment_transfer_user_rel',
+        string='Encargados de traslados', domain=[('share', '=', False), ('active', '=', True)],
+    )
+    replenishment_purchase_user_ids = fields.Many2many(
+        'res.users', 'stock_warehouse_replenishment_purchase_user_rel',
+        string='Encargados de compras', domain=[('share', '=', False), ('active', '=', True)],
+    )
+
+    def _schedule_replenishment_activities(self, document, user_field, summary):
+        self.ensure_one()
+        group = ('stock.group_stock_user' if document._name == 'stock.picking'
+                 else 'purchase.group_purchase_user')
+        eligible = self.sudo()[user_field].filtered(
+            lambda user: user.active and not user.share and document.company_id in user.company_ids
+            and user.has_group(group)
+            and document.with_user(user).with_context(allowed_company_ids=[document.company_id.id]).has_access('read')
+        )
+        for user in eligible:
+            document.sudo().activity_schedule(
+                'mail.mail_activity_data_todo', user_id=user.id, summary=summary,
+            )
 
     purchase_receipt_role = fields.Selection(
         [('principal', 'Principal'), ('veracruz', 'Veracruz'), ('disabled', 'Sin recepción de compras')],
@@ -80,22 +108,24 @@ class StockWarehouse(models.Model):
 
     branch_requisition_allowed = fields.Boolean(
         string='Permite requisiciones de sucursal', compute='_compute_branch_requisition_allowed',
-        store=True,
     )
 
     branch_supply_center = fields.Boolean(
         string='Recibe compras y surte sucursales',
-        compute='_compute_branch_requisition_allowed', store=True,
+        compute='_compute_branch_supply_center', store=True,
     )
 
-    @api.depends('company_id.branch_supply_center', 'purchase_receipt_role')
     def _compute_branch_requisition_allowed(self):
+        for warehouse in self:
+            warehouse.branch_requisition_allowed = True
+
+    @api.depends('company_id.branch_supply_center', 'purchase_receipt_role')
+    def _compute_branch_supply_center(self):
         for warehouse in self:
             warehouse.branch_supply_center = (
                 warehouse.purchase_receipt_role in ('principal', 'veracruz')
                 if warehouse.purchase_receipt_role else warehouse.company_id.branch_supply_center
             )
-            warehouse.branch_requisition_allowed = not warehouse.branch_supply_center
 
 
 class BranchPurchaseRequest(models.Model):
@@ -135,6 +165,7 @@ class BranchPurchaseRequest(models.Model):
     line_routes_complete = fields.Boolean(compute='_compute_line_routes')
     can_generate_line_transfers = fields.Boolean(compute='_compute_line_route_actions')
     has_pending_line_purchase = fields.Boolean(compute='_compute_line_route_actions')
+    can_generate_purchase_and_transfers = fields.Boolean(compute='_compute_line_route_actions')
     route_company_ids = fields.Many2many('res.company', compute='_compute_line_routes')
     has_draft_transfers = fields.Boolean(compute='_compute_transfer_documents')
     warehouse_availability = fields.Html(
@@ -173,6 +204,31 @@ class BranchPurchaseRequest(models.Model):
     picking_ids = fields.Many2many('stock.picking', compute='_compute_transfer_documents')
     picking_count = fields.Integer(compute='_compute_transfer_documents', string='Transferencias')
     can_process_linked_transfers = fields.Boolean(compute='_compute_transfer_documents')
+    transfer_responsible_summary = fields.Text(
+        compute='_compute_operation_responsible_summary', string='Responsables de traslados',
+    )
+    purchase_responsible_summary = fields.Text(
+        compute='_compute_operation_responsible_summary', string='Responsables de compras',
+        groups='purchase.group_purchase_user',
+    )
+
+    @api.depends('picking_id.user_id', 'line_ids.move_ids.picking_id.user_id',
+                 'purchase_ids.user_id', 'purchase_id.user_id', 'line_ids.route_purchase_id.user_id')
+    @api.depends_context('uid', 'company')
+    def _compute_operation_responsible_summary(self):
+        can_read_purchases = self.env.user.has_group('purchase.group_purchase_user')
+        for request in self:
+            scoped = request._with_route_companies()
+            transfers = scoped.picking_ids
+            purchases = scoped._get_linked_purchases() if can_read_purchases else ()
+            request.transfer_responsible_summary = '\n'.join(
+                '%s · %s' % (picking.name, picking.user_id.name or _('Sin asignar'))
+                for picking in transfers
+            )
+            request.purchase_responsible_summary = '\n'.join(
+                '%s · %s' % (purchase.name, purchase.user_id.name or _('Sin asignar'))
+                for purchase in purchases
+            )
 
     @api.depends('sale_order_id', 'sale_line_id', 'pos_order_id')
     def _compute_is_sale_shortage(self):
@@ -207,7 +263,7 @@ class BranchPurchaseRequest(models.Model):
             centers = request._get_available_supply_centers()
             request.available_source_company_ids = centers
             request.available_destination_company_ids = (
-                request.company_id if request.is_sale_shortage else self.env.companies.filtered('branch_requisition_allowed')
+                request.company_id if request.is_sale_shortage else self.env.companies
             )
             source = request.source_company_id
             source_warehouse_company = request.source_warehouse_id.company_id
@@ -219,8 +275,6 @@ class BranchPurchaseRequest(models.Model):
             issue = False
             if not request.company_id:
                 issue = 'missing_destination'
-            elif request.company_id.branch_supply_role and not request.is_sale_shortage:
-                issue = 'destination'
             elif invalid_source or mismatched_warehouse:
                 issue = 'invalid'
             elif not centers and not request.source_company_id:
@@ -509,9 +563,19 @@ class BranchPurchaseRequest(models.Model):
                 'expected_date', 'delivery_policy'} & vals.keys():
             self.env['res.company']._with_locked_records(self)
             self.invalidate_recordset(['picking_id', 'cancelled'])
-            if any(request.picking_id or request.cancelled for request in self):
+            if any(request.picking_id or request.cancelled for request in self) and not (
+                vals.keys() == {'line_ids'}
+                and all(
+                    command[0] == Command.UPDATE and command[1] in self.line_ids.ids
+                    and command[2].keys() == {'purchase_vendor_id'}
+                    for command in vals['line_ids']
+                )
+            ):
                 raise UserError(_('Los datos de una solicitud enviada o cancelada ya no se pueden modificar.'))
-        return super().write(vals)
+        result = super().write(vals)
+        if 'line_ids' in vals:
+            self._update_route_folio()
+        return result
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -521,13 +585,55 @@ class BranchPurchaseRequest(models.Model):
             if not vals.get('name') or vals['name'] == '/':
                 company = self.env['res.company'].browse(vals.get('company_id') or self.env.company.id)
                 vals['name'] = self.env['ir.sequence'].with_company(company).next_by_code('branch.purchase.request')
-        return super().create(vals_list)
+        requests = super().create(vals_list)
+        requests._update_route_folio()
+        return requests
 
-    @api.constrains('company_id', 'warehouse_id', 'sale_line_id', 'sale_order_id', 'pos_order_id')
-    def _check_warehouse_id(self):
+    @api.model
+    def _initialize_route_sequences(self):
+        for code in ('PO', 'RES', 'SRO'):
+            sequence = self.env.ref(f'entintados_pdv.sequence_branch_route_{code.lower()}')
+            if code == 'SRO' and sequence.padding != 3:
+                sequence.padding = 3
+            folios = self.sudo().search([
+                '|', ('name', '=like', f'%/{code}/%'), ('name', '=like', f'{code}/%'),
+            ]).mapped('name')
+            used_numbers = (
+                int(match[3]) for folio in folios
+                if (match := ROUTE_FOLIO_PATTERN.fullmatch(folio)) and match[2] == code
+                and (code != 'SRO' or match[1] or len(match[3]) != 5 or not match[3].startswith('0'))
+            )
+            next_number = max(used_numbers, default=0) + 1
+            if sequence.number_next_actual < next_number:
+                sequence.number_next_actual = next_number
+
+    def _update_route_folio(self):
+        operation_codes = {
+            frozenset({'purchase'}): 'PO',
+            frozenset({'transfer'}): 'RES',
+            frozenset({'purchase', 'transfer'}): 'SRO',
+        }
         for request in self:
-            if request.company_id.branch_supply_center and not request.is_sale_shortage:
-                raise ValidationError(_('Principal y Veracruz no pueden originar requisiciones de resurtido.'))
+            if request.state != 'draft' or request.purchase_id or request.picking_ids:
+                continue
+            current = ROUTE_FOLIO_PATTERN.fullmatch(request.name or '')
+            if not current:
+                continue
+            code = operation_codes.get(frozenset(request.line_ids.mapped('route_method')))
+            if code and all(line.route_warehouse_id for line in request.line_ids):
+                legacy_draft = not current[1] and current[2] == 'SRO' and len(current[3]) == 5 and current[3].startswith('0')
+                if current[2] == code and not legacy_draft:
+                    number = f'{int(current[3]):0{3 if code == "SRO" else 4}d}'
+                else:
+                    sequence = self.env.ref(f'entintados_pdv.sequence_branch_route_{code.lower()}')
+                    number = sequence.next_by_id()
+                folio = f'{code}/{number}'
+            elif current[1] or current[2] in ('PO', 'RES') or (current[2] == 'SRO' and len(current[3]) != 5):
+                folio = self.env['ir.sequence'].with_company(request.company_id).next_by_code('branch.purchase.request')
+            else:
+                continue
+            if request.name != folio:
+                super(BranchPurchaseRequest, request).write({'name': folio})
 
     source_warehouse_id = fields.Many2one(
         'stock.warehouse', string='Almacén que surte', tracking=True,
@@ -564,12 +670,12 @@ class BranchPurchaseRequest(models.Model):
         self.check_access('write')
         self.env['res.company']._with_locked_records(self)
         self.invalidate_recordset(['picking_id'])
+        self._update_route_folio()
         if self.has_line_routes:
             return self._create_transfers_by_line()
         if not self.picking_id:
             if self.cancelled:
                 raise UserError(_('Esta solicitud está cancelada.'))
-            self._check_warehouse_id()
             self._check_transfer_warehouses()
             if not self.source_warehouse_id:
                 raise UserError(_('Selecciona la sucursal y el almacén que surten antes de enviar.'))
@@ -605,14 +711,20 @@ class BranchPurchaseRequest(models.Model):
         return self.action_view_transfers()
 
     def _create_pickings_for_lines(self, lines, purchase_receipt=None):
-        for warehouse, warehouse_lines in lines.grouped('route_warehouse_id').items():
-            picking = self._create_routed_picking(warehouse, warehouse_lines, purchase_receipt=purchase_receipt)
+        for (warehouse, destination), warehouse_lines in lines.grouped(
+            lambda line: (line.route_warehouse_id, line._get_route_destination())
+        ).items():
+            picking = self._create_routed_picking(
+                warehouse, warehouse_lines, destination=destination, purchase_receipt=purchase_receipt,
+            )
             if not self.picking_id:
                 self.picking_id = picking
 
-    @api.depends('line_ids.route_method', 'line_ids.route_warehouse_id', 'line_ids.quantity_pending',
+    @api.depends('line_ids.route_method', 'line_ids.route_warehouse_id', 'line_ids.route_destination_warehouse_id',
+                 'warehouse_id', 'line_ids.quantity_pending',
                  'line_ids.move_ids.state', 'line_ids.source_free_qty', 'line_ids.route_purchase_id.state',
                  'line_ids.route_purchase_id.order_line.qty_received')
+    @api.depends_context('uid')
     def _compute_line_route_actions(self):
         for request in self:
             request.can_generate_line_transfers = bool(request.has_line_routes and request._get_ready_transfer_lines())
@@ -621,17 +733,23 @@ class BranchPurchaseRequest(models.Model):
                 and line.route_purchase_id.sudo().state in (False, 'cancel')
                 for line in request.line_ids
             )
+            request.can_generate_purchase_and_transfers = (
+                request.can_generate_line_transfers and request.has_pending_line_purchase
+                and request.line_routes_complete and self.env.user.has_group('purchase.group_purchase_user')
+            )
 
     def _get_ready_transfer_lines(self, lines=None):
         lines = self.line_ids if lines is None else lines
         pending = lines.filtered(lambda line: line.quantity_pending > 0 and not line.move_ids.filtered(
             lambda move: move.state not in ('done', 'cancel')))
         ready = self.env['branch.purchase.request.line']
+        allocated = {}
         for line in pending:
-            if not line.route_warehouse_id or line.route_warehouse_id == self.warehouse_id:
+            if not line.route_warehouse_id or line.route_warehouse_id == line._get_route_destination():
                 continue
+            key = (line.product_id, line.route_warehouse_id)
             free_qty = line.product_id.uom_id._compute_quantity(
-                line.source_free_qty, line.product_uom_id, round=False,
+                line.source_free_qty - allocated.get(key, 0.0), line.product_uom_id, round=False,
             )
             if line.product_uom_id.compare(free_qty, line.quantity_pending) < 0:
                 continue
@@ -641,6 +759,9 @@ class BranchPurchaseRequest(models.Model):
             )
             if line.route_method == 'transfer' or has_receipt:
                 ready |= line
+                allocated[key] = allocated.get(key, 0.0) + line.product_uom_id._compute_quantity(
+                    line.quantity_pending, line.product_id.uom_id, round=False,
+                )
         return ready
 
     def _check_line_routes(self):
@@ -649,28 +770,35 @@ class BranchPurchaseRequest(models.Model):
         if any(not line.route_method or not line.route_warehouse_id for line in self.line_ids):
             raise UserError(_('Completa el tipo de ruta y el almacén en cada línea.'))
         self.line_ids._check_route_warehouse()
-        if len(self.line_ids.product_id) != len(self.line_ids):
-            raise UserError(_('Reúne las cantidades del mismo producto en una sola línea antes de tramitar la solicitud.'))
+        route_keys = {
+            (line.product_id.id, line.route_warehouse_id.id, line.route_method,
+             line._get_route_destination().id)
+            for line in self.line_ids
+        }
+        if len(route_keys) != len(self.line_ids):
+            raise UserError(_('Reúne las cantidades del mismo producto en una sola línea por operación, origen y destino.'))
         if self.line_ids.filtered(lambda line: line.product_id.type != 'consu'):
             raise UserError(_('Las solicitudes de resurtido requieren productos físicos.'))
 
-    def _create_routed_picking(self, warehouse, lines, *, pending=True, purchase_receipt=None):
+    def _create_routed_picking(self, warehouse, lines, *, pending=True, purchase_receipt=None, destination=None):
         source_company = warehouse.company_id
         source = warehouse.with_company(source_company)
-        destination = self.warehouse_id.with_company(self.company_id)
-        cross_company = source_company != self.company_id
+        destination = destination or self.warehouse_id
+        destination_company = destination.company_id
+        destination = destination.with_company(destination_company)
+        cross_company = source_company != destination_company
         picking_type = source.out_type_id if cross_company else source.int_type_id
         if not picking_type:
             raise UserError(_('Pide a tu administrador que configure la operación de salida del almacén que envía.'))
         if cross_company and not destination.in_type_id:
             raise UserError(_('Pide a tu administrador que configure la operación de recepción del almacén que recibe.'))
         destination_location = self.env.ref('stock.stock_location_customers') if cross_company else destination.lot_stock_id
-        return self.env['stock.picking'].with_company(source_company).create({
+        picking = self.env['stock.picking'].with_company(source_company).create({
             'company_id': source_company.id,
             'picking_type_id': picking_type.id,
             'branch_purchase_receipt_id': purchase_receipt.id if purchase_receipt else False,
             'branch_direction': 'outbound' if cross_company else False,
-            'partner_id': self.company_id.partner_id.id if cross_company else False,
+            'partner_id': destination_company.partner_id.id if cross_company else False,
             'location_id': source.lot_stock_id.id,
             'location_dest_id': destination_location.id,
             'origin': self.name,
@@ -687,11 +815,34 @@ class BranchPurchaseRequest(models.Model):
             }) for line in lines],
         })
 
+        source._schedule_replenishment_activities(
+            picking, 'replenishment_transfer_user_ids', _('Validar traslado de resurtido'),
+        )
+        return picking
+
+    def action_generate_purchase_and_transfers(self):
+        self.ensure_one()
+        if not self.env.user.has_group('purchase.group_purchase_user'):
+            raise UserError(_('Necesitas permisos de Compras para generar ambas operaciones.'))
+        self.check_access('write')
+        self.env['res.company']._with_locked_records(self)
+        self.invalidate_recordset()
+        request = self._with_route_companies()
+        if not request.has_pending_line_purchase or not request.can_generate_line_transfers:
+            raise UserError(_('Actualiza la solicitud y revisa las compras y los traslados pendientes.'))
+        request.action_create_purchase()
+        if self.env.user.has_group('stock.group_stock_user'):
+            request.action_create_transfer()
+        else:
+            request.action_generate_linked_transfers()
+        return {'type': 'ir.actions.client', 'tag': 'soft_reload'}
+
     def action_create_purchase(self):
         self.ensure_one()
         self.check_access('write')
         self.env['res.company']._with_locked_records(self)
         self.invalidate_recordset(['purchase_id'])
+        self._update_route_folio()
         if self.has_line_routes:
             return self._create_purchases_by_line()
         if not self.purchase_id:
@@ -730,6 +881,9 @@ class BranchPurchaseRequest(models.Model):
                 'branch_request_id': self.id, 'order_line': commands,
             })
             self.requisition_ref = reference
+            self.source_warehouse_id._schedule_replenishment_activities(
+                self.purchase_id, 'replenishment_purchase_user_ids', _('Revisar compra de resurtido'),
+            )
             self.message_post(body=_('Requisición %(reference)s vinculada a %(purchase)s.',
                                     reference=reference, purchase=self.purchase_id.name))
         return {
@@ -756,10 +910,10 @@ class BranchPurchaseRequest(models.Model):
             if not line.purchase_vendor_id.is_supplier:
                 raise UserError(_('El contacto %s debe estar marcado como Proveedor.',
                                   line.purchase_vendor_id.display_name))
-            key = line.route_warehouse_id, line.purchase_vendor_id
+            key = line.route_warehouse_id, line.purchase_vendor_id, line._get_route_destination()
             groups[key] = groups.get(key, self.env['branch.purchase.request.line']) | line
 
-        for (warehouse, vendor), lines in groups.items():
+        for (warehouse, vendor, _destination), lines in groups.items():
             company = warehouse.company_id
             if not warehouse.in_type_id:
                 raise UserError(_('Configura la recepción de compras de %s.', warehouse.display_name))
@@ -775,6 +929,9 @@ class BranchPurchaseRequest(models.Model):
                 }) for line in lines],
             })
             lines.route_purchase_id = purchase
+            warehouse._schedule_replenishment_activities(
+                purchase, 'replenishment_purchase_user_ids', _('Revisar compra de resurtido'),
+            )
             if not self.purchase_id:
                 self.write({'purchase_id': purchase.id, 'requisition_ref': reference})
             self.message_post(body=_('Requisición %(reference)s vinculada a %(purchase)s.',
@@ -823,6 +980,8 @@ class BranchPurchaseRequestLine(models.Model):
     product_uom_id = fields.Many2one(related='product_id.uom_id', string='Unidad de medida')
     route_method = fields.Selection([('transfer', 'Traslado'), ('purchase', 'Compra')], string='Operación')
     route_warehouse_id = fields.Many2one('stock.warehouse', string='Almacén de origen o recepción')
+    route_destination_warehouse_id = fields.Many2one('stock.warehouse', string='Almacén destino final')
+    route_destination_name = fields.Char(string='Almacén destino final', compute='_compute_line_route_name')
     route_purchase_id = fields.Many2one('purchase.order', string='Orden de compra', readonly=True, copy=False)
     route_purchase_state = fields.Selection(related='route_purchase_id.state')
     purchase_vendor_id = fields.Many2one('res.partner', string='Proveedor de compra', domain=[('is_supplier', '=', True)])
@@ -871,33 +1030,55 @@ class BranchPurchaseRequestLine(models.Model):
         for line in self:
             line.quantity_pending = max(line.quantity - line._get_done_quantity(), 0)
 
-    @api.depends('route_method', 'route_warehouse_id.name', 'request_id.warehouse_id.name', 'request_id.route_name')
+    def _get_route_destination(self):
+        self.ensure_one()
+        return self.route_destination_warehouse_id or self.request_id.warehouse_id
+
+    def action_open_replenishment_request(self):
+        self.ensure_one()
+        self.check_access('read')
+        request = self.request_id
+        request.check_access('read')
+        return request.get_formview_action()
+
+    @api.depends('route_method', 'route_warehouse_id.name', 'route_destination_warehouse_id.name',
+                 'request_id.warehouse_id.name', 'request_id.route_name')
     def _compute_line_route_name(self):
         for line in self:
-            if line.route_warehouse_id and line.request_id.warehouse_id:
-                request = line.request_id._with_route_companies()
+            request = line.request_id._with_route_companies()
+            destination = line._get_route_destination().with_env(request.env)
+            line.route_destination_name = destination.name
+            if line.route_warehouse_id and destination:
                 source = line.route_warehouse_id.with_env(request.env)
-                route = f'{source.name} → {request.warehouse_id.name}'
+                route = f'{source.name} → {destination.name}'
                 if line.route_method == 'purchase':
-                    line.route_name = _('Compra → %s', source.name if source == request.warehouse_id else route)
+                    line.route_name = _('Compra → %s', source.name if source == destination else route)
                 else:
                     line.route_name = route
             else:
                 line.route_name = line.request_id.route_name if not line.route_method else False
 
-    @api.constrains('route_warehouse_id', 'route_method', 'request_id')
+    @api.constrains('route_warehouse_id', 'route_destination_warehouse_id', 'route_method', 'request_id')
     def _check_route_warehouse(self):
-        for line in self.filtered('route_warehouse_id'):
+        for line in self:
             request = line.request_id._with_route_companies()
+            destination = line._get_route_destination().with_env(request.env)
+            if line.route_destination_warehouse_id and (
+                destination.company_id not in request.route_company_ids
+                or (request.is_sale_shortage and destination != request.warehouse_id)
+            ):
+                raise ValidationError(_('Selecciona un destino permitido para esta solicitud.'))
             source = line.route_warehouse_id.with_env(request.env)
+            if not source:
+                continue
             if source.company_id not in request.route_company_ids:
                 raise ValidationError(_('Elige un almacén activo del mismo grupo.'))
-            if source == request.warehouse_id and line.route_method != 'purchase':
+            if source == destination and line.route_method != 'purchase':
                 raise ValidationError(_('Elige un almacén activo del mismo grupo, distinto al destino.'))
             if line.route_method == 'purchase' and source.purchase_receipt_role not in PURCHASE_RECEIPT_ROLES:
                 raise ValidationError(_('La ruta de Compra requiere un almacén receptor de Principal o Veracruz.'))
 
-    @api.depends('product_id', 'quantity_pending', 'request_id.warehouse_id',
+    @api.depends('product_id', 'quantity_pending', 'request_id.warehouse_id', 'route_destination_warehouse_id',
                  'request_id.route_company_ids')
     @api.depends_context('allowed_company_ids')
     def _compute_eligible_transfer_warehouses(self):
@@ -910,7 +1091,7 @@ class BranchPurchaseRequestLine(models.Model):
             companies = line.request_id.route_company_ids
             warehouses = Warehouse.with_context(allowed_company_ids=companies.ids).search([
                 ('company_id', 'in', companies.ids),
-                ('id', '!=', line.request_id.warehouse_id.id),
+                ('id', '!=', line._get_route_destination().id),
             ])
             eligible = warehouses.filtered(lambda warehouse:
                 line.product_uom_id.compare(
@@ -924,7 +1105,7 @@ class BranchPurchaseRequestLine(models.Model):
             line.eligible_transfer_warehouse_ids = eligible.ids
             line.can_select_transfer = bool(eligible)
 
-    @api.onchange('route_method', 'product_id', 'quantity')
+    @api.onchange('route_method', 'product_id', 'quantity', 'route_destination_warehouse_id')
     def _onchange_transfer_availability(self):
         if self.route_method == 'transfer' and self.product_id and self.quantity_pending:
             if self.route_warehouse_id.id not in self.eligible_transfer_warehouse_ids:
@@ -958,20 +1139,44 @@ class BranchPurchaseRequestLine(models.Model):
         )
         if any(request.picking_id or request.cancelled for request in requests):
             raise UserError(_('Agrega productos antes de enviar la solicitud.'))
-        return super().create(vals_list)
+        lines = super().create(vals_list)
+        lines.request_id._update_route_folio()
+        return lines
 
     def write(self, vals):
-        if {'product_id', 'quantity', 'request_id', 'route_method', 'route_warehouse_id'} & vals.keys() and any(
+        if 'purchase_vendor_id' in vals:
+            requests = self.request_id
+            self.env['res.company']._with_locked_records(requests)
+            requests.invalidate_recordset(['state', 'remainder_closed'])
+            self.invalidate_recordset(['route_purchase_id', 'route_method', 'quantity_pending'])
+            if any(
+                line.request_id.state in ('done', 'cancel') or line.request_id.remainder_closed
+                or (line.route_purchase_id and line.route_purchase_id.state != 'cancel')
+                or (line.request_id.state != 'draft'
+                    and (line.route_method != 'purchase' or line.quantity_pending <= 0))
+                for line in self
+            ):
+                raise UserError(_('Solo puedes cambiar el proveedor de una partida de compra pendiente.'))
+        routing_changed = bool({'request_id', 'route_method', 'route_warehouse_id'} & vals.keys())
+        requests = self.request_id if routing_changed else self.env['branch.purchase.request']
+        if {'product_id', 'quantity', 'request_id', 'route_method', 'route_warehouse_id',
+            'route_destination_warehouse_id'} & vals.keys() and any(
             line.request_id.picking_id or line.request_id.cancelled or line.route_purchase_id
             or (line.request_id.purchase_id and not line.request_id.has_line_routes) for line in self
         ):
             raise UserError(_('Los productos de una solicitud enviada ya no se pueden modificar.'))
-        return super().write(vals)
+        result = super().write(vals)
+        if routing_changed:
+            (requests | self.request_id)._update_route_folio()
+        return result
 
     def unlink(self):
         if any(line.request_id.picking_id or line.request_id.cancelled or line.route_purchase_id for line in self):
             raise UserError(_('Los productos de una solicitud enviada ya no se pueden eliminar.'))
-        return super().unlink()
+        requests = self.request_id
+        result = super().unlink()
+        requests._update_route_folio()
+        return result
 
     _positive_quantity = models.Constraint('CHECK(quantity > 0)', 'La cantidad debe ser mayor que cero.')
 
@@ -997,7 +1202,7 @@ class StockMoveBranchRequest(models.Model):
             line = move.branch_request_line_id
             request = line.request_id
             source_company = line.route_warehouse_id.company_id or request.source_company_id
-            if move.product_id != line.product_id or move.company_id not in (request.company_id | source_company):
+            if move.product_id != line.product_id or move.company_id not in (line._get_route_destination().company_id | source_company):
                 raise ValidationError(_('El movimiento debe corresponder al producto y a una sucursal de la solicitud SRO.'))
 
 
@@ -1188,7 +1393,7 @@ class StockPickingBranchReceipt(models.Model):
                 continue
             lines = request.line_ids
             lines.invalidate_recordset([
-                'route_method', 'route_warehouse_id', 'route_purchase_id', 'move_ids',
+                'route_method', 'route_warehouse_id', 'route_destination_warehouse_id', 'route_purchase_id', 'move_ids',
                 'quantity_pending', 'source_free_qty',
             ])
             product_ids = set(moves.product_id.ids)
@@ -1196,29 +1401,37 @@ class StockPickingBranchReceipt(models.Model):
                 line.route_method == 'purchase' and line.route_purchase_id.id == purchase.id
                 and line.route_warehouse_id == warehouse and line.product_id.id in product_ids
             )
-            if request.warehouse_id == warehouse:
-                lines_by_product = {line.product_id.id: line.id for line in candidates}
+            direct_lines = candidates.filtered(lambda line: line._get_route_destination() == warehouse)
+            if direct_lines:
+                lines_by_product = {line.product_id.id: line.id for line in direct_lines}
                 for move in moves.with_env(request.env).filtered(lambda move: not move.branch_request_line_id):
                     line_id = lines_by_product.get(move.product_id.id)
                     if line_id:
                         move.branch_request_line_id = line_id
-                continue
-            request._create_pickings_for_lines(request._get_ready_transfer_lines(candidates), purchase_receipt=self)
+            request._create_pickings_for_lines(
+                request._get_ready_transfer_lines(candidates - direct_lines), purchase_receipt=self,
+            )
 
-    @api.depends('move_ids.branch_request_line_id.request_id.company_id',
+    @api.depends('move_ids.branch_request_line_id.request_id.warehouse_id.company_id',
                  'move_ids.branch_request_line_id.request_id.source_company_id',
                  'move_ids.branch_request_line_id.route_warehouse_id.company_id',
+                 'move_ids.branch_request_line_id.route_destination_warehouse_id.company_id',
                  'company_id', 'location_id', 'location_dest_id')
     def _compute_branch_direction(self):
         for picking in self:
-            request = picking.move_ids.branch_request_line_id.request_id
-            source_company = picking.move_ids.branch_request_line_id.route_warehouse_id.company_id or request.source_company_id
+            lines = picking.move_ids.branch_request_line_id
+            request = lines.request_id
+            source_company = lines.route_warehouse_id.company_id or request.source_company_id
+            destinations = lines.grouped(lambda line: line._get_route_destination().company_id)
             picking.branch_direction = False
-            if len(request) != 1 or len(source_company) != 1 or request.company_id == source_company:
+            if len(request) != 1 or len(source_company) != 1 or len(destinations) != 1:
+                continue
+            destination_company = next(iter(destinations))
+            if destination_company == source_company:
                 continue
             if picking.company_id == source_company and picking.location_dest_id.usage == 'customer':
                 picking.branch_direction = 'outbound'
-            elif picking.company_id == request.company_id and picking.location_id.usage == 'supplier':
+            elif picking.company_id == destination_company and picking.location_id.usage == 'supplier':
                 picking.branch_direction = 'inbound'
 
     def _receive_interbranch_transfer(self):
@@ -1230,14 +1443,18 @@ class StockPickingBranchReceipt(models.Model):
         request = self.move_ids.branch_request_line_id.request_id
         if len(request) != 1:
             raise ValidationError(_('La salida entre sucursales debe corresponder a una sola solicitud SRO.'))
-        destination_company = request.company_id
-        Receipt = self.env['stock.picking'].with_company(destination_company)
+        destinations = self.move_ids.branch_request_line_id.grouped(lambda line: line._get_route_destination())
+        if len(destinations) != 1:
+            raise ValidationError(_('La salida entre sucursales debe corresponder a un solo almacén destino.'))
+        warehouse = next(iter(destinations))
+        destination_company = warehouse.company_id
+        Receipt = request._with_route_companies().env['stock.picking'].with_company(destination_company)
         receipt = Receipt.search([('branch_source_picking_id', '=', self.id)], limit=1)
         if receipt:
             if receipt.state != 'done':
                 raise UserError(_('La entrada vinculada está pendiente. Revisa el movimiento antes de reintentar.'))
             return receipt
-        warehouse = request.warehouse_id.with_company(destination_company)
+        warehouse = warehouse.with_company(destination_company)
         if not warehouse.in_type_id:
             raise UserError(_('Configura la operación de recepción de la sucursal destino.'))
         supplier_location = self.env.ref('stock.stock_location_suppliers')

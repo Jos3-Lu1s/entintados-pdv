@@ -81,7 +81,7 @@ class SalesCollectionReportHandler(models.AbstractModel):
             for payment in pos_payments
             if payment.amount > 0 and payment.payment_date and payment.payment_method_id.type != 'pay_later'
         )
-        return max((date for date in dates if date and date <= cutoff), default=None)
+        return max((date for date in dates if date and (cutoff is None or date <= cutoff)), default=None)
 
     def _commission_values(self, invoices, options, historical=False):
         cutoff = fields.Date.to_date(options['date']['date_to'])

@@ -6,6 +6,10 @@
         <field name="arch" type="xml">
             <xpath expr="//field[@name='code']" position="after">
                 <field name="purchase_receipt_role" groups="stock.group_stock_manager"/>
+                <field name="replenishment_transfer_user_ids" widget="many2many_tags"
+                       groups="stock.group_stock_manager" options="{'no_create': True}"/>
+                <field name="replenishment_purchase_user_ids" widget="many2many_tags"
+                       groups="stock.group_stock_manager" options="{'no_create': True}"/>
             </xpath>
         </field>
     </record>
@@ -26,6 +30,27 @@
         <field name="padding">5</field>
         <field name="company_id" eval="False"/>
     </record>
+    <data noupdate="1">
+        <record id="sequence_branch_route_po" model="ir.sequence">
+            <field name="name">Resurtido por compra (PO)</field>
+            <field name="code">branch.purchase.request.po</field>
+            <field name="padding">4</field>
+            <field name="company_id" eval="False"/>
+        </record>
+        <record id="sequence_branch_route_res" model="ir.sequence">
+            <field name="name">Resurtido por traslado (RES)</field>
+            <field name="code">branch.purchase.request.res</field>
+            <field name="padding">4</field>
+            <field name="company_id" eval="False"/>
+        </record>
+        <record id="sequence_branch_route_sro" model="ir.sequence">
+            <field name="name">Resurtido mixto (SRO)</field>
+            <field name="code">branch.purchase.request.sro</field>
+            <field name="padding">3</field>
+            <field name="company_id" eval="False"/>
+        </record>
+    </data>
+    <function model="branch.purchase.request" name="_initialize_route_sequences"/>
     <record id="sequence_branch_purchase_requisition" model="ir.sequence">
         <field name="name">Requisición de compra por faltante</field>
         <field name="code">branch.purchase.requisition</field>
@@ -33,11 +58,69 @@
         <field name="padding">5</field>
         <field name="company_id" eval="False"/>
     </record>
+    <record id="action_branch_purchase_request_new" model="ir.actions.act_window">
+        <field name="name">Nueva solicitud de resurtido</field>
+        <field name="res_model">branch.purchase.request</field>
+        <field name="view_mode">form</field>
+    </record>
+    <record id="branch_purchase_request_line_overview" model="ir.ui.view">
+        <field name="name">branch.purchase.request.line.overview</field>
+        <field name="model">branch.purchase.request.line</field>
+        <field name="priority">90</field>
+        <field name="arch" type="xml">
+            <list string="Resurtido entre sucursales" create="0" edit="0" delete="0" duplicate="0"
+                  default_order="request_id.id desc, id asc">
+                <header>
+                    <button name="%(action_branch_purchase_request_new)d" type="action"
+                            string="Nuevo" display="always" class="btn-primary"/>
+                </header>
+                <field name="request_id" string="Folio"/>
+                <field name="product_id"/>
+                <field name="quantity" string="Cantidad solicitada"/>
+                <field name="product_uom_id" string="Unidad"/>
+                <field name="route_method" string="Operación"/>
+                <field name="route_warehouse_id" string="Origen / recepción de compra"/>
+                <field name="route_destination_name"/>
+                <field name="state" string="Estatus" widget="badge"
+                       decoration-muted="state == 'draft'"
+                       decoration-info="state == 'sent'"
+                       decoration-warning="state == 'progress'"
+                       decoration-success="state == 'done'"
+                       decoration-danger="state == 'cancel'"/>
+                <button name="action_open_replenishment_request" type="object"
+                        icon="fa-external-link" string="Abrir solicitud"/>
+            </list>
+        </field>
+    </record>
+    <record id="branch_purchase_request_line_overview_search" model="ir.ui.view">
+        <field name="name">branch.purchase.request.line.overview.search</field>
+        <field name="model">branch.purchase.request.line</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="request_id" string="Folio"/>
+                <field name="product_id"/>
+                <field name="route_warehouse_id"/>
+                <field name="route_destination_warehouse_id"/>
+                <filter name="group_request" string="Folio" context="{'group_by': 'request_id'}"/>
+            </search>
+        </field>
+    </record>
+    <record id="action_branch_purchase_request_line_overview" model="ir.actions.act_window">
+        <field name="name">Resurtido entre sucursales</field>
+        <field name="res_model">branch.purchase.request.line</field>
+        <field name="view_mode">list</field>
+        <field name="view_id" ref="branch_purchase_request_line_overview"/>
+        <field name="search_view_id" ref="branch_purchase_request_line_overview_search"/>
+    </record>
     <record id="branch_purchase_request_list" model="ir.ui.view">
         <field name="name">branch.purchase.request.list</field>
         <field name="model">branch.purchase.request</field>
         <field name="arch" type="xml">
             <list>
+                <header>
+                    <button name="%(action_branch_purchase_request_line_overview)d" type="action"
+                            string="Partidas por folio" display="always"/>
+                </header>
                 <field name="name"/>
                 <field name="company_id"/>
                 <field name="source_company_id"/>
@@ -61,17 +144,24 @@
                 <header>
                     <button name="action_send_request" type="object" string="Enviar solicitud"
                             class="oe_highlight" invisible="has_line_routes or state != 'draft' or supply_route_issue or not line_ids"/>
+                    <field name="can_generate_purchase_and_transfers" invisible="1"/>
+                    <button name="action_generate_purchase_and_transfers" type="object"
+                            string="Generar compras y traslados" groups="purchase.group_purchase_user"
+                            class="oe_highlight"
+                            invisible="state in ('done', 'cancel') or remainder_closed or not can_generate_purchase_and_transfers"
+                            confirm="¿Confirmas que los proveedores, las cantidades y las rutas son correctos? Se prepararán las compras pendientes y se generarán los traslados con existencias disponibles."/>
                     <button name="action_create_purchase" type="object" string="Preparar compra del faltante"
                             groups="purchase.group_purchase_user" class="oe_highlight"
-                            invisible="not line_ids or state in ('done', 'cancel') or remainder_closed or (has_line_routes and (not line_routes_complete or not has_pending_line_purchase)) or (not has_line_routes and (not partner_id or purchase_id or supply_route_issue))"/>
+                            invisible="not line_ids or state in ('done', 'cancel') or remainder_closed or can_generate_purchase_and_transfers or (has_line_routes and (not line_routes_complete or not has_pending_line_purchase)) or (not has_line_routes and (not partner_id or purchase_id or supply_route_issue))"/>
                     <button name="action_create_transfer" type="object" string="Generar traslados"
                             groups="stock.group_stock_user" class="oe_highlight"
+                            invisible="not can_generate_line_transfers or state in ('done', 'cancel') or remainder_closed or can_generate_purchase_and_transfers"/>
                             invisible="not can_generate_line_transfers or state in ('done', 'cancel') or remainder_closed"/>
                     <button name="action_start_transfer" type="object" string="Preparar salida"
                             groups="stock.group_stock_user" class="oe_highlight" invisible="not has_draft_transfers"/>
                     <button name="action_generate_linked_transfers" type="object" string="Generar traslados"
                             groups="sales_team.group_sale_salesman,purchase.group_purchase_user,!stock.group_stock_user"
-                            invisible="not can_generate_line_transfers or state in ('done', 'cancel') or remainder_closed"/>
+                            invisible="not can_generate_line_transfers or state in ('done', 'cancel') or remainder_closed or can_generate_purchase_and_transfers"/>
                     <button name="action_validate_linked_transfers" type="object" string="Validar traslados"
                             groups="sales_team.group_sale_salesman,purchase.group_purchase_user,!stock.group_stock_user"
                             invisible="not can_process_linked_transfers"
@@ -129,7 +219,7 @@
                     <field name="is_sale_shortage" invisible="1"/>
                     <div class="alert alert-info mb-2" role="status"
                          invisible="not line_routes_complete or not has_pending_line_purchase or state in ('done', 'cancel') or remainder_closed">
-                        Hay líneas por comprar. Pulsa Preparar compra del faltante en la barra superior.
+                        Hay partidas pendientes de compra. Revisa sus proveedores antes de continuar.
                     </div>
                     <div class="alert alert-info mb-2" role="status"
                          invisible="(not is_sale_shortage and not has_line_routes) or line_routes_complete or state != 'draft' or purchase_id">
@@ -192,31 +282,49 @@
                                    options="{'no_create': True}"/>
                         </group>
                     </group>
+                    <group string="Destino predeterminado del resurtido" invisible="1">
+                        <field name="purchase_id" invisible="1"/>
+                        <field name="picking_id" invisible="1"/>
+                        <field name="company_id" string="Sucursal destino"
+                               readonly="state != 'draft' or purchase_id or picking_id"
+                               domain="[('id', 'in', available_destination_company_ids)]"
+                               options="{'no_create': True}"/>
+                        <field name="warehouse_id" string="Almacén destino final"
+                               readonly="state != 'draft' or purchase_id or picking_id"
+                               domain="[('company_id', '=', company_id)]"
+                               options="{'no_create': True}"/>
+                    </group>
                     <notebook>
                         <page string="Productos" name="elements">
                             <p class="text-muted mb-2" invisible="state != 'draft' or line_ids or not supply_route_issue">
                                 Agrega los productos que necesita la sucursal y escribe la cantidad de cada uno.
                             </p>
-                            <field name="line_ids" readonly="state != 'draft'">
+                            <field name="line_ids" readonly="state not in ('draft', 'sent', 'progress') or remainder_closed or (state != 'draft' and not has_pending_line_purchase)">
                                 <list editable="bottom" decoration-success="state == 'done'" decoration-muted="state == 'cancel'">
                                     <control><create string="Agregar producto"/></control>
-                                    <field name="product_id" domain="[('type', '=', 'consu')]"/>
-                                    <field name="quantity" string="Cantidad solicitada"/>
-                                    <field name="product_uom_id" string="Unidad" optional="show"/>
-                                    <field name="route_method" widget="branch_supply_method" readonly="route_purchase_id" optional="show"/>
+                                    <field name="product_id" domain="[('type', '=', 'consu')]" readonly="parent.state != 'draft'"/>
+                                    <field name="quantity" string="Cantidad solicitada" readonly="parent.state != 'draft'"/>
+                                    <field name="product_uom_id" string="Unidad" optional="show" readonly="parent.state != 'draft'"/>
+                                    <field name="route_method" widget="branch_supply_method" readonly="parent.state != 'draft' or route_purchase_id" optional="show"/>
                                     <field name="can_select_transfer" column_invisible="True"/>
                                     <field name="eligible_transfer_warehouse_ids" column_invisible="True"/>
-                                    <field name="route_warehouse_id" string="Ruta" widget="branch_warehouse_route"
-                                           readonly="route_purchase_id" placeholder="Selecciona un almacén"
+                                    <field name="route_warehouse_id" string="Origen / recepción de compra" widget="branch_warehouse_route"
+                                           readonly="parent.state != 'draft' or route_purchase_id" placeholder="Selecciona un almacén"
                                            context="{'allowed_company_ids': parent.route_company_ids}"
                                            domain="[('company_id', 'in', parent.route_company_ids)] + ([('purchase_receipt_role', 'in', ['principal', 'veracruz'])] if route_method == 'purchase' else [('id', 'in', eligible_transfer_warehouse_ids)] if route_method == 'transfer' else [('id', '!=', parent.warehouse_id)])"
+                                           options="{'no_create': True, 'no_open': True}"/>
+                                    <field name="route_destination_warehouse_id" string="Almacén destino final"
+                                           readonly="parent.state != 'draft' or route_purchase_id or parent.is_sale_shortage" invisible="not route_method"
+                                           placeholder="Almacén de la solicitud"
+                                           context="{'allowed_company_ids': parent.route_company_ids}"
+                                           domain="[('company_id', 'in', parent.route_company_ids)] + ([('id', '!=', route_warehouse_id)] if route_method == 'transfer' else [])"
                                            options="{'no_create': True, 'no_open': True}"/>
                                     <field name="route_name" column_invisible="True"/>
                                     <field name="route_purchase_id" column_invisible="True"/>
                                     <field name="route_purchase_state" column_invisible="True"/>
                                     <field name="purchase_vendor_id" column_invisible="not parent.has_purchase_lines"
                                            invisible="route_method != 'purchase'"
-                                           readonly="route_purchase_id and route_purchase_state != 'cancel'"
+                                           readonly="(parent.state != 'draft' and quantity_pending &lt;= 0) or (route_purchase_id and route_purchase_state != 'cancel')"
                                            options="{'no_create': True}"/>
                                     <field name="route_vendor_id" optional="hide" column_invisible="not parent.has_purchase_lines"
                                            string="Proveedor de la orden"
@@ -248,6 +356,9 @@
                                     <field name="expected_date" readonly="state != 'draft'"/>
                                     <field name="delivery_policy" readonly="state != 'draft'"/>
                                     <field name="user_id"/>
+                                    <field name="transfer_responsible_summary" invisible="not transfer_responsible_summary"/>
+                                    <field name="purchase_responsible_summary" invisible="not purchase_responsible_summary"
+                                           groups="purchase.group_purchase_user"/>
                                     <field name="sale_order_id" string="Documento de origen" readonly="1"
                                            invisible="not sale_order_id" groups="sales_team.group_sale_salesman"/>
                                 </group>
@@ -404,6 +515,7 @@
                 <field name="root_id" string="Empresa principal" readonly="1"/>
                 <field name="branch_supply_role"/>
                 <field name="branch_warehouse_id" domain="[('company_id', '=', id)]" options="{'no_create': True}"/>
+                <field name="direct_seller_warehouse_id" domain="[('company_id', '=', id)]" options="{'no_create': True}"/>
                 <field name="branch_requisition_allowed" readonly="1"/>
             </list>
         </field>
@@ -418,15 +530,39 @@
               parent="stock.menu_stock_config_settings" action="action_branch_supply_roles"
               sequence="45" groups="base.group_erp_manager"/>
     <menuitem id="menu_branch_purchase_requests" name="Resurtido entre sucursales"
-              parent="stock.menu_stock_transfers" action="action_branch_purchase_requests"
+              parent="stock.menu_stock_transfers" action="action_branch_purchase_request_line_overview"
               sequence="25" groups="stock.group_stock_user"/>
     <record id="menu_branch_purchase_requests" model="ir.ui.menu">
         <field name="group_ids" eval="[(6, 0, [ref('stock.group_stock_user')])]"/>
     </record>
     <menuitem id="menu_purchase_branch_replenishments" name="Resurtidos"
-              parent="purchase.menu_purchase_root" action="action_branch_purchase_requests"
+              parent="purchase.menu_purchase_root"
               sequence="25" groups="purchase.group_purchase_user"/>
+    <record id="menu_purchase_branch_replenishments" model="ir.ui.menu">
+        <field name="action" eval="False"/>
+    </record>
+    <menuitem id="menu_purchase_replenishment_requests" name="Solicitud de resurtidos"
+              parent="menu_purchase_branch_replenishments" action="action_branch_purchase_request_line_overview" sequence="10"/>
+    <menuitem id="menu_purchase_replenishment_reports" name="Reportes"
+              parent="menu_purchase_branch_replenishments" sequence="20"/>
+    <menuitem id="menu_purchase_replenishment_report_requests" name="Resurtidos"
+              parent="menu_purchase_replenishment_reports" action="action_branch_replenishment_report" sequence="10"/>
+    <menuitem id="menu_purchase_replenishment_report_orders" name="Compras"
+              parent="menu_purchase_replenishment_reports" action="action_branch_purchase_report"
+              groups="purchase.group_purchase_user" sequence="20"/>
     <menuitem id="menu_sale_branch_replenishments" name="Resurtidos"
-              parent="sale.sale_menu_root" action="action_branch_purchase_requests"
+              parent="sale.sale_menu_root"
               sequence="25" groups="sales_team.group_sale_salesman"/>
+    <record id="menu_sale_branch_replenishments" model="ir.ui.menu">
+        <field name="action" eval="False"/>
+    </record>
+    <menuitem id="menu_sale_replenishment_requests" name="Solicitud de resurtidos"
+              parent="menu_sale_branch_replenishments" action="action_branch_purchase_request_line_overview" sequence="10"/>
+    <menuitem id="menu_sale_replenishment_reports" name="Reportes"
+              parent="menu_sale_branch_replenishments" sequence="20"/>
+    <menuitem id="menu_sale_replenishment_report_requests" name="Resurtidos"
+              parent="menu_sale_replenishment_reports" action="action_branch_replenishment_report" sequence="10"/>
+    <menuitem id="menu_sale_replenishment_report_orders" name="Compras"
+              parent="menu_sale_replenishment_reports" action="action_branch_purchase_report"
+              groups="purchase.group_purchase_user" sequence="20"/>
 </odoo>

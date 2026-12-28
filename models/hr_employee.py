@@ -1,8 +1,13 @@
-from odoo import api, models
+from odoo import api, fields, models
 
 
 class HrEmployee(models.Model):
     _inherit = 'hr.employee'
+
+    is_direct_seller = fields.Boolean(
+        string='Vendedor directo', copy=False, groups='hr.group_hr_user',
+        help='Las ventas de su usuario en esta compañía usan el almacén de vendedores directos.',
+    )
 
     @api.model
     def _load_pos_data_read(self, records, config):

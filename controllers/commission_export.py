@@ -61,7 +61,7 @@ class CommissionExport(http.Controller):
         except (TypeError, ValueError):
             raise BadRequest('Filtro inválido') from None
         invoices = env['account.move'].search(
-            Domain(safe_eval(action.domain)) & filters, order='invoice_date desc, id desc',
+            Domain(safe_eval(action.domain)) & filters, order='osel_payment_date asc, id asc',
         )
         output = BytesIO()
         with xlsxwriter.Workbook(output, {'in_memory': True, 'strings_to_formulas': False, 'strings_to_urls': False}) as book:

@@ -528,7 +528,7 @@ class TestOselOperationControls(TransactionCase):
             self.destination_company.flush_recordset(['branch_supply_role'])
         self.destination_company.branch_supply_role = 'veracruz'
         self.assertTrue(self.destination_company.branch_supply_center)
-        self.assertFalse(self.destination_company.branch_requisition_allowed)
+        self.assertTrue(self.destination_company.branch_requisition_allowed)
 
     def test_multi_company_transfer_changes_both_stocks_without_invoices(self):
         self.env['stock.quant']._update_available_quantity(self.product, self.source.lot_stock_id, 10)

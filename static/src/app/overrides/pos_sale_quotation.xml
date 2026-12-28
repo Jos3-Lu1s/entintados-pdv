@@ -41,6 +41,12 @@
         </xpath>
     </t>
     <t t-name="entintados_pdv.TicketQuotationDownload" t-inherit="point_of_sale.TicketScreen" t-inherit-mode="extension">
+        <xpath expr="//SearchBar" position="after">
+            <button type="button" class="btn btn-outline-secondary"
+                    t-att-class="{active: state.pendingDeliveries}"
+                    t-att-aria-pressed="state.pendingDeliveries ? 'true' : 'false'"
+                    t-on-click="togglePendingDeliveries">Pendientes de entrega</button>
+        </xpath>
         <xpath expr="//tr[hasclass('order-row')]//t[@t-esc='order.pos_reference']" position="attributes">
             <attribute name="t-esc">getOrderOriginReference(order)</attribute>
         </xpath>
@@ -50,11 +56,20 @@
         <xpath expr="//tr[hasclass('order-row')]/td[.//t[@t-esc='getTotal(order)']]" position="after">
             <td class="align-middle text-end">
                 <t t-call="entintados_pdv.DownloadQuotationButton"/>
+                <t t-call="entintados_pdv.GeneratePendingDeliveryButton"/>
             </td>
         </xpath>
         <xpath expr="//div[hasclass('mobileOrderList')]//div[./t[@t-esc='getTotal(order)']]" position="after">
             <t t-call="entintados_pdv.DownloadQuotationButton"/>
+            <t t-call="entintados_pdv.GeneratePendingDeliveryButton"/>
         </xpath>
+    </t>
+    <t t-name="entintados_pdv.GeneratePendingDeliveryButton">
+        <button t-if="order.stock_delivery_status === 'waiting'" type="button" class="btn btn-primary"
+                t-att-disabled="state.releasingDelivery"
+                t-on-click.stop="() => this.onClickGeneratePendingDelivery(order)" t-on-dblclick.stop="() => {}">
+            Generar entrega
+        </button>
     </t>
     <t t-name="entintados_pdv.DownloadQuotationButton">
         <button t-if="canDownloadQuotation(order)" type="button" class="btn btn-secondary"

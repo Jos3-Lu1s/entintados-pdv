@@ -46,7 +46,16 @@ export class BranchStockDialog extends Component {
         }
     }
 
-    deferDelivery() {
+    async deferDelivery() {
+        if (this.state.sending) {
+            return;
+        }
+        if (this.props.requestSupply && !this.state.folio) {
+            await this.sendSupplyRequest();
+            if (!this.state.folio) {
+                return;
+            }
+        }
         this.props.deferDelivery();
         this.props.close();
     }

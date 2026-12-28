@@ -21,12 +21,7 @@ patch(ReceiptScreen.prototype, {
     async releasePendingDelivery() {
         const order = this.currentOrder;
         try {
-            const released = await this.pos.data.call("pos.order", "action_release_pos_delivery", [[order.id]]);
-            if (released) {
-                order.update({ stock_delivery_status: "released" });
-            } else {
-                this.pos.openPosBranchAvailability(order);
-            }
+            await this.pos.releasePendingStockDelivery(order);
         } catch (error) {
             this.pos.notification.add(error.data?.message || error.message, { type: "warning" });
         }
