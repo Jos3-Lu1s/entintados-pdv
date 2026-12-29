@@ -2,7 +2,7 @@ from collections import defaultdict
 
 from odoo import _, fields, models
 from odoo.fields import Domain
-from odoo.tools import SQL, format_date
+from odoo.tools import SQL, format_date, formatLang
 
 
 # Columna en la que se muestra el importe de cada tipo de movimiento.
@@ -43,6 +43,8 @@ class VendorStatementReportHandler(models.AbstractModel):
     def _custom_options_initializer(self, report, options, previous_options):
         super()._custom_options_initializer(report, options, previous_options)
         options['ignore_totals_below_sections'] = True
+        # Cada proveedor y cada total ya indican su moneda: repetirla en cada importe no deja ver las últimas columnas.
+        options['multi_currency'] = False
         options['custom_display_config']['css_custom_class'] = 'vendor_documents_report'
 
     def _caret_options_initializer(self):
@@ -596,7 +598,7 @@ class VendorStatementReportHandler(models.AbstractModel):
                 lines.append((0, {
                     'id': report._get_generic_line_id(
                         None, None, parent_line_id=line_id, markup='summary_advance_available'),
-                    'parent_id': line_id, 'name': _('Anticipos facturados por aplicar (sin impuestos)'), 'level': 3,
+                    'parent_id': line_id, 'name': _('Anticipos facturados por aplicar (informativo, sin impuestos)'), 'level': 3,
                     'class': 'o_vendor_statement_advance_available',
                     'columns': self._statement_columns(report, options, {'balance': advance}, currency),
                 }))
@@ -794,7 +796,7 @@ class VendorStatementReportHandler(models.AbstractModel):
         if item.get('unapplied'):
             lines.append({
                 'id': report._get_generic_line_id(None, None, parent_line_id=line_id, markup='unapplied'),
-                'parent_id': line_id, 'name': _('Sin aplicar'), 'level': 8, 'class': 'o_vendor_documents_applied',
+                'parent_id': line_id, 'name': _('Sin factura ligada'), 'level': 8, 'class': 'o_vendor_documents_applied',
                 'columns': self._statement_columns(report, options, {'in_process': item['unapplied']}, currency),
             })
         return lines
@@ -805,7 +807,7 @@ class VendorStatementReportHandler(models.AbstractModel):
         for currency_id, amount in originals:
             amounts[currency_id] += amount
         text = ', '.join(
-            f'{currency.name} {currency.round(amount):,.{currency.decimal_places}f}'
+            f'{currency.name} {formatLang(self.env, currency.round(amount), digits=currency.decimal_places)}'
             for currency_id, amount in amounts.items()
             for currency in self.env['res.currency'].browse(currency_id)
         )
@@ -831,8 +833,9 @@ class VendorStatementReportHandler(models.AbstractModel):
         # Se leen con permisos elevados: el grupo de solo lectura no tiene acceso a los pagos agrupados.
         payment = payment.sudo()
         folios = ', '.join(payment.monthly_vendor_group_ids.mapped('name'))
+        kind = payment.monthly_vendor_payment_kind
         return [
-            _('Grupo %s', folios) if folios else '', payment.monthly_vendor_payment_kind,
+            _('Grupo %s', folios) if folios else '', kind if kind != _('Pago de proveedor') else '',
             payment.journal_id.display_name, payment.l10n_mx_edi_payment_method_id.display_name,
         ]
 

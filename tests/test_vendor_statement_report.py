@@ -595,7 +595,7 @@ class TestVendorStatementReport(VendorStatementCommon):
         self.assertEqual(self._applied(lines, two, second)['in_process'], 400)
         two_line = self._document(lines, two)
         unapplied = next(line for line in lines
-                         if line.get('parent_id') == two_line['id'] and line['name'] == 'Sin aplicar')
+                         if line.get('parent_id') == two_line['id'] and line['name'] == 'Sin factura ligada')
         self.assertEqual(self._values(unapplied)['in_process'], 200)
         self.assertEqual(self._after_pending(lines), -200)
 
@@ -669,7 +669,7 @@ class TestVendorStatementReport(VendorStatementCommon):
             'reconcile': True, 'company_ids': [Command.set(self.company.ids)],
         })
         self.company.supplier_advance_account_id = account
-        label = 'Anticipos facturados por aplicar (sin impuestos)'
+        label = 'Anticipos facturados por aplicar (informativo, sin impuestos)'
 
         def document(move_type, amount, date):
             return self._create_invoice(
@@ -1096,6 +1096,14 @@ class TestVendorPaymentReport(VendorStatementCommon):
         self.assertEqual(self._values(self._blocks(lines)[0])['advance'], 0)
         self.assertEqual(len(lines), len({line['id'] for line in lines}))
 
+    def test_amounts_do_not_repeat_the_currency(self):
+        self._payment(1500, '2026-11-20')
+        options = self._options()
+        line = self._blocks(self.report._format_lines_for_display(self.report._get_lines(options), options))[0]
+        self.assertIn(self.company.currency_id.name, line['name'])
+        paid = next(column for column in line['columns'] if column['expression_label'] == 'paid')
+        self.assertEqual(paid['name'], '1,500.00')
+
     def test_supplier_without_payments_is_not_listed(self):
         self._bill(1000, '2026-11-05')
         self.assertFalse(self._lines())
@@ -1179,7 +1187,7 @@ class TestVendorPaymentReport(VendorStatementCommon):
                 'tax_ids': [Command.set(self.tax_purchase_a.ids)],
             })],
         )
-        label = 'Anticipos facturados por aplicar (sin impuestos)'
+        label = 'Anticipos facturados por aplicar (informativo, sin impuestos)'
         lines = self._lines()
         self.assertFalse(self._blocks(lines))
         self.assertColumns(self._total(lines))

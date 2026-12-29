@@ -53,13 +53,13 @@
             </record>
             <record id="vendor_invoice_detail_column_paid" model="account.report.column">
                 <field name="sequence" eval="70"/>
-                <field name="name">Pagos</field>
+                <field name="name">Pagos aplicados</field>
                 <field name="expression_label">paid</field>
                 <field name="figure_type">monetary</field>
             </record>
             <record id="vendor_invoice_detail_column_advance" model="account.report.column">
                 <field name="sequence" eval="80"/>
-                <field name="name">Anticipos</field>
+                <field name="name">Anticipos aplicados</field>
                 <field name="expression_label">advance</field>
                 <field name="figure_type">monetary</field>
             </record>
