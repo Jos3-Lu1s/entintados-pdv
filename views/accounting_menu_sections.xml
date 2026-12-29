@@ -18,6 +18,8 @@
               parent="account.menu_finance_payables" sequence="20"/>
     <menuitem id="account_vendor_catalogs_section" name="Catálogos"
               parent="account.menu_finance_payables" sequence="100"/>
+    <menuitem id="account_vendor_reports_section" name="Reportes"
+              parent="account.menu_finance_payables" sequence="110"/>
 
     <record id="action_distributor_invoices" model="ir.actions.act_window">
         <field name="name">Facturas a distribuidores</field>

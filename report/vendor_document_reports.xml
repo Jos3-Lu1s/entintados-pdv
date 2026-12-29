@@ -83,8 +83,8 @@
         <field name="context" eval="{'report_id': ref('vendor_invoice_detail_report')}"/>
     </record>
     <menuitem id="menu_vendor_invoice_detail_report" name="Facturas y pagos por proveedor"
-              parent="account_vendor_invoices_section" action="action_vendor_invoice_detail_report"
-              sequence="50"
+              parent="account_vendor_reports_section" action="action_vendor_invoice_detail_report"
+              sequence="10"
               groups="-account.group_account_invoice,account.group_account_basic,account.group_account_readonly,account.group_account_manager"/>
 
     <record id="vendor_payment_posting_report" model="account.report">
