@@ -497,7 +497,7 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         lines = self._lines()
         self.assertStatement(lines, 0, 1000, 0, 1000, 0)
         self.assertFalse(self._document_values(lines, payment)['in_process'])
-        self.assertNotIn('Pagos en proceso sin asiento contable', [line['name'] for line in lines])
+        self.assertNotIn('Pagos sin asiento contable', [line['name'] for line in lines])
 
     def test_invoiced_advance_is_informative(self):
         account = self.env['account.account'].create({
@@ -769,3 +769,24 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
                     self.assertIn(record.name, line['name'])
                     opened[record._name] |= record
         self.assertEqual(opened, {'account.move': bill | credit, 'account.payment': payment | pending})
+
+    def test_validated_payment_without_entry_stays_visible(self):
+        bill = self._bill(1000, '2026-11-05')
+        payment = self._payment(1000, '2026-11-10', bill, method=self.unposted_method)
+        advance = self._payment(200, '2026-11-12', method=self.unposted_method)
+        (payment | advance).action_validate()
+        self.assertEqual((payment | advance).mapped('state'), ['paid', 'paid'])
+        self.assertFalse((payment | advance).move_id)
+        lines = self._lines()
+        self.assertStatement(lines, 0, 1000, 0, 0, 1000)
+        self.assertEqual(self._document_values(lines, bill)['in_process'], 1000)
+        self.assertEqual(self._applied(lines, payment, bill)['in_process'], 1000)
+        self.assertIn('Validado sin asiento', self._document_values(lines, payment)['ref'])
+        self.assertEqual(self._document_values(lines, advance)['in_process'], 200)
+
+        # Al saldarse la factura por otro medio, el pago validado ya no queda por contabilizar.
+        self._reconcile(bill, self._entry(self.bank, '2026-12-05', 1000, self.outstanding))
+        december = self._lines('2026-12-01', '2026-12-31')
+        self.assertFalse(self._document(december, payment))
+        self.assertTrue(self._document(december, advance))
+        self.assertEqual(self._applied(self._lines(), payment, bill)['in_process'], 1000)

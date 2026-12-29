@@ -329,20 +329,24 @@ class VendorStatementReportHandler(models.AbstractModel):
         return documents
 
     def _statement_pending_payments(self, scope):
-        """Pagos en proceso sin asiento, repartidos entre sus facturas, por (contacto comercial, moneda).
+        """Pagos sin asiento, en proceso o validados, repartidos entre sus facturas, por (contacto comercial, moneda).
 
         No forman parte del saldo: solo indican qué quedaría por pagar cuando se contabilicen.
         """
         domain = [
-            ('partner_type', '=', 'supplier'), ('state', '=', 'in_process'), ('move_id', '=', False),
+            ('partner_type', '=', 'supplier'), ('state', 'in', ('in_process', 'paid')), ('move_id', '=', False),
             ('company_id', 'in', scope['companies']), ('date', '<=', scope['date_to']),
         ]
         if scope['partners'] is not None:
             domain.append(('partner_id.commercial_partner_id', 'in', scope['partners']))
         payments = self.env['account.payment'].search(domain, order='date, id')
         documents = self._statement_open_documents(scope, payments.invoice_ids.ids)
+        settled = {move_id for move_id, document in documents.items() if not document['balance']}
         result = defaultdict(list)
         for payment in payments:
+            # Un pago validado cuyas facturas ya se saldaron, por ejemplo desde el banco, no deja nada por contabilizar.
+            if payment.state == 'paid' and payment.invoice_ids and settled.issuperset(payment.invoice_ids.ids):
+                continue
             partner_id = payment.partner_id.commercial_partner_id.id or None
             sign = 1 if payment.payment_type == 'outbound' else -1
             captured = {}
@@ -707,7 +711,7 @@ class VendorStatementReportHandler(models.AbstractModel):
                           for item in counterparts]
             if statement['pending']:
                 lines.append(self._statement_section_line(
-                    report, options, line_dict_id, 'pending', _('Pagos en proceso sin asiento contable')))
+                    report, options, line_dict_id, 'pending', _('Pagos sin asiento contable')))
                 for payment in statement['pending']:
                     lines += self._statement_pending_lines(report, options, line_dict_id, payment, statement['currency'])
         return {'lines': lines, 'offset_increment': len(lines), 'has_more': False, 'progress': progress}
@@ -810,6 +814,7 @@ class VendorStatementReportHandler(models.AbstractModel):
             'columns': self._statement_columns(report, options, {
                 'date': payment.date, 'in_process': currency.round(item['amount']),
                 'ref': ' · '.join(filter(None, (
+                    _('Validado sin asiento') if payment.state == 'paid' else '',
                     *self._statement_payment_reference(payment),
                     self._statement_original(None, [item['original']] if item['original'] else []),
                 ))),
