@@ -988,7 +988,7 @@ class BranchPurchaseRequestLine(models.Model):
     route_method = fields.Selection([('transfer', 'Traslado'), ('purchase', 'Compra')], string='Operación')
     route_warehouse_id = fields.Many2one('stock.warehouse', string='Almacén de origen o recepción')
     route_destination_warehouse_id = fields.Many2one('stock.warehouse', string='Almacén destino final')
-    route_destination_name = fields.Char(string='Almacén destino final', compute='_compute_line_route_name')
+    route_destination_name = fields.Char(string='Nombre del almacén destino', compute='_compute_line_route_name')
     route_purchase_id = fields.Many2one('purchase.order', string='Orden de compra', readonly=True, copy=False)
     route_purchase_state = fields.Selection(related='route_purchase_id.state')
     purchase_vendor_id = fields.Many2one('res.partner', string='Proveedor de compra', domain=[('is_supplier', '=', True)])

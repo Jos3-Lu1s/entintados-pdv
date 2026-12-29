@@ -80,7 +80,7 @@
                 <field name="product_uom_id" string="Unidad"/>
                 <field name="route_method" string="Operación"/>
                 <field name="route_warehouse_id" string="Origen / recepción de compra"/>
-                <field name="route_destination_name"/>
+                <field name="route_destination_name" string="Almacén destino final"/>
                 <field name="state" string="Estatus" widget="badge"
                        decoration-muted="state == 'draft'"
                        decoration-info="state == 'sent'"
