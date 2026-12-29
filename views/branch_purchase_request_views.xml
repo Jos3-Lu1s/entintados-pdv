@@ -313,8 +313,10 @@
                                            context="{'allowed_company_ids': parent.route_company_ids}"
                                            domain="[('company_id', 'in', parent.route_company_ids)] + ([('purchase_receipt_role', 'in', ['principal', 'veracruz'])] if route_method == 'purchase' else [('id', 'in', eligible_transfer_warehouse_ids)] if route_method == 'transfer' else [('id', '!=', parent.warehouse_id)])"
                                            options="{'no_create': True, 'no_open': True}"/>
+                                    <field name="route_destination_name" column_invisible="not parent.is_sale_shortage"/>
                                     <field name="route_destination_warehouse_id" string="Almacén destino final"
-                                           readonly="parent.state != 'draft' or route_purchase_id or parent.is_sale_shortage" invisible="not route_method"
+                                           column_invisible="parent.is_sale_shortage"
+                                           readonly="parent.state != 'draft' or route_purchase_id" invisible="not route_method"
                                            placeholder="Almacén de la solicitud"
                                            context="{'allowed_company_ids': parent.route_company_ids}"
                                            domain="[('company_id', 'in', parent.route_company_ids)] + ([('id', '!=', route_warehouse_id)] if route_method == 'transfer' else [])"

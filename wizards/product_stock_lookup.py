@@ -180,6 +180,22 @@ class ProductStockLookup(models.TransientModel):
         ], ['product_id'], ['quantity:sum', 'reserved_quantity:sum'])
         return {product.id: (quantity or 0, reserved or 0) for product, quantity, reserved in amounts}
 
+    def _get_order_shortages(self):
+        _has_tint, components = self._lookup_order_components()
+        stock = self._warehouse_component_stock(
+            self.sale_order_id.warehouse_id, [product.id for product in components], self.env['stock.quant'],
+        )
+        shortages = {}
+        for product, values in components.items():
+            physical, reserved = stock.get(product.id, (0, 0))
+            shortage = float_round(
+                max(values['quantity'] - max(physical - reserved, 0), 0),
+                precision_rounding=product.uom_id.rounding,
+            )
+            if product.uom_id.compare(shortage, 0) > 0:
+                shortages[product] = shortage
+        return shortages
+
     @api.depends('product_id', 'company_id', 'warehouse_id', 'sale_order_id', 'sale_line_id',
                  'sale_order_id.order_line.product_id', 'sale_order_id.order_line.product_uom_qty',
                  'sale_order_id.order_line.product_uom_id',
@@ -279,24 +295,14 @@ class ProductStockLookup(models.TransientModel):
                     return request
                 if request.warehouse_id != order.warehouse_id:
                     raise UserError(_('El folio %s tiene otro almacén de destino. Revisa el folio antes de volver a enviar.', request.name))
-            _has_tint, components = self._lookup_order_components()
-            stock = self._warehouse_component_stock(
-                order.warehouse_id, [product.id for product in components], self.env['stock.quant'],
-            )
             lines = []
             existing_lines = {line.product_id.id: line for line in request.line_ids}
-            for product, values in components.items():
-                physical, reserved = stock.get(product.id, (0, 0))
-                shortage = float_round(
-                    max(values['quantity'] - max(physical - reserved, 0), 0),
-                    precision_rounding=product.uom_id.rounding,
-                )
-                if product.uom_id.compare(shortage, 0) > 0:
-                    previous = existing_lines.get(product.id)
-                    if not previous:
-                        lines.append(Command.create({'product_id': product.id, 'quantity': shortage}))
-                    elif product.uom_id.compare(shortage, previous.quantity) > 0:
-                        lines.append(Command.update(previous.id, {'quantity': shortage}))
+            for product, shortage in self._get_order_shortages().items():
+                previous = existing_lines.get(product.id)
+                if not previous:
+                    lines.append(Command.create({'product_id': product.id, 'quantity': shortage}))
+                elif product.uom_id.compare(shortage, previous.quantity) > 0:
+                    lines.append(Command.update(previous.id, {'quantity': shortage}))
             if request:
                 if lines:
                     request.write({'line_ids': lines})
@@ -458,6 +464,32 @@ class ProductStockLookupSaleOrder(models.Model):
 
     branch_stock_request_ids = fields.One2many('branch.purchase.request', 'sale_order_id')
     branch_stock_request_count = fields.Integer(compute='_compute_branch_stock_request_count')
+    hide_confirm_for_salesperson = fields.Boolean(compute='_compute_hide_confirm_for_salesperson')
+    has_replenishment_shortages = fields.Boolean(compute='_compute_replenishment_shortages')
+
+    @api.depends('state', 'warehouse_id', 'order_line.product_id',
+                 'order_line.product_uom_qty', 'order_line.product_uom_id', 'order_line.qty_delivered',
+                 'order_line.display_type', 'order_line.tint_snapshot')
+    @api.depends_context('uid', 'company')
+    def _compute_replenishment_shortages(self):
+        is_salesperson = self.env.user.has_group('sales_team.group_sale_salesman')
+        for order in self:
+            order.has_replenishment_shortages = False
+            if (is_salesperson and order.state in ('draft', 'sent')
+                    and order.warehouse_id and order.order_lines_for_stock_check()):
+                lookup = self.env['product.stock.lookup'].new({
+                    'sale_order_id': order.id, 'company_id': order.company_id.id,
+                })
+                order.has_replenishment_shortages = bool(lookup._get_order_shortages())
+
+    @api.depends_context('uid')
+    def _compute_hide_confirm_for_salesperson(self):
+        user = self.env.user
+        hide_confirm = user.has_group('sales_team.group_sale_salesman') and not user.has_group(
+            'sales_team.group_sale_manager',
+        )
+        for order in self:
+            order.hide_confirm_for_salesperson = hide_confirm
 
     def _get_branch_stock_requests(self):
         self.ensure_one()
@@ -488,6 +520,13 @@ class ProductStockLookupSaleOrder(models.Model):
 
     def action_check_branch_stock(self):
         return self._create_branch_stock_lookup().action_refresh()
+
+    def action_generate_replenishment(self):
+        self.ensure_one()
+        self.check_access('write')
+        if self.state not in ('draft', 'sent'):
+            raise UserError(_('Genera el resurtido desde una cotización abierta.'))
+        return self._create_branch_stock_lookup().action_request_supply()
 
     def _create_branch_stock_lookup(self):
         self.ensure_one()
