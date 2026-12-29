@@ -95,8 +95,10 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         return [line for line in lines if line['level'] == 2 and name in line['name']]
 
     def _summary(self, lines, label):
-        """Importe de un renglón del resumen del único bloque del proveedor."""
-        line = next((line for line in lines if line['name'] == label), None)
+        """Importe de un renglón del total; con un solo bloque equivale al estado de cuenta del proveedor."""
+        line = next((
+            line for line in lines if line['name'] == label and 'o_vendor_statement_' in line.get('class', '')
+        ), None)
         self.assertTrue(line, f'Falta el renglón {label}')
         return self._values(line)['balance']
 
@@ -395,6 +397,21 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         self.assertEqual(self._document_values(lines, bill)['balance'], 940)
         self._bill(10, '2026-11-12', currency=euro)
         self.assertEqual(self._summary(self._lines(), f'Saldo final en {company_currency.name}'), 200)
+
+    def test_supplier_block_has_no_summary(self):
+        bill = self._bill(1000, '2026-11-05')
+        self._payment(400, '2026-11-10', bill)
+        self._payment(100, '2026-11-12', bill, method=self.unposted_method)
+        lines = self._lines()
+        block = self._blocks(lines)[0]
+        self.assertEqual(self._values(block)['balance'], 600)
+        self.assertEqual(
+            [line['name'] for line in lines if line.get('parent_id') == block['id'] and line['level'] == 3],
+            ['Facturas', 'Pagos y anticipos', 'Pagos sin asiento contable'],
+        )
+        names = [line['name'] for line in lines]
+        for label in ('Saldo inicial', 'Saldo final', 'Por pagar después de pagos en proceso'):
+            self.assertEqual(names.count(label), 1)
 
     def test_lines_are_unique_and_expand_one_by_one(self):
         euro = self.setup_other_currency('EUR', rates=[('2026-01-01', 0.05)])

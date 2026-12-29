@@ -583,7 +583,7 @@ class VendorStatementReportHandler(models.AbstractModel):
         }
 
     def _statement_summary(self, options, statement):
-        """Renglones del resumen: (clave, nombre, importe con signo, moneda)."""
+        """Renglones del total de una moneda: (clave, nombre, importe con signo, moneda)."""
         currency = statement['currency']
         rows = [
             ('opening', _('Saldo inicial'), statement['opening']),
@@ -608,10 +608,10 @@ class VendorStatementReportHandler(models.AbstractModel):
                          statement['advance_available'], currency))
         return rows
 
-    def _statement_summary_lines(self, report, options, statement, parent_line_id, level):
+    def _statement_summary_lines(self, report, options, statement, parent_line_id):
         return [{
             'id': report._get_generic_line_id(None, None, parent_line_id=parent_line_id, markup=f'summary_{key}'),
-            'parent_id': parent_line_id, 'name': name, 'level': level,
+            'parent_id': parent_line_id, 'name': name, 'level': 3,
             'class': f'o_vendor_statement_{key}',
             'columns': self._statement_columns(report, options, {'balance': amount}, currency),
         } for key, name, amount, currency in self._statement_summary(options, statement)]
@@ -646,7 +646,7 @@ class VendorStatementReportHandler(models.AbstractModel):
                 'id': line_id, 'name': _('Total %s', currency.name), 'level': 1,
                 'columns': self._statement_columns(report, options, self._statement_header_values(total), currency),
             }))
-            lines += [(0, line) for line in self._statement_summary_lines(report, options, total, line_id, 3)]
+            lines += [(0, line) for line in self._statement_summary_lines(report, options, total, line_id)]
         return lines
 
     def _custom_unfold_all_batch_data_generator(self, report, options, lines_to_expand_by_function):
@@ -681,10 +681,6 @@ class VendorStatementReportHandler(models.AbstractModel):
         statement = details['statements'].get(key)
         lines = []
         if statement and not offset:
-            lines = [
-                self._statement_section_line(report, options, line_dict_id, 'summary', _('Resumen')),
-                *self._statement_summary_lines(report, options, statement, line_dict_id, 4),
-            ]
             in_process = defaultdict(float)
             for payment in statement['pending']:
                 for item in payment['applications']:
