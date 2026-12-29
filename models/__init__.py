@@ -53,6 +53,7 @@ from . import vendor_credit_material
 from . import account_payment_register
 from . import vendor_payment_group
 from . import vendor_monthly_payment_report
+from . import vendor_statement_report
 from . import account_move
 from . import advance_accounting
 from . import advance_pos

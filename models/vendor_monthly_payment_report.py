@@ -308,90 +308,44 @@ class VendorMonthlyPaymentReportHandler(models.AbstractModel):
 class VendorDocumentReportHandler(models.AbstractModel):
     _name = 'account.vendor.document.report.handler'
     _inherit = 'account.vendor.monthly.payment.report.handler'
-    _description = 'Facturas y contabilización de pagos a proveedores'
-
-    def _custom_options_initializer(self, report, options, previous_options):
-        super()._custom_options_initializer(report, options, previous_options)
-        if report == self.env.ref('entintados_pdv.vendor_invoice_detail_report'):
-            options['ignore_totals_below_sections'] = True
-            options['custom_display_config']['css_custom_class'] = 'vendor_documents_report'
+    _description = 'Contabilización de pagos a proveedores'
 
     def _vendor_document_groups(self, options):
         dates = options['date']
-        domain = [('company_id', 'in', self.env['account.report'].get_report_company_ids(options))]
+        domain = [
+            ('company_id', 'in', self.env['account.report'].get_report_company_ids(options)),
+            ('partner_type', '=', 'supplier'), ('payment_type', '=', 'outbound'),
+            ('state', 'in', ['in_process', 'paid']), ('move_id.state', '=', 'posted'),
+            ('move_id.date', '>=', dates['date_from']), ('move_id.date', '<=', dates['date_to']),
+        ]
         partners = options.get('partner_ids')
         if partners:
             domain.append(('partner_id', 'child_of', partners))
-        payment_domain = domain + [
-            ('partner_type', '=', 'supplier'), ('payment_type', '=', 'outbound'),
-            ('state', 'in', ['in_process', 'paid']),
-        ]
-        invoice_report = self.env.ref('entintados_pdv.vendor_invoice_detail_report')
-        invoice_mode = options['report_id'] == invoice_report.id
-        if invoice_mode:
-            invoices = self.env['account.move'].search(domain + [
-                ('move_type', 'in', ['in_invoice', 'in_receipt']), ('state', '=', 'posted'),
-                ('invoice_date', '>=', dates['date_from']), ('invoice_date', '<=', dates['date_to']),
-            ], order='invoice_date, id')
-            payments = self.env['account.payment'].search(payment_domain + [
-                ('date', '>=', dates['date_from']), ('date', '<=', dates['date_to']),
-            ], order='date, id')
-            documents = [*invoices, *payments]
-        else:
-            documents = self.env['account.payment'].search(payment_domain + [
-                ('move_id.state', '=', 'posted'),
-                ('move_id.date', '>=', dates['date_from']), ('move_id.date', '<=', dates['date_to']),
-            ], order='date, id')
         groups = {}
-        for document in documents:
-            partner = document.partner_id.commercial_partner_id
-            currency = document.currency_id if invoice_mode else document.company_id.currency_id
+        for payment in self.env['account.payment'].search(domain, order='date, id'):
+            partner = payment.partner_id.commercial_partner_id
+            currency = payment.company_id.currency_id
             group = groups.setdefault((partner.id, currency.id), {
                 'name': f"{partner.display_name or _('Sin proveedor')} · {currency.name}",
-                'currency': currency, 'anchor': document, 'rows': [],
+                'currency': currency, 'anchor': payment, 'rows': [],
             })
-            if document._name == 'account.move':
-                group['rows'].append((document, document.name, {
-                    'date': document.invoice_date, 'due': document.invoice_date_due,
-                    'ref': document.ref or '', 'untaxed': document.amount_untaxed,
-                    'tax': document.amount_tax, 'amount': document.amount_total, 'balance': document.amount_residual,
+            folios = ', '.join(payment.monthly_vendor_group_ids.mapped('name'))
+            for line in payment.move_id.line_ids:
+                group['rows'].append((line, payment.name, {
+                    'date': line.date, 'entry': payment.move_id.name,
+                    'journal': payment.journal_id.display_name, 'account': line.account_id.display_name,
+                    'memo': line.name, 'groups': folios, 'debit': line.debit, 'credit': line.credit,
                 }))
-                continue
-            folios = ', '.join(document.monthly_vendor_group_ids.mapped('name'))
-            if invoice_mode:
-                group['rows'].append((document, document.name, {
-                    'date': document.date,
-                    'ref': ' · '.join(filter(None, (
-                        _('Grupo %s', folios) if folios else '',
-                        document.monthly_vendor_payment_kind,
-                        document.journal_id.display_name,
-                        document.l10n_mx_edi_payment_method_id.display_name,
-                    ))),
-                    'paid': document.amount,
-                }))
-            else:
-                for line in document.move_id.line_ids:
-                    group['rows'].append((line, document.name, {
-                        'date': line.date, 'entry': document.move_id.name,
-                        'journal': document.journal_id.display_name, 'account': line.account_id.display_name,
-                        'memo': line.name, 'groups': folios, 'debit': line.debit, 'credit': line.credit,
-                    }))
         return groups.values()
 
     def _dynamic_lines_generator(self, report, options, all_column_groups_expression_totals, warnings=None):
         lines = []
         totals = defaultdict(lambda: defaultdict(float))
-        amount_keys = ('untaxed', 'tax', 'amount', 'balance', 'paid', 'debit', 'credit')
         for group in self._vendor_document_groups(options):
-            values = defaultdict(float)
-            for _record, _name, row in group['rows']:
-                for key in amount_keys:
-                    if key in row:
-                        values[key] += row[key]
+            values = {key: sum(row[key] for _record, _name, row in group['rows']) for key in ('debit', 'credit')}
             for key, value in values.items():
                 totals[group['currency']][key] += value
-            anchor = group['anchor']
-            line_id = report._get_generic_line_id(anchor._name, anchor.id, markup='vendor_document_group')
+            line_id = report._get_generic_line_id('account.payment', group['anchor'].id, markup='vendor_document_group')
             lines.append((0, {
                 'id': line_id, 'name': group['name'], 'level': 2, 'unfoldable': True,
                 'class': 'o_vendor_documents_supplier',
@@ -413,78 +367,14 @@ class VendorDocumentReportHandler(models.AbstractModel):
     def _report_expand_unfoldable_line_vendor_document(self, line_dict_id, groupby, options, progress,
                                                        offset, unfold_all_batch_data=None):
         report = self.env['account.report'].browse(options['report_id'])
-        model, record_id = report._get_model_info_from_id(line_dict_id)
+        _model, payment_id = report._get_model_info_from_id(line_dict_id)
         groups = self._vendor_document_groups(options) if unfold_all_batch_data is None else unfold_all_batch_data
-        group = next((group for group in groups
-                      if group['anchor']._name == model and group['anchor'].id == record_id), None)
+        group = next((group for group in groups if group['anchor'].id == payment_id), None)
         lines = []
         if group and not offset:
-            section = None
-            combined = report == self.env.ref('entintados_pdv.vendor_invoice_detail_report')
-            for record, name, values in group['rows']:
-                if combined and section != record._name:
-                    section = record._name
-                    lines.append({
-                        'id': report._get_generic_line_id(None, None, parent_line_id=line_dict_id, markup=section),
-                        'parent_id': line_dict_id,
-                        'name': _('Facturas del período') if section == 'account.move' else _('Pagos del período'),
-                        'level': 3,
-                        'class': 'o_vendor_documents_section',
-                        'columns': self._vendor_report_columns(report, options, {}),
-                    })
-                line = {
-                    'id': report._get_generic_line_id(record._name, record.id, parent_line_id=line_dict_id),
-                    'parent_id': line_dict_id, 'name': name, 'level': 4,
-                    'columns': self._vendor_report_columns(report, options, values, group['currency']),
-                }
-                children = []
-                if record._name == 'account.move':
-                    line['caret_options'] = 'account.move'
-                    children = self._vendor_bill_document_lines(report, options, line_dict_id, record)
-                elif record._name == 'account.payment':
-                    line.update({'caret_options': 'account.payment', 'class': 'o_vendor_documents_payment'})
-                    children = self._vendor_payment_bill_lines(report, options, line['id'], record)
-                lines += [line, *children]
+            lines = [{
+                'id': report._get_generic_line_id(record._name, record.id, parent_line_id=line_dict_id),
+                'parent_id': line_dict_id, 'name': name, 'level': 4,
+                'columns': self._vendor_report_columns(report, options, values, group['currency']),
+            } for record, name, values in group['rows']]
         return {'lines': lines, 'offset_increment': len(lines), 'has_more': False, 'progress': progress}
-
-    def _vendor_payment_bill_lines(self, report, options, payment_line_id, payment):
-        lines = []
-        for bill in payment.monthly_vendor_bill_ids.sorted(lambda record: (record.invoice_date or record.date, record.id)):
-            partials, _exchange_moves = bill._get_reconciled_invoices_partials()
-            applied = [
-                amount for _partial, amount, counterpart in partials
-                if counterpart.move_id.origin_payment_id == payment
-            ]
-            values = {
-                'date': bill.invoice_date,
-                'ref': bill.ref or '',
-                'paid': bill.currency_id.round(sum(applied)) if applied else None,
-            }
-            lines.append({
-                'id': report._get_generic_line_id('account.move', bill.id, parent_line_id=payment_line_id),
-                'parent_id': payment_line_id,
-                'name': _('Factura · %s', bill.display_name),
-                'level': 8,
-                'class': 'o_vendor_documents_applied',
-                'caret_options': 'account.move',
-                'columns': self._vendor_report_columns(report, options, values, bill.currency_id),
-            })
-        return lines
-
-    def _vendor_bill_document_lines(self, report, options, group_line_id, bill):
-        credits = (bill._get_reconciled_amls().move_id | bill.reversal_move_ids).filtered(
-            lambda move: move.move_type == 'in_refund' and move.state == 'posted'
-        )
-        lines = []
-        for credit in credits.sorted(lambda item: (item.date, item.id)):
-            lines.append({
-                'id': report._get_generic_line_id(
-                    credit._name, credit.id, parent_line_id=group_line_id, markup=f'vendor_bill_{bill.id}',
-                ),
-                'parent_id': group_line_id,
-                'name': _('Nota de crédito · %s', credit.display_name),
-                'level': 8,
-                'caret_options': credit._name,
-                'columns': self._vendor_report_columns(report, options, {'date': credit.date}),
-            })
-        return lines

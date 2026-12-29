@@ -2,50 +2,77 @@
 <odoo>
     <record id="vendor_invoice_detail_report" model="account.report">
         <field name="name">Facturas y pagos por proveedor</field>
-        <field name="custom_handler_model_id" ref="model_account_vendor_document_report_handler"/>
+        <field name="custom_handler_model_id" ref="model_account_vendor_statement_report_handler"/>
+        <field name="filter_show_draft" eval="False"/>
         <field name="filter_date_range" eval="True"/>
         <field name="filter_partner" eval="True"/>
         <field name="filter_unfold_all" eval="True"/>
         <field name="filter_period_comparison" eval="False"/>
         <field name="column_ids">
             <record id="vendor_invoice_detail_column_date" model="account.report.column">
+                <field name="sequence" eval="10"/>
                 <field name="name">Fecha</field>
                 <field name="expression_label">date</field>
                 <field name="figure_type">date</field>
             </record>
             <record id="vendor_invoice_detail_column_due" model="account.report.column">
+                <field name="sequence" eval="20"/>
                 <field name="name">Vencimiento</field>
                 <field name="expression_label">due</field>
                 <field name="figure_type">date</field>
             </record>
             <record id="vendor_invoice_detail_column_ref" model="account.report.column">
+                <field name="sequence" eval="30"/>
                 <field name="name">Referencia / detalle</field>
                 <field name="expression_label">ref</field>
                 <field name="figure_type">string</field>
             </record>
             <record id="vendor_invoice_detail_column_untaxed" model="account.report.column">
+                <field name="sequence" eval="40"/>
                 <field name="name">Sin impuestos</field>
                 <field name="expression_label">untaxed</field>
                 <field name="figure_type">monetary</field>
             </record>
             <record id="vendor_invoice_detail_column_tax" model="account.report.column">
+                <field name="sequence" eval="50"/>
                 <field name="name">Impuestos</field>
                 <field name="expression_label">tax</field>
                 <field name="figure_type">monetary</field>
             </record>
             <record id="vendor_invoice_detail_column_amount" model="account.report.column">
-                <field name="name">Total factura</field>
+                <field name="sequence" eval="60"/>
+                <field name="name">Total</field>
                 <field name="expression_label">amount</field>
                 <field name="figure_type">monetary</field>
             </record>
             <record id="vendor_invoice_detail_column_balance" model="account.report.column">
-                <field name="name">Saldo pendiente</field>
+                <field name="sequence" eval="100"/>
+                <field name="name">Saldo al corte</field>
                 <field name="expression_label">balance</field>
                 <field name="figure_type">monetary</field>
             </record>
             <record id="vendor_invoice_detail_column_paid" model="account.report.column">
-                <field name="name">Pago / aplicado</field>
+                <field name="sequence" eval="70"/>
+                <field name="name">Pagos</field>
                 <field name="expression_label">paid</field>
+                <field name="figure_type">monetary</field>
+            </record>
+            <record id="vendor_invoice_detail_column_advance" model="account.report.column">
+                <field name="sequence" eval="80"/>
+                <field name="name">Anticipos</field>
+                <field name="expression_label">advance</field>
+                <field name="figure_type">monetary</field>
+            </record>
+            <record id="vendor_invoice_detail_column_credit_note" model="account.report.column">
+                <field name="sequence" eval="90"/>
+                <field name="name">Notas de crédito</field>
+                <field name="expression_label">credit_note</field>
+                <field name="figure_type">monetary</field>
+            </record>
+            <record id="vendor_invoice_detail_column_in_process" model="account.report.column">
+                <field name="sequence" eval="110"/>
+                <field name="name">En proceso</field>
+                <field name="expression_label">in_process</field>
                 <field name="figure_type">monetary</field>
             </record>
         </field>
@@ -57,7 +84,8 @@
     </record>
     <menuitem id="menu_vendor_invoice_detail_report" name="Facturas y pagos por proveedor"
               parent="account_vendor_invoices_section" action="action_vendor_invoice_detail_report"
-              sequence="50" groups="account.group_account_invoice"/>
+              sequence="50"
+              groups="-account.group_account_invoice,account.group_account_basic,account.group_account_readonly,account.group_account_manager"/>
 
     <record id="vendor_payment_posting_report" model="account.report">
         <field name="name">Contabilización de pagos por proveedor</field>

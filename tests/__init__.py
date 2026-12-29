@@ -80,3 +80,4 @@ from . import test_field_labels
 from . import test_invoice_discount_report
 from . import test_invoice_discount_amounts
 from . import test_original_price
+from . import test_vendor_statement_report

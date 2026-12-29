@@ -17,21 +17,33 @@
 }
 
 .vendor_documents_report .o_vendor_documents_supplier > td {
-    border-top: 2px solid var(--bs-border-color);
+    border-top: 2px solid var(--border-color);
     font-weight: 700;
 }
 
 .vendor_documents_report .o_vendor_documents_section > td {
-    background: var(--bs-tertiary-bg);
+    background: var(--tertiary-bg) !important;
     font-weight: 700;
 }
 
-.vendor_documents_report .o_vendor_documents_payment > td {
-    border-top: 1px solid var(--bs-border-color);
-    background: var(--bs-primary-bg-subtle);
-    font-weight: 600;
+.vendor_documents_report .o_vendor_documents_applied .line_name {
+    border-inline-start: 3px solid var(--primary-border-subtle);
 }
 
-.vendor_documents_report .o_vendor_documents_applied .line_name {
-    border-inline-start: 3px solid var(--bs-primary-border-subtle);
+.vendor_documents_report .o_vendor_statement_closing > td {
+    border-top: 1px solid var(--border-color);
+    font-weight: 700;
+}
+
+.vendor_documents_report .o_vendor_statement_company_closing > td,
+.vendor_documents_report .o_vendor_statement_after_pending > td,
+.vendor_documents_report .o_vendor_statement_advance_available > td {
+    color: var(--secondary-color);
+    font-style: italic;
+}
+
+.vendor_documents_report .o_vendor_statement_pending > td {
+    border-top: 1px solid var(--border-color);
+    background: var(--warning-bg-subtle) !important;
+    font-weight: 600;
 }
