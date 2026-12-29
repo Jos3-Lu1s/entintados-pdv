@@ -1,3 +1,4 @@
+from collections import defaultdict
 from io import BytesIO
 from unittest.mock import patch
 
@@ -10,8 +11,7 @@ from odoo.exceptions import AccessError
 from odoo.tests import tagged
 
 
-@tagged('post_install', '-at_install')
-class TestVendorStatementReport(AccountTestInvoicingCommon):
+class VendorStatementCommon(AccountTestInvoicingCommon):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -76,9 +76,10 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         move.action_post()
         return move
 
-    def _options(self, date_from='2026-11-01', date_to='2026-11-30', partners=None, **options):
-        return self.report.get_options({
-            'selected_variant_id': self.report.id,
+    def _options(self, date_from='2026-11-01', date_to='2026-11-30', partners=None, report=None, **options):
+        report = report or self.report
+        return report.get_options({
+            'selected_variant_id': report.id,
             'date': {'date_from': date_from, 'date_to': date_to, 'mode': 'range', 'filter': 'custom'},
             'unfold_all': True,
             'partner_ids': (self.supplier if partners is None else partners).ids,
@@ -124,35 +125,123 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         self.assertTrue(line, f'{record.display_name} no aparece debajo de {parent.display_name}')
         return self._values(line)
 
+
+@tagged('post_install', '-at_install')
+class TestVendorStatementReport(VendorStatementCommon):
+    """Los mismos casos en los dos reportes: juntos explican lo que se debe al proveedor."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.reports = cls.report | cls.env.ref('entintados_pdv.vendor_payment_detail_report')
+
+    def _lines(self, *args, **kwargs):
+        return [line for report in self.reports
+                for line in report._get_lines(self._options(*args, report=report, **kwargs))]
+
+    def _totals(self, lines):
+        """Total de Facturas y total de Pagos y anticipos, en casos con una sola moneda."""
+        totals = [self._values(line) for line in lines if line['level'] == 1]
+        bills = [values for values in totals if 'amount' in values]
+        payments = [values for values in totals if 'amount' not in values]
+        self.assertLessEqual(max(len(bills), len(payments)), 1)
+        return bills[0] if bills else defaultdict(float), payments[0] if payments else defaultdict(float)
+
+    def _closing(self, lines):
+        bills, payments = self._totals(lines)
+        return (bills['balance'] or 0) - (payments['balance'] or 0)
+
     def assertStatement(self, lines, opening, bills, credit_notes, payments, closing):
+        """`opening` es el importe de las facturas anteriores que seguían abiertas al inicio del período."""
+        bill_total, payment_total = self._totals(lines)
+        rows = [self._values(line) for line in lines if line['level'] == 4]
+        # En Facturas solo las facturas llevan vencimiento.
+        notes = sum(row['credit_note'] or 0 for row in rows if 'due' in row and not row['due'])
         self.assertEqual(
-            [self._summary(lines, label) for label in (
-                'Saldo inicial', 'Facturas', 'Notas de crédito', 'Pagos y anticipos', 'Saldo final',
-            )],
-            [opening, bills, -credit_notes, -payments, closing],
+            [bill_total['amount'] or 0, notes, (payment_total['paid'] or 0) + (payment_total['advance'] or 0)],
+            [opening + bills, credit_notes, payments],
         )
-        self.assertAlmostEqual(opening + bills - credit_notes - payments, closing, 2)
+        self.assertAlmostEqual(self._closing(lines), closing, 2)
+
+    def _ledger(self, partner, date_to):
+        """Saldo por moneda según los apuntes; lo aplicado entre monedas pasa a la del documento que saldó."""
+        ledger = defaultdict(float)
+        lines = self.env['account.move.line'].search([
+            ('partner_id.commercial_partner_id', '=', partner.id), ('account_type', '=', 'liability_payable'),
+            ('parent_state', '=', 'posted'), ('date', '<=', date_to),
+        ])
+        for line in lines:
+            ledger[line.currency_id] -= line.amount_currency
+        for partial in (lines.matched_debit_ids | lines.matched_credit_ids):
+            debit, credit = partial.debit_move_id, partial.credit_move_id
+            if (debit.currency_id == credit.currency_id or str(partial.max_date) > date_to
+                    or {debit.parent_state, credit.parent_state} != {'posted'}):
+                continue
+            debit_is_target = (debit.move_id.move_type, credit.move_id.move_type) in (
+                ('in_refund', 'entry'), ('in_invoice', 'entry'))
+            source = credit if debit_is_target else debit
+            if source in lines:
+                sign = -1 if debit_is_target else 1
+                ledger[debit.currency_id] += sign * partial.debit_amount_currency
+                ledger[credit.currency_id] -= sign * partial.credit_amount_currency
+        return {currency: currency.round(amount) for currency, amount in ledger.items() if currency.round(amount)}
+
+    def assertReportsMatchLedger(self, date_from, date_to, partners=None):
+        """Saldo al corte de Facturas menos lo que falta por aplicar en Pagos y anticipos."""
+        partners = partners or self.supplier
+        currencies = self.env['res.currency'].with_context(active_test=False).search([])
+        differences = [defaultdict(float), defaultdict(float)]
+        for report, sign in zip(self.reports, (1, -1)):
+            for line in report._get_lines(self._options(date_from, date_to, partners, report=report)):
+                if line['level'] > 2:
+                    continue
+                model, record_id = report._get_model_info_from_id(line['id'])
+                if line['level'] == 2:
+                    self.assertEqual(model, 'res.partner')
+                    currency = currencies.filtered(lambda item: item.name == line['name'].rsplit(' ', 1)[1])
+                    key = (record_id, currency)
+                else:
+                    key = currencies.browse(record_id)
+                differences[line['level'] == 1][key] += sign * (self._values(line)['balance'] or 0)
+        expected = {(partner.id, currency): amount for partner in partners
+                    for currency, amount in self._ledger(partner, date_to).items()}
+        totals = defaultdict(float)
+        for (_partner_id, currency), amount in expected.items():
+            totals[currency] += amount
+        for found, ledger in zip(differences, (expected, totals)):
+            for key in {*found, *ledger}:
+                self.assertAlmostEqual(found.get(key, 0), ledger.get(key, 0), 2, f'{key} {date_from} {date_to}')
+        return expected
+
+    def _after_pending(self, lines):
+        """Lo que quedaría por pagar cuando se contabilicen los pagos sin asiento."""
+        return self._closing(lines) - (self._totals(lines)[1]['in_process'] or 0)
 
     def _statements(self, date_from='2026-11-01', date_to='2026-11-30'):
-        """Bloques del proveedor por moneda, con sus documentos, comprobando que cuadren."""
-        handler = self.env['account.vendor.statement.report.handler']
-        options = self._options(date_from, date_to)
-        blocks = {block['currency']: block for block in handler._vendor_statements(options)}
-        documents = handler._vendor_statement_documents(options, self.supplier.ids)
-        for currency, block in blocks.items():
-            block['documents'] = documents[self.supplier.id, currency.id]
-            self.assertAlmostEqual(block['closing'], block['opening'] + sum(
-                block[key] for key in ('bill', 'credit_note', 'payment', 'advance', 'other')), 2)
-            self.assertAlmostEqual(sum(item['balance'] for item in block['documents']), block['closing'], 2)
+        """Movimientos del proveedor por moneda, con sus documentos, comprobando que cuadren."""
+        details = self.env['account.vendor.statement.report.handler']._statement_details(
+            self._options(date_from, date_to))
+        blocks = {}
+        for (partner_id, currency_id), items in details.items():
+            self.assertEqual(partner_id, self.supplier.id)
+            block = dict.fromkeys(('bill', 'credit_note', 'payment', 'advance', 'other'), 0)
+            block['in_process'] = sum(item['amount'] for item in items if item['kind'] == 'pending')
+            block['documents'] = [item for item in items if item['kind'] != 'pending']
             for item in block['documents']:
                 self.assertAlmostEqual(
                     item['amount'] + sum(applied['amount'] for applied in item['applications']), item['balance'], 2)
-        ledger = self.env['account.move.line'].search([
-            ('partner_id', '=', self.supplier.id), ('account_type', '=', 'liability_payable'),
-            ('parent_state', '=', 'posted'), ('date', '<=', date_to),
-        ])
-        self.assertAlmostEqual(
-            sum(block['company_closing'] for block in blocks.values()), -sum(ledger.mapped('balance')), 2)
+                # Lo que llega de otra moneda es un movimiento del período en que se aplica.
+                if item['kind'] != 'counterpart' and (str(item['date']) >= date_from or item['original']):
+                    block['other' if item['kind'] == 'transfer' else item['kind']] += item['amount']
+            block['closing'] = sum(item['balance'] for item in block['documents'])
+            block['opening'] = block['closing'] - sum(
+                block[key] for key in ('bill', 'credit_note', 'payment', 'advance', 'other'))
+            blocks[self.env['res.currency'].browse(currency_id)] = block
+        ledger = self.assertReportsMatchLedger(date_from, date_to)
+        for currency in {*blocks, *(currency for _partner, currency in ledger)}:
+            self.assertAlmostEqual(
+                blocks[currency]['closing'] if currency in blocks else 0,
+                ledger.get((self.supplier.id, currency), 0), 2)
         return blocks
 
     def test_statement_matches_ledger_across_periods(self):
@@ -184,7 +273,7 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
             with self.subTest(period=date_from):
                 blocks = self._statements(date_from, date_to)
                 for currency, closing in previous.items():
-                    self.assertEqual(blocks[currency]['opening'] if currency in blocks else 0, closing)
+                    self.assertAlmostEqual(blocks[currency]['opening'] if currency in blocks else 0, closing, 2)
                 previous = {currency: block['closing'] for currency, block in blocks.items()}
         november = self._statements()[self.company.currency_id]
         self.assertEqual(
@@ -194,6 +283,39 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         # 1,200 a 0.04 cubren 48; la diferencia con el tipo de cambio de la factura no reduce lo pagado.
         moved = next(item for item in self._statements()[euro]['documents'] if item['original'])
         self.assertEqual((moved['original'], moved['amount']), ([self.company.currency_id.id, 1200], -48))
+
+    def test_reports_together_match_ledger(self):
+        euro = self.setup_other_currency('EUR', rates=[('2026-01-01', 0.05), ('2026-11-10', 0.04)])
+        other = self.env['res.partner'].create({'name': 'Statement other', 'phone': '5557654321'})
+        company_currency = self.company.currency_id
+        september = self._bill(500, '2026-09-10')
+        advance = self._payment(900, '2026-10-05', is_supplier_prepayment=True)
+        self._reconcile(advance.move_id, september)
+        foreign = self._bill(100, '2026-10-15', currency=euro)
+        self._reconcile(advance.move_id, foreign)
+        november = self._bill(1160, '2026-11-05')
+        self._payment(560, '2026-11-08', november)
+        self._reconcile(november, self._bill(700, '2026-11-12', 'in_refund'))
+        self._payment(100, '2026-11-20', method=self.bank.inbound_payment_method_line_ids[:1], payment_type='inbound')
+        self._entry(self.company_data['default_journal_misc'], '2026-11-25', 45, self.expense)
+        self._payment(70, '2026-11-26', november, method=self.unposted_method)
+        for currency, amount in ((company_currency, 300), (euro, 8)):
+            bill = self._bill(amount, '2026-11-15', currency=currency)
+            self._reconcile(self._payment(300, '2026-11-18', partner_id=other.id).move_id, bill)
+        self._payment(30, '2026-12-10', foreign, currency=euro)
+        found = {}
+        for date_from, date_to in (
+            ('2026-09-01', '2026-09-30'), ('2026-10-01', '2026-10-31'), ('2026-11-01', '2026-11-15'),
+            ('2026-11-01', '2026-11-30'), ('2026-12-01', '2026-12-31'), ('2026-01-01', '2026-12-31'),
+        ):
+            with self.subTest(period=(date_from, date_to)):
+                found[date_from, date_to] = self.assertReportsMatchLedger(
+                    date_from, date_to, self.supplier | other)
+        self.assertEqual(found['2026-09-01', '2026-09-30'], {(self.supplier.id, company_currency): 500})
+        # El mismo corte da el mismo saldo, sin importar en qué fecha empiece el período.
+        self.assertEqual(found['2026-12-01', '2026-12-31'], found['2026-01-01', '2026-12-31'])
+        self.assertEqual({partner for partner, _currency in found['2026-11-01', '2026-11-30']},
+                         {self.supplier.id, other.id})
 
     def test_statement_moves_payment_applied_in_other_currency(self):
         euro = self.setup_other_currency('EUR', rates=[('2026-01-01', 0.05)])
@@ -220,17 +342,19 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         for bill in bills:
             self._reconcile(payment.move_id, bill)
         self._reconcile(payment.move_id, misc)
-        for date_from, date_to in (
-            ('2026-10-01', '2026-10-25'), ('2026-10-26', '2026-10-31'),
-            ('2026-10-01', '2026-10-31'), ('2026-11-01', '2026-11-30'),
+        # 1,250 a 0.04 cubren las dos facturas de octubre. La diferencia cambiaria de 250 se registra al cierre
+        # del mes: hasta entonces esa parte del pago sigue sin aplicar.
+        for date_from, date_to, billed, paid, unapplied in (
+            ('2026-10-01', '2026-10-25', 50, -50, -250), ('2026-10-26', '2026-10-31', 0, 0, 0),
+            ('2026-10-01', '2026-10-31', 50, -50, 0), ('2026-11-01', '2026-11-30', 10, 0, 0),
         ):
-            with self.subTest(period=date_from):
+            with self.subTest(period=(date_from, date_to)):
                 blocks = self._statements(date_from, date_to)
-                for currency, block in blocks.items():
-                    for key in ('bill', 'credit_note', 'payment', 'advance'):
-                        shown = sum(item['amount'] for item in block['documents']
-                                    if item['kind'] == key and str(item['date']) >= date_from)
-                        self.assertAlmostEqual(shown, block[key], 2, f'{currency.name} {key}')
+                for currency, expected in ((euro, (billed, paid)), (company_currency, (0, unapplied))):
+                    block = blocks.get(currency, {})
+                    for key, amount in zip(('bill', 'payment'), expected):
+                        self.assertAlmostEqual(block.get(key, 0), amount, 2, f'{currency.name} {key}')
+                self.assertAlmostEqual(blocks.get(company_currency, {}).get('closing', 0), unapplied, 2)
         self.assertFalse(blocks.get(company_currency, {}).get('closing'))
 
     def test_balance_is_computed_at_cutoff(self):
@@ -253,7 +377,7 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         self.assertEqual((values['balance'], values['in_process']), (1000, 1000))
         self.assertFalse(values['paid'])
         self.assertStatement(lines, 0, 1000, 0, 0, 1000)
-        self.assertEqual(self._summary(lines, 'Por pagar después de pagos en proceso'), 0)
+        self.assertEqual(self._after_pending(lines), 0)
         self.assertEqual(self._applied(lines, payment, bill)['in_process'], 1000)
 
     def test_credit_notes_applied_and_open(self):
@@ -277,7 +401,7 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         lines = self._lines()
         self.assertEqual(self._document_values(lines, bill)['balance'], 3000)
         values = self._document_values(lines, advance)
-        self.assertEqual((values['advance'], values['balance']), (2000, -2000))
+        self.assertEqual((values['advance'], values['balance']), (2000, 2000))
         self.assertStatement(lines, 0, 3000, 0, 2000, 1000)
 
     def test_direct_bank_entry_settles_bill(self):
@@ -342,8 +466,7 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         payment = self._payment(2000, '2026-11-10', bill)
         lines = self._lines()
         blocks = self._blocks(lines)
-        self.assertEqual(len(blocks), 1)
-        self.assertIn('EUR', blocks[0]['name'])
+        self.assertEqual([block['name'] for block in blocks], ['Statement supplier · EUR'] * 2)
         self.assertStatement(lines, 0, 100, 0, 100, 0)
         self.assertEqual(self._document_values(lines, bill)['balance'], 0)
         values = self._document_values(lines, payment)
@@ -382,36 +505,33 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         self.assertNotIn('Vencida', self._document_values(self._lines(date_to='2026-11-20'), overdue)['ref'])
         self.assertStatement(lines, 300, 100, 0, 0, 400)
 
-    def test_other_movements_and_equivalent_rows(self):
-        euro = self.setup_other_currency('EUR', rates=[('2026-01-01', 0.05)])
-        company_currency = self.company.currency_id
+    def test_other_movements_are_listed_with_bills(self):
         bill = self._bill(1000, '2026-11-05')
-        names = [line['name'] for line in self._lines()]
-        self.assertNotIn('Otros movimientos', names)
-        self.assertNotIn(f'Saldo final en {company_currency.name}', names)
+        self.assertNotIn('Otros movimientos', [line['name'] for line in self._lines()])
         entry = self._entry(self.company_data['default_journal_misc'], '2026-11-10', 60, self.expense)
         self._reconcile(bill, entry)
         lines = self._lines()
-        self.assertEqual(self._summary(lines, 'Otros movimientos'), -60)
+        self.assertIn('Otros movimientos', [line['name'] for line in lines])
+        self.assertEqual(self._document_values(lines, entry)['amount'], -60)
         self.assertEqual(self._applied(lines, bill, entry)['amount'], -60)
         self.assertEqual(self._document_values(lines, bill)['balance'], 940)
-        self._bill(10, '2026-11-12', currency=euro)
-        self.assertEqual(self._summary(self._lines(), f'Saldo final en {company_currency.name}'), 200)
+        self.assertStatement(lines, 0, 940, 0, 0, 940)
 
-    def test_supplier_block_has_no_summary(self):
+    def test_each_report_lists_only_its_sections(self):
         bill = self._bill(1000, '2026-11-05')
         self._payment(400, '2026-11-10', bill)
         self._payment(100, '2026-11-12', bill, method=self.unposted_method)
         lines = self._lines()
-        block = self._blocks(lines)[0]
-        self.assertEqual(self._values(block)['balance'], 600)
+        bills, payments = self._blocks(lines)
+        self.assertEqual(self._values(bills)['balance'], 600)
+        self.assertEqual(self._values(payments)['balance'], 0)
         self.assertEqual(
-            [line['name'] for line in lines if line.get('parent_id') == block['id'] and line['level'] == 3],
+            [line['name'] for line in lines if line.get('class') == 'o_vendor_documents_section'],
             ['Facturas', 'Pagos y anticipos', 'Pagos sin asiento contable'],
         )
         names = [line['name'] for line in lines]
         for label in ('Saldo inicial', 'Saldo final', 'Por pagar después de pagos en proceso'):
-            self.assertEqual(names.count(label), 1)
+            self.assertNotIn(label, names)
 
     def test_lines_are_unique_and_expand_one_by_one(self):
         euro = self.setup_other_currency('EUR', rates=[('2026-01-01', 0.05)])
@@ -420,29 +540,30 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
             self._reconcile(early.move_id, self._bill(amount, '2026-11-05', currency=euro))
         bill = self._bill(500, '2026-11-06')
         self._reconcile(early.move_id, bill)
-        lines = self._lines()
-        self.assertEqual(len(lines), len({line['id'] for line in lines}))
-        self.assertEqual(sum('Aplicado en otra moneda' in line['name'] for line in lines), 2)
-        options = self._options(unfold_all=False)
-        collapsed = self.report._get_lines(options)
-        blocks = self._blocks(collapsed)
-        self.assertEqual(len(blocks), 2)
-        for block in blocks:
-            expanded = self.report.get_expanded_lines(
-                options, block['id'], None, block['expand_function'], None, 0, None)
-            self.assertEqual(
-                [line['id'] for line in expanded],
-                [line['id'] for line in lines if line['id'].startswith(block['id'] + '|')],
-            )
+        for report, transfers in zip(self.reports, (0, 2)):
+            with self.subTest(report=report.name):
+                lines = report._get_lines(self._options(report=report))
+                self.assertEqual(len(lines), len({line['id'] for line in lines}))
+                self.assertEqual(sum('Aplicado en otra moneda' in line['name'] for line in lines), transfers)
+                options = self._options(report=report, unfold_all=False)
+                blocks = self._blocks(report._get_lines(options))
+                self.assertEqual(len(blocks), 2)
+                for block in blocks:
+                    expanded = report.get_expanded_lines(
+                        options, block['id'], None, block['expand_function'], None, 0, None)
+                    self.assertEqual(
+                        [line['id'] for line in expanded],
+                        [line['id'] for line in lines if line['id'].startswith(block['id'] + '|')],
+                    )
 
     def test_statement_respects_companies_and_access(self):
         self._bill(500, '2026-11-05')
         options = self._options()
         other_company = self.env['res.company'].create({'name': 'Statement other company'})
         handler = self.env['account.vendor.statement.report.handler']
-        self.assertTrue(handler._vendor_statements(options))
+        self.assertTrue(handler._statement_details(options))
         for login, group, expected in (
-            ('statement_other', 'account.group_account_basic', []), ('statement_basic', 'base.group_user', None),
+            ('statement_other', 'account.group_account_basic', {}), ('statement_basic', 'base.group_user', None),
         ):
             user = self.env['res.users'].create({
                 'name': login, 'login': login, 'company_id': other_company.id,
@@ -454,10 +575,9 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
             with self.subTest(group=group):
                 if expected is None:
                     with self.assertRaises(AccessError):
-                        restricted._vendor_statements(options)
+                        restricted._statement_details(options)
                 else:
-                    self.assertEqual(restricted._vendor_statements(options), expected)
-                    self.assertFalse(restricted._vendor_statement_documents(options, self.supplier.ids))
+                    self.assertEqual(restricted._statement_details(options), expected)
 
     def test_pending_payments_never_exceed_bill_balance(self):
         first = self._bill(1000, '2026-10-05')
@@ -477,7 +597,34 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         unapplied = next(line for line in lines
                          if line.get('parent_id') == two_line['id'] and line['name'] == 'Sin aplicar')
         self.assertEqual(self._values(unapplied)['in_process'], 200)
-        self.assertEqual(self._summary(lines, 'Por pagar después de pagos en proceso'), -200)
+        self.assertEqual(self._after_pending(lines), -200)
+
+    def test_pending_payments_of_two_contacts_share_the_bill(self):
+        other = self.env['res.partner'].create({'name': 'Statement other', 'phone': '5557654321'})
+        bill = self._bill(1000, '2026-11-05')
+        moved = self._payment(800, '2026-11-06', bill, method=self.unposted_method)
+        moved.action_draft()
+        moved.partner_id = other
+        moved.action_post()
+        own = self._payment(800, '2026-11-07', bill, method=self.unposted_method)
+        self.assertEqual((moved.invoice_ids, moved.partner_id), (bill, other))
+        for partners in (self.supplier | other, self.supplier):
+            with self.subTest(partners=partners.mapped('name')):
+                lines = self._lines(partners=partners)
+                self.assertEqual(self._document_values(lines, bill)['in_process'], 1000)
+                self.assertEqual(self._values(self._blocks(lines)[0])['in_process'], 1000)
+                self.assertEqual(self._applied(lines, own, bill)['in_process'], 200)
+                self.assertEqual(bool(self._document(lines, moved)), other in partners)
+        for report in self.reports:
+            options = self._options(partners=self.supplier | other, report=report, unfold_all=False)
+            lines = report._get_lines(self._options(partners=self.supplier | other, report=report))
+            for block in (line for line in report._get_lines(options) if line['level'] == 2):
+                expanded = report.get_expanded_lines(
+                    options, block['id'], None, block['expand_function'], None, 0, None)
+                self.assertEqual(
+                    [(line['id'], self._values(line)) for line in expanded],
+                    [(line['id'], self._values(line)) for line in lines if line['id'].startswith(block['id'] + '|')],
+                )
 
     def test_pending_payment_uses_group_amounts(self):
         first = self._bill(1000, '2026-10-05')
@@ -544,7 +691,7 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         self.assertEqual(self._summary(self._lines(), label), 1000)
         december = self._lines('2026-12-01', '2026-12-31')
         self.assertEqual(self._summary(december, label), 600)
-        self.assertEqual(self._summary(december, 'Saldo final'), -credit.amount_total)
+        self.assertEqual(self._closing(december), -credit.amount_total)
         document('in_refund', 600, '2026-12-06')
         self.assertNotIn(label, [line['name'] for line in self._lines('2026-12-01', '2026-12-31')])
 
@@ -589,8 +736,10 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
             })
             self.env.invalidate_all()
             with self.subTest(group=name):
-                report = self.report.with_user(user).with_company(self.company)
-                lines = report._get_lines(report.get_options(self._options()))
+                lines = [
+                    line for report in self.reports.with_user(user).with_company(self.company)
+                    for line in report._get_lines(report.get_options(self._options(report=report)))
+                ]
                 self.assertEqual([(line['name'], self._values(line)) for line in lines], expected)
                 references = [self._values(line).get('ref') or '' for line in lines]
                 for group in groups:
@@ -640,18 +789,20 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         bill = self._bill(1234567.89, '2026-11-05')
         self._payment(1000000, '2026-11-10', bill)
         self._payment(34567.89, '2026-11-12', bill, method=self.unposted_method)
-        options = self._options()
-        expected = [
-            (line['name'], [round(column['no_format'], 2) for column in line['columns']
-                            if column['figure_type'] == 'monetary' and column['no_format']])
-            for line in self.report._get_lines(options)
-        ]
-        content = self.report.export_to_xlsx(options)['file_content']
-        rows = list(load_workbook(BytesIO(content)).active.iter_rows(values_only=True))[-len(expected):]
-        self.assertEqual([
-            (row[0].strip(), [round(value, 2) for value in row[1:] if isinstance(value, (int, float)) and value])
-            for row in rows
-        ], expected)
+        for report in self.reports:
+            with self.subTest(report=report.name):
+                options = self._options(report=report)
+                expected = [
+                    (line['name'], [round(column['no_format'], 2) for column in line['columns']
+                                    if column['figure_type'] == 'monetary' and column['no_format']])
+                    for line in report._get_lines(options)
+                ]
+                content = report.export_to_xlsx(options)['file_content']
+                rows = list(load_workbook(BytesIO(content)).active.iter_rows(values_only=True))[-len(expected):]
+                self.assertEqual([
+                    (row[0].strip(), [round(value, 2) for value in row[1:] if isinstance(value, (int, float)) and value])
+                    for row in rows
+                ], expected)
 
     def test_draft_payment_does_not_settle_bill(self):
         euro = self.setup_other_currency('EUR', rates=[('2026-01-01', 0.05)])
@@ -676,8 +827,8 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         advance = self._payment(500, '2026-10-10', is_supplier_prepayment=True)
         lines = self._lines()
         self.assertEqual(self._document_values(lines, bill)['balance'], 500)
-        self.assertEqual(self._document_values(lines, advance)['balance'], -500)
-        self.assertStatement(lines, 0, 0, 0, 0, 0)
+        self.assertEqual(self._document_values(lines, advance)['balance'], 500)
+        self.assertStatement(lines, 500, 0, 0, 500, 0)
         self._reconcile(bill, advance.move_id)
         self.assertFalse(self._blocks(self._lines()))
 
@@ -697,6 +848,24 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
                 self._payment(100 + index, '2026-11-10', bill, partner_id=partner.id)
         count(partners[0])
         self.assertLessEqual(count(partners[1]), count(partners[0]) + 5)
+
+    def test_opening_does_not_query_each_supplier(self):
+        partners = self.env['res.partner'].create([
+            {'name': f'Statement supplier {index}', 'phone': '5551234567'} for index in range(12)])
+        for partner in partners:
+            bill = self._bill(100, '2026-11-05', partner=partner)
+            self._payment(60, '2026-11-10', bill, partner_id=partner.id)
+        for report in self.reports:
+            queries = []
+            for selected in (partners[:2], partners[:2], partners):
+                options = self._options(partners=selected, report=report, unfold_all=False)
+                self.env.flush_all()
+                self.env.invalidate_all()
+                start = self.env.cr.sql_log_count
+                self.assertEqual(len(self._blocks(report._get_lines(options), 'Statement supplier')), len(selected))
+                queries.append(self.env.cr.sql_log_count - start)
+            with self.subTest(report=report.name):
+                self.assertLessEqual(queries[2], queries[1] + 5)
 
     def _counterparts(self, lines):
         return [(line['name'], self._values(line)['balance']) for line in lines if line['name'].startswith('Conciliado ')
@@ -749,9 +918,11 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
             with self.subTest(company=company.name):
                 self.env.flush_all()
                 self.env.invalidate_all()
-                report = self.report.with_user(user).with_context(allowed_company_ids=company.ids)
-                options = report.get_options({**self._options(), 'companies': []})
-                lines = report._get_lines(options)
+                lines = []
+                for report in self.reports.with_user(user).with_context(allowed_company_ids=company.ids):
+                    options = report.get_options({**self._options(report=report), 'companies': []})
+                    lines += report._get_lines(options)
+                    self.assertTrue(report.export_to_xlsx(options)['file_content'])
                 self.assertEqual(self._document_values(lines, own)['balance'], 0)
                 line = next(line for line in lines if line['level'] == 8)
                 other_company = (self.company | branch) - company
@@ -760,7 +931,6 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
                 self.assertNotIn('caret_options', line)
                 self.assertEqual(self._counterparts(lines), [
                     (f'Conciliado en otra compañía · {other_company.name}', balance)])
-                self.assertTrue(report.export_to_xlsx(options)['file_content'])
         report = self.report.with_context(allowed_company_ids=(self.company | branch).ids)
         lines = report._get_lines(report.get_options({**self._options(), 'companies': []}))
         self.assertFalse(self._counterparts(lines))
@@ -772,19 +942,20 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         pending = self._payment(300, '2026-11-12', bill, method=self.unposted_method)
         credit = self._bill(100, '2026-11-15', 'in_refund')
         self._reconcile(bill, credit)
-        options = self._options()
-        caret_options = self.report._get_caret_options()
         opened = {model: self.env[model] for model in ('account.move', 'account.payment')}
-        for line in self.report._get_lines(options):
-            for caret in caret_options.get(line.get('caret_options'), []):
-                params = {'line_id': line['id']}
-                if 'action_param' in caret:
-                    params['action_param'] = caret['action_param']
-                with self.subTest(line=line['name'], option=caret['name']):
-                    action = self.report.dispatch_report_action(options, caret['action'], params)
-                    record = self.env[action['res_model']].browse(action['res_id'])
-                    self.assertIn(record.name, line['name'])
-                    opened[record._name] |= record
+        for report in self.reports:
+            options = self._options(report=report)
+            caret_options = report._get_caret_options()
+            for line in report._get_lines(options):
+                for caret in caret_options.get(line.get('caret_options'), []):
+                    params = {'line_id': line['id']}
+                    if 'action_param' in caret:
+                        params['action_param'] = caret['action_param']
+                    with self.subTest(line=line['name'], option=caret['name']):
+                        action = report.dispatch_report_action(options, caret['action'], params)
+                        record = self.env[action['res_model']].browse(action['res_id'])
+                        self.assertIn(record.name, line['name'])
+                        opened[record._name] |= record
         self.assertEqual(opened, {'account.move': bill | credit, 'account.payment': payment | pending})
 
     def test_validated_payment_without_entry_stays_visible(self):
@@ -807,3 +978,260 @@ class TestVendorStatementReport(AccountTestInvoicingCommon):
         self.assertFalse(self._document(december, payment))
         self.assertTrue(self._document(december, advance))
         self.assertEqual(self._applied(self._lines(), payment, bill)['in_process'], 1000)
+
+
+@tagged('post_install', '-at_install')
+class TestVendorBillReport(VendorStatementCommon):
+    def assertColumns(self, line, **expected):
+        self.assertTrue(line)
+        values = self._values(line)
+        self.assertEqual({column: values[column] or 0 for column in (
+            'untaxed', 'tax', 'amount', 'paid', 'advance', 'credit_note', 'balance', 'in_process',
+        )}, {**dict.fromkeys(('untaxed', 'tax', 'amount', 'paid', 'advance', 'credit_note', 'balance', 'in_process'), 0),
+             **expected})
+
+    def _total(self, lines, currency=None):
+        name = f'Total {(currency or self.company.currency_id).name}'
+        return next((line for line in lines if line['name'] == name), None)
+
+    def test_columns_add_listed_documents(self):
+        earlier = self._bill(500, '2026-09-10')
+        bill = self._bill(1000, '2026-11-05')
+        self._payment(1500, '2026-11-20', earlier | bill)
+        lines = self._lines()
+        expected = {'untaxed': 1500, 'amount': 1500, 'paid': 1500}
+        self.assertColumns(self._blocks(lines)[0], **expected)
+        self.assertColumns(self._total(lines), **expected)
+
+    def test_applied_credit_note_counts_once(self):
+        bill = self._bill(1000, '2026-11-05')
+        self._reconcile(bill, self._bill(400, '2026-11-10', 'in_refund'))
+        self._bill(300, '2026-11-12', 'in_refund')
+        lines = self._lines()
+        self.assertColumns(self._blocks(lines)[0], untaxed=1000, amount=1000, credit_note=700, balance=300)
+
+    def test_partially_applied_credit_note_counts_once(self):
+        bill = self._bill(100, '2026-11-05')
+        self._reconcile(bill, self._bill(250, '2026-11-10', 'in_refund'))
+        self.assertColumns(self._blocks(self._lines())[0], untaxed=100, amount=100, credit_note=250, balance=-150)
+
+    def test_payments_are_only_shown_as_applied(self):
+        bill = self._bill(1000, '2026-11-05')
+        payment = self._payment(300, '2026-11-10', bill)
+        advance = self._payment(900, '2026-11-11', is_supplier_prepayment=True)
+        self._reconcile(advance.move_id, bill)
+        self._payment(80, '2026-11-12')
+        lines = self._lines()
+        self.assertFalse(self._document(lines, payment))
+        self.assertFalse(self._document(lines, advance))
+        self.assertEqual(self._applied(lines, bill, payment)['paid'], 300)
+        self.assertEqual(self._applied(lines, bill, advance)['advance'], 700)
+        self.assertColumns(self._blocks(lines)[0], untaxed=1000, amount=1000, paid=300, advance=700)
+
+    def test_supplier_with_only_payments_is_not_listed(self):
+        self._payment(2000, '2026-11-03', is_supplier_prepayment=True)
+        self._payment(50, '2026-11-03', method=self.unposted_method)
+        self.assertFalse(self._lines())
+
+    def test_in_process_only_counts_linked_amount(self):
+        self._payment(1200, '2026-11-10', self._bill(1000, '2026-11-05'), method=self.unposted_method)
+        self.assertColumns(
+            self._blocks(self._lines())[0], untaxed=1000, amount=1000, balance=1000, in_process=1000)
+
+    def test_earlier_credit_note_applied_in_other_currency(self):
+        euro = self.setup_other_currency('EUR', rates=[('2026-01-01', 0.05)])
+        credit = self._bill(2000, '2026-10-20', 'in_refund')
+        self._reconcile(credit, self._bill(100, '2026-11-05', currency=euro))
+        lines = self._lines()
+        blocks = {line['name'].rsplit(' ', 1)[1]: line for line in self._blocks(lines)}
+        self.assertColumns(blocks[self.company.currency_id.name])
+        self.assertColumns(blocks['EUR'], untaxed=100, amount=100, credit_note=100)
+        moved = next(line for line in lines if 'Aplicado en otra moneda' in line['name'])
+        self.assertColumns(moved, credit_note=-2000)
+
+    def test_totals_add_every_supplier(self):
+        other = self.env['res.partner'].create({'name': 'Other supplier', 'phone': '5557654321'})
+        self._payment(30, '2026-11-08', self._bill(100, '2026-11-05'))
+        self._bill(40, '2026-11-09', partner=other)
+        self._entry(self.company_data['default_journal_misc'], '2026-11-10', -5, self.expense)
+        lines = self._lines(partners=self.supplier | other)
+        self.assertColumns(self._total(lines), untaxed=140, amount=145, paid=30, balance=115)
+
+
+@tagged('post_install', '-at_install')
+class TestVendorPaymentReport(VendorStatementCommon):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.report = cls.env.ref('entintados_pdv.vendor_payment_detail_report')
+
+    def assertColumns(self, line, paid=0, advance=0, balance=0, in_process=0):
+        self.assertTrue(line)
+        values = self._values(line)
+        self.assertEqual(
+            [values[column] or 0 for column in ('paid', 'advance', 'balance', 'in_process')],
+            [paid, advance, balance, in_process],
+        )
+
+    def _total(self, lines, currency=None):
+        name = f'Total {(currency or self.company.currency_id).name}'
+        return next((line for line in lines if line['name'] == name), None)
+
+    def _sections(self, lines):
+        return [line['name'] for line in lines if line.get('class') == 'o_vendor_documents_section']
+
+    def test_only_payments_are_listed(self):
+        first, second = self._bill(500, '2026-09-10'), self._bill(1000, '2026-11-05')
+        payment = self._payment(1500, '2026-11-20', first | second)
+        self._bill(300, '2026-11-12', 'in_refund')
+        self._entry(self.company_data['default_journal_misc'], '2026-11-10', 60, self.expense)
+        lines = self._lines()
+        self.assertEqual(self._sections(lines), ['Pagos y anticipos'])
+        self.assertColumns(self._document(lines, payment), paid=1500)
+        self.assertEqual(self._applied(lines, payment, first)['paid'], 500)
+        self.assertEqual(self._applied(lines, payment, second)['paid'], 1000)
+        self.assertColumns(self._blocks(lines)[0], paid=1500)
+        self.assertColumns(self._total(lines), paid=1500)
+        # Una columna sin movimientos muestra cero, no un espacio vacío.
+        self.assertEqual(self._values(self._blocks(lines)[0])['advance'], 0)
+        self.assertEqual(len(lines), len({line['id'] for line in lines}))
+
+    def test_supplier_without_payments_is_not_listed(self):
+        self._bill(1000, '2026-11-05')
+        self.assertFalse(self._lines())
+
+    def test_available_amount_is_positive(self):
+        advance = self._payment(2000, '2026-10-03', is_supplier_prepayment=True)
+        bill = self._bill(500, '2026-11-05')
+        self._reconcile(advance.move_id, bill)
+        payment = self._payment(100, '2026-11-08')
+        lines = self._lines()
+        self.assertColumns(self._document(lines, advance), advance=2000, balance=1500)
+        self.assertColumns(self._document(lines, payment), paid=100, balance=100)
+        self.assertColumns(self._blocks(lines)[0], paid=100, advance=2000, balance=1600)
+
+    def test_refund_reduces_payments(self):
+        self._payment(1000, '2026-11-10', self._bill(1000, '2026-11-05'))
+        refund = self._payment(
+            250, '2026-11-20', self._bill(250, '2026-11-15', 'in_refund'),
+            method=self.bank.inbound_payment_method_line_ids[:1], payment_type='inbound',
+        )
+        lines = self._lines()
+        self.assertColumns(self._document(lines, refund), paid=-250)
+        self.assertColumns(self._blocks(lines)[0], paid=750)
+
+    def test_unposted_payment_only_counts_in_process(self):
+        bill = self._bill(1000, '2026-11-05')
+        payment = self._payment(1200, '2026-11-10', bill, method=self.unposted_method)
+        lines = self._lines()
+        self.assertEqual(self._sections(lines), ['Pagos sin asiento contable'])
+        self.assertColumns(self._document(lines, payment), in_process=1200)
+        self.assertEqual(self._applied(lines, payment, bill)['in_process'], 1000)
+        self.assertColumns(self._blocks(lines)[0], in_process=1200)
+        self.assertColumns(self._total(lines), in_process=1200)
+
+    def test_payment_in_other_currency(self):
+        euro = self.setup_other_currency('EUR', rates=[('2026-01-01', 0.05)])
+        name = self.company.currency_id.name
+        payment = self._payment(2000, '2026-11-10', self._bill(100, '2026-11-05', currency=euro))
+        lines = self._lines()
+        self.assertEqual([line['name'] for line in self._blocks(lines)], ['Statement supplier · EUR'])
+        self.assertColumns(self._document(lines, payment), paid=100)
+        self.assertIn(f'Pagado con {name} 2,000.00', self._document_values(lines, payment)['ref'])
+        self.assertColumns(self._total(lines, euro), paid=100)
+
+    def test_earlier_payment_applied_in_other_currency(self):
+        euro = self.setup_other_currency('EUR', rates=[('2026-01-01', 0.05)])
+        for column, values in (('paid', {}), ('advance', {'is_supplier_prepayment': True})):
+            with self.subTest(column=column), self.cr.savepoint() as savepoint:
+                payment = self._payment(2000, '2026-10-20', **values)
+                self._reconcile(payment.move_id, self._bill(100, '2026-11-05', currency=euro))
+                lines = self._lines()
+                self.assertEqual(self._sections(lines), ['Pagos y anticipos'] * 2)
+                blocks = {line['name'].rsplit(' ', 1)[1]: line for line in self._blocks(lines)}
+                self.assertColumns(blocks[self.company.currency_id.name])
+                self.assertColumns(blocks['EUR'], **{column: 100})
+                moved = next(line for line in lines if 'Aplicado en otra moneda' in line['name'])
+                self.assertColumns(moved, **{column: -2000})
+                savepoint.rollback()
+                self.env.invalidate_all()
+
+    def test_totals_add_every_supplier(self):
+        other = self.env['res.partner'].create({'name': 'Other supplier', 'phone': '5557654321'})
+        self._payment(100, '2026-11-08')
+        self._payment(40, '2026-11-09', partner_id=other.id, is_supplier_prepayment=True)
+        self._payment(7, '2026-11-09', partner_id=other.id, method=self.unposted_method)
+        lines = self._lines(partners=self.supplier | other)
+        self.assertColumns(self._blocks(lines, 'Other supplier')[0], advance=40, balance=40, in_process=7)
+        self.assertColumns(self._total(lines), paid=100, advance=40, balance=140, in_process=7)
+
+    def test_invoiced_advance_is_informative(self):
+        account = self.env['account.account'].create({
+            'name': 'Payment supplier advances', 'code': 'VPTADV', 'account_type': 'asset_current',
+            'reconcile': True, 'company_ids': [Command.set(self.company.ids)],
+        })
+        self.company.supplier_advance_account_id = account
+        advance = self._create_invoice(
+            move_type='in_invoice', partner_id=self.supplier, invoice_date='2026-11-05', date='2026-11-05', post=True,
+            currency_id=self.company.currency_id,
+            invoice_line_ids=[Command.create({
+                'name': 'Advance', 'price_unit': 1000, 'account_id': account.id,
+                'tax_ids': [Command.set(self.tax_purchase_a.ids)],
+            })],
+        )
+        label = 'Anticipos facturados por aplicar (sin impuestos)'
+        lines = self._lines()
+        self.assertFalse(self._blocks(lines))
+        self.assertColumns(self._total(lines))
+        self.assertEqual(self._summary(lines, label), 1000)
+        self._payment(advance.amount_total, '2026-11-06', advance)
+        lines = self._lines()
+        self.assertColumns(self._total(lines), paid=advance.amount_total)
+        self.assertEqual(self._summary(lines, label), 1000)
+
+    def test_expands_one_by_one(self):
+        euro = self.setup_other_currency('EUR', rates=[('2026-01-01', 0.05)])
+        early = self._payment(3000, '2026-10-20')
+        self._reconcile(early.move_id, self._bill(100, '2026-11-05', currency=euro))
+        self._payment(50, '2026-11-09', method=self.unposted_method)
+        lines = self._lines()
+        options = self._options(unfold_all=False)
+        blocks = self._blocks(self.report._get_lines(options))
+        self.assertEqual(len(blocks), 2)
+        for block in blocks:
+            expanded = self.report.get_expanded_lines(
+                options, block['id'], None, block['expand_function'], None, 0, None)
+            self.assertEqual(
+                [line['id'] for line in expanded],
+                [line['id'] for line in lines if line['id'].startswith(block['id'] + '|')],
+            )
+
+    def test_menu_and_access(self):
+        menus = self.env.ref('entintados_pdv.menu_vendor_payment_detail_report')
+        self._payment(100, '2026-11-08')
+        self._payment(50, '2026-11-09', method=self.unposted_method)
+        for name in ('invoice', 'basic', 'readonly', 'manager'):
+            user = self.env['res.users'].create({
+                'name': name, 'login': f'payment_report_{name}', 'company_id': self.company.id,
+                'company_ids': [Command.set(self.company.ids)],
+                'group_ids': [Command.set([self.env.ref(f'account.group_account_{name}').id])],
+            })
+            self.env.invalidate_all()
+            with self.subTest(group=name):
+                visible = menus.id in self.env['ir.ui.menu'].with_user(user)._visible_menu_ids()
+                self.assertEqual(visible, name != 'invoice')
+                if visible:
+                    report = self.report.with_user(user).with_company(self.company)
+                    lines = report._get_lines(report.get_options(self._options()))
+                    self.assertColumns(self._total(lines), paid=100, balance=100, in_process=50)
+
+    @freeze_time('2026-12-28')
+    def test_default_period_and_filters(self):
+        options = self.report.get_options({'selected_variant_id': self.report.id})
+        self.assertEqual((options['date']['date_from'], options['date']['date_to']), ('2026-12-01', '2026-12-28'))
+        category = self.env['res.partner.category'].create({'name': 'Payment category'})
+        self._payment(100, '2026-11-08')
+        everyone = self.env['res.partner']
+        self.assertFalse(self._blocks(self._lines(partners=everyone, partner_categories=category.ids)))
+        self.supplier.category_id = category
+        self.assertTrue(self._blocks(self._lines(partners=everyone, partner_categories=category.ids)))

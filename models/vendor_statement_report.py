@@ -5,23 +5,23 @@ from odoo.fields import Domain
 from odoo.tools import SQL, format_date
 
 
-# Orden en que se presentan los movimientos de la cuenta por pagar.
-MOVEMENTS = ('bill', 'credit_note', 'payment', 'advance', 'other')
 # Columna en la que se muestra el importe de cada tipo de movimiento.
 AMOUNT_COLUMNS = {
     'bill': 'amount', 'credit_note': 'credit_note', 'payment': 'paid', 'advance': 'advance',
-    'other': 'amount', 'transfer': 'amount',
+    'other': 'amount',
 }
 
 
 HANDLER = 'account.vendor.statement.report.handler'
+BILL_HANDLER = 'account.vendor.bill.report.handler'
+PAYMENT_HANDLER = 'account.vendor.payment.report.handler'
 
 
 class VendorStatementReport(models.Model):
     _inherit = 'account.report'
 
     def _init_options_date(self, options, previous_options):
-        if self.custom_handler_model_name == HANDLER and not previous_options.get('date'):
+        if self.custom_handler_model_name in (BILL_HANDLER, PAYMENT_HANDLER) and not previous_options.get('date'):
             # Mes en curso hasta hoy. Se fija aquí para que el encabezado de las columnas use las mismas fechas.
             today = fields.Date.context_today(self)
             previous_options = {**previous_options, 'date': {
@@ -35,6 +35,10 @@ class VendorStatementReportHandler(models.AbstractModel):
     _name = HANDLER
     _inherit = 'account.report.custom.handler'
     _description = 'Estado de cuenta de proveedores'
+    # Signo con el que se muestra el saldo de un documento, que se calcula como deuda.
+    _statement_balance_sign = 1
+    # Indica si el total de cada moneda informa los anticipos facturados que faltan por aplicar.
+    _statement_shows_advances = False
 
     def _custom_options_initializer(self, report, options, previous_options):
         super()._custom_options_initializer(report, options, previous_options)
@@ -144,7 +148,7 @@ class VendorStatementReportHandler(models.AbstractModel):
     def _statement_partials(self, condition):
         """Conciliaciones con los datos de sus dos apuntes, ambos publicados."""
         return self._statement_rows(SQL(
-            """SELECT partial.id, partial.max_date, partial.amount, partial.exchange_move_id,
+            """SELECT partial.id, partial.max_date, partial.exchange_move_id,
                       partial.debit_amount_currency, partial.credit_amount_currency,
                       %s, %s
                  FROM account_partial_reconcile partial
@@ -165,25 +169,17 @@ class VendorStatementReportHandler(models.AbstractModel):
                 return 'credit', 'debit'
         return 'debit', 'credit'
 
-    def _statement_transfers(self, scope):
+    def _statement_transfers(self, scope, line_ids):
         """Aplicaciones entre monedas: el apunte `source` pasa a la moneda del documento que salda."""
-        partner_condition = SQL()
-        if scope['partners'] is not None:
-            partner_condition = SQL(
-                "AND (debit_partner.commercial_partner_id = ANY(%(partners)s) "
-                "OR credit_partner.commercial_partner_id = ANY(%(partners)s))",
-                partners=list(scope['partners']),
-            )
         transfers = []
         for partial in self._statement_partials(SQL(
             """debit_line.currency_id != credit_line.currency_id
                AND debit_line.id IN %(lines)s AND credit_line.id IN %(lines)s
-               AND partial.max_date <= %(date_to)s %(partners)s""",
-            lines=self._statement_readable_lines(scope), date_to=scope['date_to'], partners=partner_condition,
+               AND (debit_line.id = ANY(%(line_ids)s) OR credit_line.id = ANY(%(line_ids)s))
+               AND partial.max_date <= %(date_to)s""",
+            lines=self._statement_readable_lines(scope), line_ids=line_ids, date_to=scope['date_to'],
         )):
             source, target = self._statement_transfer_sides(partial)
-            if scope['partners'] is not None and partial[f'{source}_partner_id'] not in scope['partners']:
-                continue
             sign = 1 if source == 'debit' else -1
             transfers.append({
                 'partial_id': partial['id'], 'line_id': partial[f'{source}_id'], 'move_id': partial[f'{source}_move_id'],
@@ -195,7 +191,6 @@ class VendorStatementReportHandler(models.AbstractModel):
                 'target_move_id': partial[f'{target}_move_id'], 'target_kind': partial[f'{target}_kind'],
                 'source_amount': sign * partial[f'{source}_amount_currency'],
                 'target_amount': -sign * partial[f'{target}_amount_currency'],
-                'company_amount': sign * partial['amount'],
                 'exchange_move_id': partial['exchange_move_id'],
                 'exchange_partial_id': None, 'exchange_line_id': None, 'exchange_amount': 0.0,
             })
@@ -227,68 +222,6 @@ class VendorStatementReportHandler(models.AbstractModel):
                 'exchange_partial_id': partial['id'], 'exchange_line_id': partial[f'{other}_id'],
                 'exchange_amount': amount, 'source_amount': transfer['source_amount'] + amount,
             })
-
-    def _vendor_statements(self, options):
-        """Un bloque por contacto comercial y moneda; la suma de sus movimientos es el saldo final."""
-        scope = self._statement_scope(options)
-        date_from = scope['date_from']
-        keys = ('opening', *MOVEMENTS, 'company_closing', 'in_process', 'advance_available')
-        blocks = defaultdict(lambda: dict.fromkeys(keys, 0.0))
-        for row in self._statement_rows(SQL(
-            """SELECT partner_id, currency_id, kind, date >= %s AS in_period,
-                      -SUM(amount_currency) AS amount, -SUM(balance) AS company_amount
-                 FROM (SELECT %s, line.amount_currency, line.balance FROM %s WHERE %s) entries
-             GROUP BY 1, 2, 3, 4""",
-            date_from, self._statement_line_columns(''), self._statement_source(''), self._statement_conditions(scope),
-        )):
-            block = blocks[row['partner_id'], row['currency_id']]
-            block[row['kind'] if row['in_period'] else 'opening'] += row['amount']
-            block['company_closing'] += row['company_amount']
-        for transfer in self._statement_transfers(scope):
-            source = blocks[transfer['partner_id'], transfer['source_currency_id']]
-            target = blocks[transfer['partner_id'], transfer['target_currency_id']]
-            in_period = transfer['transfer_date'] >= date_from
-            target[transfer['kind'] if in_period else 'opening'] += transfer['target_amount']
-            if not in_period:
-                source_key = 'opening'
-            else:
-                source_key = transfer['kind'] if transfer['date'] >= date_from else 'other'
-            source[source_key] += transfer['source_amount']
-            source['other' if in_period else 'opening'] -= transfer['exchange_amount']
-            source['company_closing'] += transfer['company_amount']
-            target['company_closing'] -= transfer['company_amount']
-
-        pending = self._statement_pending_payments(scope)
-        for key, items in pending.items():
-            blocks[key]['in_process'] = sum(item['amount'] for item in items)
-        for key, amount in self._statement_invoiced_advances(scope).items():
-            blocks[key]['advance_available'] = amount
-
-        statements = []
-        company_currency = self.env.company.currency_id
-        for (partner_id, currency_id), values in blocks.items():
-            currency = self.env['res.currency'].browse(currency_id)
-            values.update({key: (company_currency if key == 'company_closing' else currency).round(value)
-                           for key, value in values.items()})
-        # Los importes de un bloque pueden compensarse y dejarlo en cero aunque tenga documentos por mostrar.
-        empty = [key for key, values in blocks.items() if not any(values.values()) and not pending.get(key)]
-        documents = self._vendor_statement_documents(options, {key[0] for key in empty}) if empty else {}
-        for key in empty:
-            if not documents.get(key):
-                del blocks[key]
-        partners = self.env['res.partner'].browse({partner_id for partner_id, _currency in blocks if partner_id})
-        for (partner_id, currency_id), values in blocks.items():
-            currency = self.env['res.currency'].browse(currency_id)
-            statements.append({
-                **values,
-                'partner': self.env['res.partner'].browse(partner_id or []).with_prefetch(partners.ids),
-                'currency': currency,
-                'pending': pending.get((partner_id, currency_id), []),
-                'closing': currency.round(values['opening'] + sum(values[key] for key in MOVEMENTS)),
-            })
-        return sorted(statements, key=lambda item: (
-            not item['partner'], item['partner'].display_name or '', item['partner'].id or 0, item['currency'].name,
-        ))
 
     def _statement_invoiced_advances(self, scope):
         """Saldo al corte de la cuenta de anticipos a proveedores. Es un activo: no forma parte de lo que se debe."""
@@ -328,18 +261,27 @@ class VendorStatementReportHandler(models.AbstractModel):
                 document['due'] = row['due']
         return documents
 
-    def _statement_pending_payments(self, scope):
+    def _statement_pending_payments(self, scope, move_ids):
         """Pagos sin asiento, en proceso o validados, repartidos entre sus facturas, por (contacto comercial, moneda).
 
-        No forman parte del saldo: solo indican qué quedaría por pagar cuando se contabilicen.
+        No forman parte del saldo: solo indican qué quedaría por pagar cuando se contabilicen. Incluye los pagos de
+        otros contactos ligados a los mismos documentos, para que el reparto no dependa del filtro de proveedor.
         """
-        domain = [
+        domain = Domain([
             ('partner_type', '=', 'supplier'), ('state', 'in', ('in_process', 'paid')), ('move_id', '=', False),
             ('company_id', 'in', scope['companies']), ('date', '<=', scope['date_to']),
-        ]
-        if scope['partners'] is not None:
-            domain.append(('partner_id.commercial_partner_id', 'in', scope['partners']))
-        payments = self.env['account.payment'].search(domain, order='date, id')
+        ])
+        Payment = self.env['account.payment']
+        if scope['partners'] is None:
+            payments = Payment.search(domain, order='date, id')
+        else:
+            payments = Payment.search(domain & Domain('partner_id.commercial_partner_id', 'in', scope['partners']))
+            linked = set(move_ids) | set(payments.invoice_ids.ids)
+            while linked:
+                found = Payment.search(domain & Domain('invoice_ids', 'in', list(linked))) - payments
+                payments |= found
+                linked = set(found.invoice_ids.ids) - linked
+            payments = payments.sorted(lambda payment: (payment.date, payment.id))
         documents = self._statement_open_documents(scope, payments.invoice_ids.ids)
         settled = {move_id for move_id, document in documents.items() if not document['balance']}
         result = defaultdict(list)
@@ -384,28 +326,33 @@ class VendorStatementReportHandler(models.AbstractModel):
                 })
         return result
 
-    def _statement_counterparts(self, scope, partner_ids):
+    def _statement_counterparts(self, scope):
         """Importes conciliados al corte con otro contacto o con una compañía que no está activa.
 
         La conciliación salda el documento, pero la deuda sigue en su contacto y compañía: este importe es la diferencia.
         """
-        companies = scope['companies']
+        companies, partners = scope['companies'], scope['partners']
+        partner_condition = SQL()
+        if partners is not None:
+            partner_condition = SQL(
+                "AND (debit_partner.commercial_partner_id = ANY(%(partners)s) "
+                "OR credit_partner.commercial_partner_id = ANY(%(partners)s))", partners=list(partners),
+            )
         result = defaultdict(dict)
         for partial in self._statement_partials(SQL(
             """partial.max_date <= %(date_to)s
                AND (debit_line.id IN %(lines)s OR credit_line.id IN %(lines)s)
-               AND (COALESCE(debit_partner.commercial_partner_id, 0) = ANY(%(partners)s)
-                    OR COALESCE(credit_partner.commercial_partner_id, 0) = ANY(%(partners)s))
                AND (debit_partner.commercial_partner_id IS DISTINCT FROM credit_partner.commercial_partner_id
-                    OR debit_line.company_id != ALL(%(companies)s) OR credit_line.company_id != ALL(%(companies)s))""",
+                    OR debit_line.company_id != ALL(%(companies)s) OR credit_line.company_id != ALL(%(companies)s))
+               %(partners)s""",
             date_to=scope['date_to'], lines=self._statement_readable_lines(scope),
-            partners=[partner or 0 for partner in partner_ids], companies=companies,
+            partners=partner_condition, companies=companies,
         )):
             both_active = partial['debit_company_id'] in companies and partial['credit_company_id'] in companies
             transferred = both_active and partial['debit_currency_id'] != partial['credit_currency_id']
             for side, other, sign in (('debit', 'credit', 1), ('credit', 'debit', -1)):
                 partner_id = partial[f'{side}_partner_id']
-                if partial[f'{side}_company_id'] not in companies or partner_id not in partner_ids:
+                if partial[f'{side}_company_id'] not in companies or (partners is not None and partner_id not in partners):
                     continue
                 # Entre monedas, el importe queda en la del documento saldado.
                 money = self._statement_transfer_sides(partial)[1] if transferred else side
@@ -419,15 +366,13 @@ class VendorStatementReportHandler(models.AbstractModel):
                 counterpart['move_ids'].append(partial[f'{side}_move_id'])
         return result
 
-    def _vendor_statement_documents(self, options, partner_ids):
+    def _vendor_statement_documents(self, scope):
         """Documentos del período o con importe abierto a su inicio, por (contacto comercial, moneda)."""
-        scope = {**self._statement_scope(options), 'partners': None}
         date_from, date_to = scope['date_from'], scope['date_to']
-        partners = SQL("COALESCE(partner.commercial_partner_id, 0) = ANY(%s)", [partner or 0 for partner in partner_ids])
         lines = self._statement_rows(SQL(
             """WITH entries AS (
                    SELECT %(columns)s, line.amount_currency, line.date_maturity
-                     FROM %(source)s WHERE %(conditions)s AND %(partners)s
+                     FROM %(source)s WHERE %(conditions)s
                ), relevant AS (
                    SELECT entries.move_id
                      FROM entries
@@ -437,7 +382,7 @@ class VendorStatementReportHandler(models.AbstractModel):
                )
                SELECT * FROM entries WHERE move_id IN (SELECT move_id FROM relevant) ORDER BY date, move_id, id""",
             columns=self._statement_line_columns(''), source=self._statement_source(''),
-            conditions=self._statement_conditions(scope), partners=partners, date_from=date_from,
+            conditions=self._statement_conditions(scope), date_from=date_from,
             applied=self._statement_applied('entries', SQL("partial.max_date < %s", date_from)),
         ))
         documents = {}
@@ -475,7 +420,7 @@ class VendorStatementReportHandler(models.AbstractModel):
 
         # Lo aplicado en otra moneda se muestra en el bloque del documento que saldó.
         moved = defaultdict(dict)
-        for transfer in self._statement_transfers(scope):
+        for transfer in self._statement_transfers(scope, list(lines_by_id)) if lines_by_id else []:
             if transfer['target_line_id'] in lines_by_id:
                 document, _installment = lines_by_id[transfer['target_line_id']]
                 for item in document['applications']:
@@ -521,7 +466,8 @@ class VendorStatementReportHandler(models.AbstractModel):
             })
             if not same_period:
                 moved[transfer['partner_id'], transfer['source_currency_id'], transfer['partial_id'], 'transfer'] = {
-                    'move_id': transfer['move_id'], 'kind': 'transfer', 'date': transfer['transfer_date'],
+                    'move_id': transfer['move_id'], 'kind': 'transfer', 'source_kind': transfer['kind'],
+                    'date': transfer['transfer_date'],
                     'amount': transfer['source_amount'], 'balance': 0.0, 'installments': [], 'original': None,
                     'applications': [{
                         'partial_id': transfer['partial_id'], 'move_id': transfer['target_move_id'],
@@ -540,7 +486,7 @@ class VendorStatementReportHandler(models.AbstractModel):
                 result[key[0], key[1]].append(document)
         for items in result.values():
             items.sort(key=lambda item: (item['date'], item['move_id']))
-        for key, counterparts in self._statement_counterparts(scope, partner_ids).items():
+        for key, counterparts in self._statement_counterparts(scope).items():
             currency = self.env['res.currency'].browse(key[1])
             for (company_id, partner_id), values in counterparts.items():
                 balance = currency.round(values['amount'])
@@ -552,102 +498,129 @@ class VendorStatementReportHandler(models.AbstractModel):
                     })
         return result
 
+    def _statement_sections(self):
+        """Secciones que lista el reporte, en orden: (clave, nombre)."""
+        return []
+
+    def _statement_document_section(self, document):
+        kind = document['kind']
+        if kind == 'transfer':
+            return 'payment' if document['source_kind'] in ('payment', 'advance') else 'other'
+        return 'payment' if kind == 'advance' else kind
+
+    def _statement_document_column(self, document):
+        # Lo aplicado en otra moneda sale de la misma columna en la que está su documento.
+        return AMOUNT_COLUMNS[document.get('source_kind') or document['kind']]
+
+    def _statement_document_amounts(self, document):
+        """Importes, por columna, del renglón de un documento."""
+        column = self._statement_document_column(document)
+        # Facturas y otros movimientos muestran su efecto en la deuda; pagos y notas, el importe que la reduce.
+        sign = -1 if column != 'amount' else 1
+        amounts = {
+            'balance': self._statement_balance_sign * document['balance'],
+            'in_process': document.get('in_process'),
+            column: sign * document['amount'],
+        }
+        if document['kind'] == 'bill':
+            move = document['move']
+            applied = defaultdict(float)
+            for item in document['applications']:
+                if item['kind'] in ('payment', 'advance', 'credit_note'):
+                    applied[AMOUNT_COLUMNS[item['kind']]] -= item['amount']
+            amounts.update({
+                'untaxed': move.amount_untaxed, 'tax': move.amount_tax,
+                **{key: move.currency_id.round(applied[key]) for key in ('paid', 'advance', 'credit_note')},
+            })
+        return amounts
+
+    def _statement_listed_values(self, documents):
+        """Suma, por columna, de los documentos que se listan en un bloque."""
+        values = dict.fromkeys(
+            ('untaxed', 'tax', 'amount', 'paid', 'advance', 'credit_note', 'balance', 'in_process'), 0.0)
+        for section, items in documents.items():
+            for item in items:
+                if section == 'pending':
+                    amounts = {'in_process': item['amount']}
+                elif section == 'counterpart':
+                    amounts = {'balance': item['balance']}
+                else:
+                    amounts = self._statement_document_amounts(item)
+                for column, amount in amounts.items():
+                    values[column] += amount or 0
+        return values
+
+    def _statement_section_documents(self, documents):
+        """Documentos de un bloque por sección, solo de las secciones que lista el reporte."""
+        sections = defaultdict(list)
+        for document in documents:
+            sections[self._statement_document_section(document)].append(document)
+        return {section: sections[section] for section, _name in self._statement_sections() if sections[section]}
+
     def _statement_columns(self, report, options, values, currency=False):
         return [
             report._build_column_dict(values.get(column['expression_label']), column, options=options, currency=currency)
             for column in options['columns']
         ]
 
-    def _statement_bill_totals(self, options):
-        """Subtotal e impuestos facturados en el período, por contacto comercial y moneda."""
-        scope = self._statement_scope(options)
-        domain = [
-            ('move_type', 'in', ('in_invoice', 'in_receipt')), ('state', '=', 'posted'),
-            ('company_id', 'in', scope['companies']),
-            ('date', '>=', scope['date_from']), ('date', '<=', scope['date_to']),
-        ]
-        if scope['partners'] is not None:
-            domain.append(('commercial_partner_id', 'in', scope['partners']))
-        return {
-            (partner.id or None, currency.id): {'untaxed': untaxed, 'tax': tax}
-            for partner, currency, untaxed, tax in self.env['account.move']._read_group(
-                domain, ['commercial_partner_id', 'currency_id'], ['amount_untaxed:sum', 'amount_tax:sum'],
-            )
-        }
-
-    def _statement_header_values(self, statement):
-        return {
-            'untaxed': statement.get('untaxed', 0), 'tax': statement.get('tax', 0), 'amount': statement['bill'],
-            'credit_note': -statement['credit_note'], 'paid': -statement['payment'], 'advance': -statement['advance'],
-            'balance': statement['closing'], 'in_process': statement['in_process'],
-        }
-
-    def _statement_summary(self, options, statement):
-        """Renglones del total de una moneda: (clave, nombre, importe con signo, moneda)."""
-        currency = statement['currency']
-        rows = [
-            ('opening', _('Saldo inicial'), statement['opening']),
-            ('bill', _('Facturas'), statement['bill']),
-            ('credit_note', _('Notas de crédito'), statement['credit_note']),
-            ('payment', _('Pagos y anticipos'), currency.round(statement['payment'] + statement['advance'])),
-        ]
-        if statement['other']:
-            rows.append(('other', _('Otros movimientos'), statement['other']))
-        rows.append(('closing', _('Saldo final'), statement['closing']))
-        rows = [(*row, currency) for row in rows]
-        companies = self._statement_companies(options)
-        company_currency = self.env.company.currency_id
-        if currency != company_currency and companies.currency_id == company_currency:
-            rows.append(('company_closing', _('Saldo final en %s', company_currency.name),
-                         statement['company_closing'], company_currency))
-        if statement['pending']:
-            rows.append(('after_pending', _('Por pagar después de pagos en proceso'),
-                         currency.round(statement['closing'] - statement['in_process']), currency))
-        if statement['advance_available']:
-            rows.append(('advance_available', _('Anticipos facturados por aplicar (sin impuestos)'),
-                         statement['advance_available'], currency))
-        return rows
-
-    def _statement_summary_lines(self, report, options, statement, parent_line_id):
-        return [{
-            'id': report._get_generic_line_id(None, None, parent_line_id=parent_line_id, markup=f'summary_{key}'),
-            'parent_id': parent_line_id, 'name': name, 'level': 3,
-            'class': f'o_vendor_statement_{key}',
-            'columns': self._statement_columns(report, options, {'balance': amount}, currency),
-        } for key, name, amount, currency in self._statement_summary(options, statement)]
-
     def _dynamic_lines_generator(self, report, options, all_column_groups_expression_totals, warnings=None):
         lines = []
         totals = {}
-        pending = defaultdict(list)
-        bill_totals = self._statement_bill_totals(options)
-        for statement in self._vendor_statements(options):
-            partner, currency = statement['partner'], statement['currency']
-            statement.update(bill_totals.get((partner.id or None, currency.id), {}))
-            pending[currency] += statement['pending']
+        for (partner, currency), documents in self._statement_sorted_blocks(self._statement_details(options)):
+            sections = self._statement_section_documents(documents)
+            if not sections:
+                continue
+            values = {
+                column: currency.round(value) for column, value in self._statement_listed_values(sections).items()}
             total = totals.setdefault(currency, defaultdict(float))
-            for key, value in statement.items():
-                if key not in ('partner', 'currency', 'pending'):
-                    total[key] += value
-            line_id = report._get_generic_line_id(
-                'res.partner', partner.id or None, markup=f'vendor_statement_{currency.id}')
-            lines.append((0, {
-                'id': line_id, 'name': f"{partner.display_name or _('Sin proveedor')} · {currency.name}",
-                'level': 2, 'unfoldable': True, 'class': 'o_vendor_documents_supplier',
-                'unfolded': line_id in options.get('unfolded_lines', []) or options.get('unfold_all'),
-                'expand_function': '_report_expand_unfoldable_line_vendor_statement',
-                'columns': self._statement_columns(report, options, self._statement_header_values(statement), currency),
-            }))
-        for currency, total in totals.items():
+            for column, value in values.items():
+                total[column] += value
+            lines.append((0, self._statement_supplier_line(report, options, partner, currency, values)))
+        advances = defaultdict(float)
+        if self._statement_shows_advances:
+            for (_partner_id, currency_id), amount in self._statement_invoiced_advances(
+                self._statement_scope(options),
+            ).items():
+                advances[self.env['res.currency'].browse(currency_id)] += amount
+        for currency in dict.fromkeys([*totals, *advances]):
+            advance = currency.round(advances[currency])
+            if currency not in totals and not advance:
+                continue
             line_id = report._get_generic_line_id('res.currency', currency.id, markup='vendor_statement_total')
-            total = {**{key: currency.round(value) for key, value in total.items()},
-                     'currency': currency, 'pending': pending[currency]}
+            total = {column: currency.round(value) for column, value in totals.get(currency, {}).items()}
             lines.append((0, {
                 'id': line_id, 'name': _('Total %s', currency.name), 'level': 1,
-                'columns': self._statement_columns(report, options, self._statement_header_values(total), currency),
+                'columns': self._statement_columns(report, options, total, currency),
             }))
-            lines += [(0, line) for line in self._statement_summary_lines(report, options, total, line_id)]
+            if advance:
+                lines.append((0, {
+                    'id': report._get_generic_line_id(
+                        None, None, parent_line_id=line_id, markup='summary_advance_available'),
+                    'parent_id': line_id, 'name': _('Anticipos facturados por aplicar (sin impuestos)'), 'level': 3,
+                    'class': 'o_vendor_statement_advance_available',
+                    'columns': self._statement_columns(report, options, {'balance': advance}, currency),
+                }))
         return lines
+
+    def _statement_sorted_blocks(self, details):
+        """Bloques ordenados por proveedor y moneda; al final, los que no tienen proveedor."""
+        partner_ids = [partner_id for partner_id, _currency_id in details if partner_id]
+        blocks = []
+        for (partner_id, currency_id), documents in details.items():
+            partner = self.env['res.partner'].browse(partner_id or []).with_prefetch(partner_ids)
+            blocks.append(((partner, self.env['res.currency'].browse(currency_id)), documents))
+        return sorted(blocks, key=lambda block: (
+            not block[0][0], block[0][0].display_name or '', block[0][0].id or 0, block[0][1].name))
+
+    def _statement_supplier_line(self, report, options, partner, currency, values):
+        line_id = report._get_generic_line_id('res.partner', partner.id or None, markup=f'vendor_statement_{currency.id}')
+        return {
+            'id': line_id, 'name': f"{partner.display_name or _('Sin proveedor')} · {currency.name}",
+            'level': 2, 'unfoldable': True, 'class': 'o_vendor_documents_supplier',
+            'unfolded': line_id in options.get('unfolded_lines', []) or options.get('unfold_all'),
+            'expand_function': '_report_expand_unfoldable_line_vendor_statement',
+            'columns': self._statement_columns(report, options, values, currency),
+        }
 
     def _custom_unfold_all_batch_data_generator(self, report, options, lines_to_expand_by_function):
         if not lines_to_expand_by_function:
@@ -655,9 +628,10 @@ class VendorStatementReportHandler(models.AbstractModel):
         return self._statement_details(options)
 
     def _statement_details(self, options):
-        statements = self._vendor_statements(options)
-        documents = self._vendor_statement_documents(options, [item['partner'].id or None for item in statements])
-        entries = [entry for items in documents.values() for item in items for entry in (item, *item['applications'])]
+        """Documentos y pagos sin asiento de cada bloque, por (contacto comercial, moneda)."""
+        scope = self._statement_scope(options)
+        details = self._vendor_statement_documents(scope)
+        entries = [entry for items in details.values() for item in items for entry in (item, *item['applications'])]
         # Un mismo lote de lectura para todos los asientos: sin él, cada renglón haría sus propias consultas.
         move_ids = defaultdict(set)
         for entry in entries:
@@ -666,51 +640,45 @@ class VendorStatementReportHandler(models.AbstractModel):
             inactive = bool(entry.get('inactive_company'))
             # De una compañía sin activar solo se muestran folio, fecha e importe; por eso se lee con permisos elevados.
             entry['move'] = self.env['account.move'].sudo(inactive).browse(entry['move_id']).with_prefetch(move_ids[inactive])
-        return {
-            'statements': {(item['partner'].id or None, item['currency'].id): item for item in statements},
-            'documents': documents,
-        }
+        payable = [item for items in details.values() for item in items if item['kind'] in ('bill', 'credit_note')]
+        pending = self._statement_pending_payments(scope, {item['move_id'] for item in payable})
+        in_process = defaultdict(float)
+        for payments in pending.values():
+            for payment in payments:
+                for item in payment['applications']:
+                    in_process[item['move_id']] += item['amount']
+        for document in payable:
+            document['in_process'] = in_process.get(document['move_id'])
+        for key, payments in pending.items():
+            if scope['partners'] is None or key[0] in scope['partners']:
+                details[key] += [{**payment, 'kind': 'pending'} for payment in payments]
+        return details
 
     def _report_expand_unfoldable_line_vendor_statement(self, line_dict_id, groupby, options, progress,
                                                         offset, unfold_all_batch_data=None):
         report = self.env['account.report'].browse(options['report_id'])
         markup, _model, partner_id = report._parse_line_id(line_dict_id)[-1]
-        key = (partner_id, int(markup.rsplit('_', 1)[1]))
+        currency = self.env['res.currency'].browse(int(markup.rsplit('_', 1)[1]))
         details = unfold_all_batch_data or self._statement_details(
             {**options, 'partner_ids': [partner_id]} if partner_id else options)
-        statement = details['statements'].get(key)
         lines = []
-        if statement and not offset:
-            in_process = defaultdict(float)
-            for payment in statement['pending']:
-                for item in payment['applications']:
-                    in_process[item['move_id']] += item['amount']
-            for section, name, kinds in (
-                ('bill', _('Facturas'), ('bill',)),
-                ('credit_note', _('Notas de crédito'), ('credit_note',)),
-                ('payment', _('Pagos y anticipos'), ('payment', 'advance')),
-                ('other', _('Otros movimientos'), ('other', 'transfer')),
-            ):
-                documents = [item for item in details['documents'].get(key, []) if item['kind'] in kinds]
-                if not documents:
+        if not offset:
+            documents = self._statement_section_documents(details.get((partner_id, currency.id), []))
+            for section, name in self._statement_sections():
+                if section not in documents:
                     continue
                 lines.append(self._statement_section_line(report, options, line_dict_id, section, name))
-                for document in documents:
-                    if document['kind'] in ('bill', 'credit_note'):
-                        document['in_process'] = in_process.get(document['move_id'])
-                    lines += self._statement_document_lines(report, options, line_dict_id, document, statement['currency'])
-            counterparts = [item for item in details['documents'].get(key, []) if item['kind'] == 'counterpart']
-            if counterparts:
-                lines.append(self._statement_section_line(
-                    report, options, line_dict_id, 'counterpart', _('Conciliado con otros contactos o compañías')))
-                lines += [self._statement_counterpart_line(report, options, line_dict_id, item, statement['currency'])
-                          for item in counterparts]
-            if statement['pending']:
-                lines.append(self._statement_section_line(
-                    report, options, line_dict_id, 'pending', _('Pagos sin asiento contable')))
-                for payment in statement['pending']:
-                    lines += self._statement_pending_lines(report, options, line_dict_id, payment, statement['currency'])
+                for document in documents[section]:
+                    lines += self._statement_section_document_lines(
+                        report, options, line_dict_id, section, document, currency)
         return {'lines': lines, 'offset_increment': len(lines), 'has_more': False, 'progress': progress}
+
+    def _statement_section_document_lines(self, report, options, parent_line_id, section, document, currency):
+        if section == 'pending':
+            return self._statement_pending_lines(report, options, parent_line_id, document, currency)
+        if section == 'counterpart':
+            return [self._statement_counterpart_line(report, options, parent_line_id, document, currency)]
+        return self._statement_document_lines(report, options, parent_line_id, document, currency)
 
     def _statement_section_line(self, report, options, parent_line_id, section, name):
         return {
@@ -743,13 +711,9 @@ class VendorStatementReportHandler(models.AbstractModel):
         kind = document['kind']
         move = document['move']
         record = move.origin_payment_id or move
-        column = AMOUNT_COLUMNS[kind]
-        # Facturas y otros movimientos muestran su efecto en la deuda; pagos y notas, el importe que la reduce.
+        column = self._statement_document_column(document)
         sign = -1 if column != 'amount' else 1
-        values = {
-            'date': move.date, 'balance': document['balance'], 'in_process': document.get('in_process'),
-            column: sign * document['amount'],
-        }
+        values = {'date': move.date, **self._statement_document_amounts(document)}
         if kind == 'bill':
             values.update(self._statement_bill_values(options, move, document))
         else:
@@ -861,15 +825,7 @@ class VendorStatementReportHandler(models.AbstractModel):
         invoice_date = move.invoice_date or move.date
         if (invoice_date.year, invoice_date.month) != (move.date.year, move.date.month):
             reference.append(_('Fecha contable %s', format_date(self.env, move.date)))
-        applied = defaultdict(float)
-        for item in document['applications']:
-            if item['kind'] in ('payment', 'advance', 'credit_note'):
-                applied[AMOUNT_COLUMNS[item['kind']]] -= item['amount']
-        return {
-            'date': invoice_date, 'due': due, 'ref': ' · '.join(filter(None, reference)),
-            'untaxed': move.amount_untaxed, 'tax': move.amount_tax,
-            **{column: currency.round(applied[column]) for column in ('paid', 'advance', 'credit_note')},
-        }
+        return {'date': invoice_date, 'due': due, 'ref': ' · '.join(filter(None, reference))}
 
     def _statement_payment_reference(self, payment):
         # Se leen con permisos elevados: el grupo de solo lectura no tiene acceso a los pagos agrupados.
@@ -889,3 +845,40 @@ class VendorStatementReportHandler(models.AbstractModel):
         parts.append(self._statement_original(
             document['kind'], [document['original']] if document['original'] else []))
         return ' · '.join(filter(None, parts))
+
+
+class VendorBillReportHandler(models.AbstractModel):
+    _name = BILL_HANDLER
+    _inherit = HANDLER
+    _description = 'Facturas por proveedor'
+
+    def _statement_sections(self):
+        return [
+            ('bill', _('Facturas')),
+            ('credit_note', _('Notas de crédito')),
+            ('other', _('Otros movimientos')),
+            ('counterpart', _('Conciliado con otros contactos o compañías')),
+        ]
+
+    def _statement_listed_values(self, documents):
+        values = super()._statement_listed_values(documents)
+        # Una nota aplicada ya está en su factura: de las notas solo se suma lo que falta por aplicar.
+        values['credit_note'] = sum(
+            self._statement_document_amounts(document)['credit_note'] for document in documents.get('bill', [])
+        ) - sum(document['balance'] for document in documents.get('credit_note', []))
+        return values
+
+
+class VendorPaymentReportHandler(models.AbstractModel):
+    _name = PAYMENT_HANDLER
+    _inherit = HANDLER
+    _description = 'Pagos y anticipos por proveedor'
+    # Lo que queda sin aplicar es un saldo a favor: aquí se muestra en positivo.
+    _statement_balance_sign = -1
+    _statement_shows_advances = True
+
+    def _statement_sections(self):
+        return [
+            ('payment', _('Pagos y anticipos')),
+            ('pending', _('Pagos sin asiento contable')),
+        ]
