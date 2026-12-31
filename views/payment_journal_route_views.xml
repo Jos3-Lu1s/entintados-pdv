@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_dj_route_list" model="ir.ui.view">
+        <field name="name">osel.payment.journal.route.list</field>
+        <field name="model">osel.payment.journal.route</field>
+        <field name="arch" type="xml">
+            <list string="Diarios por tipo de pago" duplicate="0">
+                <field name="active" column_invisible="True"/>
+                <field name="company_id"/>
+                <field name="commercial_scope"/>
+                <field name="journal_pue_id"/>
+                <field name="journal_ppd_id"/>
+                <field name="enabled" widget="boolean_toggle" readonly="1"/>
+            </list>
+        </field>
+    </record>
+    <record id="view_dj_route_form" model="ir.ui.view">
+        <field name="name">osel.payment.journal.route.form</field>
+        <field name="model">osel.payment.journal.route</field>
+        <field name="arch" type="xml">
+            <form string="Diarios por tipo de pago" duplicate="0">
+                <sheet>
+                    <field name="active" invisible="1"/>
+                    <field name="deletion_protected" invisible="1"/>
+                    <widget name="web_ribbon" title="Archivado" bg_color="text-bg-danger" invisible="active"/>
+                    <div class="oe_title">
+                        <h1><field name="name" readonly="1"/></h1>
+                    </div>
+                    <group>
+                        <group string="Unidad comercial">
+                            <field name="company_id" readonly="id" options="{'no_create': True, 'no_open': True}"/>
+                            <field name="commercial_scope" readonly="id"/>
+                            <field name="enabled" readonly="not active"/>
+                        </group>
+                        <group string="Diarios de ventas">
+                            <field name="journal_pue_id" required="enabled" options="{'no_create': True, 'no_open': True}"/>
+                            <field name="journal_ppd_id" required="enabled" options="{'no_create': True, 'no_open': True}"/>
+                        </group>
+                    </group>
+                    <div class="text-muted" invisible="not deletion_protected">
+                        Esta configuración está protegida contra eliminación. Puede archivarla para conservar su historial.
+                    </div>
+                    <div class="text-muted">
+                        Ventas y Punto de venta comparten esta configuración.
+                        Seleccione diarios de ventas activos de la compañía.
+                        Los diarios de pago y los documentos históricos no se modifican desde esta pantalla.
+                    </div>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+    <record id="view_dj_route_search" model="ir.ui.view">
+        <field name="name">osel.payment.journal.route.search</field>
+        <field name="model">osel.payment.journal.route</field>
+        <field name="arch" type="xml">
+            <search string="Diarios por tipo de pago">
+                <field name="company_id"/>
+                <field name="commercial_scope"/>
+                <field name="journal_pue_id"/>
+                <field name="journal_ppd_id"/>
+                <filter name="enabled" string="Habilitadas" domain="[('enabled', '=', True)]"/>
+                <filter name="disabled" string="Deshabilitadas" domain="[('enabled', '=', False)]"/>
+                <separator/>
+                <filter name="archived" string="Archivadas" domain="[('active', '=', False)]" context="{'active_test': False}"/>
+                <group>
+                    <filter name="group_company" string="Compañía" context="{'group_by': 'company_id'}"/>
+                    <filter name="group_scope" string="Unidad comercial" context="{'group_by': 'commercial_scope'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+    <record id="action_dj_routes" model="ir.actions.act_window">
+        <field name="name">Diarios por tipo de pago</field>
+        <field name="res_model">osel.payment.journal.route</field>
+        <field name="view_mode">list,form</field>
+        <field name="view_id" ref="view_dj_route_list"/>
+        <field name="search_view_id" ref="view_dj_route_search"/>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">Configure los diarios de contado y crédito.</p>
+            <p>Cree una configuración por compañía y unidad comercial cuando los diarios definitivos estén disponibles.</p>
+        </field>
+    </record>
+    <record id="action_dj_routes_form" model="ir.actions.act_window.view">
+        <field name="sequence" eval="20"/>
+        <field name="view_mode">form</field>
+        <field name="view_id" ref="view_dj_route_form"/>
+        <field name="act_window_id" ref="action_dj_routes"/>
+    </record>
+    <record id="action_dj_routes_list" model="ir.actions.act_window.view">
+        <field name="sequence" eval="10"/>
+        <field name="view_mode">list</field>
+        <field name="view_id" ref="view_dj_route_list"/>
+        <field name="act_window_id" ref="action_dj_routes"/>
+    </record>
+    <menuitem id="menu_dj_routes_account" name="Diarios por tipo de pago"
+              parent="account.account_account_menu" action="action_dj_routes"
+              groups="entintados_pdv.group_dj_enabled_marker" sequence="4"/>
+    <menuitem id="menu_dj_routes_sale" name="Diarios por tipo de pago"
+              parent="sale.menu_sale_config" action="action_dj_routes"
+              groups="entintados_pdv.group_dj_enabled_marker" sequence="90"/>
+    <menuitem id="menu_dj_routes_pos" name="Diarios por tipo de pago"
+              parent="point_of_sale.menu_point_config_product" action="action_dj_routes"
+              groups="entintados_pdv.group_dj_enabled_marker" sequence="90"/>
+</odoo>

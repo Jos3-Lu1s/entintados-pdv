@@ -80,3 +80,7 @@ from . import test_field_labels
 from . import test_invoice_discount_report
 from . import test_invoice_discount_amounts
 from . import test_original_price
+from . import test_payment_journal_route
+from . import test_payment_journal_route_ui
+from . import test_payment_journal_route_lifecycle
+from . import test_payment_journal_route_resolver

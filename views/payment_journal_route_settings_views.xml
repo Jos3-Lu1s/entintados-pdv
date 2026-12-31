@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_dj_route_settings" model="ir.ui.view">
+        <field name="name">res.config.settings.view.form.inherit.osel.dj</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="account.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//block[@id='default_accounts']/.." position="after">
+                <block title="Diarios por tipo de pago" id="osel_dj_routes_settings"
+                       groups="entintados_pdv.group_dj_manager">
+                    <setting id="osel_dj_routes_enable"
+                             groups="base.group_system"
+                             string="Asignación automática de diarios PUE y PPD"
+                             help="Interruptor general para todas las compañías. Permite administrar un diario de contado y uno de crédito por unidad comercial; no modifica facturas históricas.">
+                        <field name="group_dj_enabled"/>
+                        <div class="content-group" invisible="not group_dj_enabled">
+                            <div class="text-muted">Configure los diarios en Contabilidad → Configuración → Diarios por tipo de pago.</div>
+                        </div>
+                    </setting>
+                </block>
+            </xpath>
+        </field>
+    </record>
+</odoo>

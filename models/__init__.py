@@ -104,3 +104,9 @@ from . import branch_purchase_request
 from . import osel_operation_controls
 from . import invoice_discount_capture
 from . import invoice_discount_report
+from . import payment_journal_route
+from . import payment_journal_route_settings
+from . import payment_journal_route_menu
+from . import payment_journal_route_resolver
+from . import payment_journal_route_sale
+from . import payment_journal_route_pos

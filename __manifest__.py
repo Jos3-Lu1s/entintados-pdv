@@ -33,7 +33,7 @@ Catálogo de entintado
     # Check https://github.com/odoo/odoo/blob/19.0/odoo/addons/base/data/ir_module_category_data.xml
     # for the full list
     'category': 'Sales/Point of Sale',
-    'version': '19.0.1.0.0',
+    'version': '19.0.1.0.1',
     'license': 'LGPL-3',
 
     # any module necessary for this one to work correctly
@@ -224,6 +224,7 @@ Catálogo de entintado
         'security/demo_flow_security.xml',
         'security/pos_accounting_access.xml',
         'security/vendor_credit_security.xml',
+        'security/payment_journal_route_security.xml',
         'security/ir.model.access.csv',
         # Catálogo de entintado: datos maestros físicos
         'data/uom_data.xml',
@@ -349,6 +350,8 @@ Catálogo de entintado
         'views/mail_activity_menu_views.xml',
         'views/pos_order_views.xml',
         'views/accounting_menu_sections.xml',
+        'views/payment_journal_route_views.xml',
+        'views/payment_journal_route_settings_views.xml',
         'views/commission_settings_views.xml',
         'data/commission_ranges.xml',
         'report/vendor_monthly_payment.xml',

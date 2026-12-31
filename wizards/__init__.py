@@ -12,3 +12,4 @@ from . import product_stock_lookup
 from . import branch_cash_cut
 from . import sale_cash_advance
 from . import sale_invoice_division
+from . import payment_journal_route_advance
